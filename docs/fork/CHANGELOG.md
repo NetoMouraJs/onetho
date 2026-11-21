@@ -12,6 +12,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 - Codex pane and sidebar titles now follow `/rename` (read from Codex state DB) and no longer show
   injected `# AGENTS.md instructions <INSTRUCTIONS>…` blocks as the session name.
+- Orchestrator board cards: worker and shell previews allow selecting and copying visible text again;
+  opening the inspector is skipped when the click follows a text selection.
 
 ## [0.1.0] - 2026-10-19
 
