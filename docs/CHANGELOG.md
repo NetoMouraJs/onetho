@@ -37,6 +37,9 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Fixed
 
+- **Codex session discovery honors `CODEX_HOME`.** Recent chats, reset-last-session, session titles, and
+  rollout usage now read `$CODEX_HOME/sessions` when `CODEX_HOME` is set, matching Codex and auth lookup;
+  the default remains `~/.codex/sessions`.
 - **Codex and OpenCode keep your global ai-memory.** When ai-memory is in your global Codex or
   OpenCode config, Alethe leaves it alone instead of writing an in-repo entry that overrode it (and
   failed under Codex). Without one, Codex gets ai-memory as launch overrides, with nothing written to
