@@ -16,6 +16,8 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
   keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks
   first, since it turns ai-memory off for every agent on the computer.
+- **Codex session titles.** Pane and sidebar names follow Codex `/rename`, filter injected AGENTS.md
+  instruction text, and keep polling for late renames within the existing cache window.
 - **Dev diagnostics.** A local dashboard traces Claude and Codex usage refreshes and frontend failures with correlation IDs, timing and safe error categories.
 - **Dev diagnostic details.** Failed events can show a sanitized frontend stack and their full event ID.
 
