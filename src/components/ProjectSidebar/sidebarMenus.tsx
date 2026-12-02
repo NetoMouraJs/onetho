@@ -30,6 +30,7 @@ import { getPtyCwd, openInFileExplorer, readTextFile, writeTextFile } from '../.
 import type { Group, Project, Terminal } from '../../lib/types'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
+import { CursorIcon, VSCodeIcon } from '../icons/AgentIcons'
 import { type MenuItem } from './ContextMenu'
 import { collectDescendants } from './GroupNode'
 
@@ -559,7 +560,12 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
             {
               kind: 'item' as const,
               label: t('ui.terminal.openInExternalEditor', { editor: externalEditorLabel }),
-              icon: <FolderOpen size={14} />,
+              icon:
+                externalEditor === 'cursor' ? (
+                  <CursorIcon size={14} />
+                ) : (
+                  <VSCodeIcon size={14} />
+                ),
               onClick: () =>
                 void openTerminalPath(
                   term,
