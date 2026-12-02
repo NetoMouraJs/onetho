@@ -40,6 +40,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 - **Codex session discovery honors `CODEX_HOME`.** Recent chats, reset-last-session, session titles, and
   rollout usage now read `$CODEX_HOME/sessions` when `CODEX_HOME` is set, matching Codex and auth lookup;
   the default remains `~/.codex/sessions`.
+- **Codex session title lookups no longer walk the whole session archive on every read.** The path for
+  each session id is remembered in memory (and dropped when the file is gone), and fresh lookups scan
+  recent day folders before falling back to the full tree, so sidebar title retries stay cheap on large
+  archives.
 - **Codex and OpenCode keep your global ai-memory.** When ai-memory is in your global Codex or
   OpenCode config, Alethe leaves it alone instead of writing an in-repo entry that overrode it (and
   failed under Codex). Without one, Codex gets ai-memory as launch overrides, with nothing written to
@@ -663,6 +667,7 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   Codex asks once to trust the updated hooks.
 
 ### Fixed
+
 
 - **Claude planners survive the folder trust prompt.** A Claude terminal started with a goal in a
   folder Claude has not trusted yet no longer has its goal submitted into the trust prompt, which
