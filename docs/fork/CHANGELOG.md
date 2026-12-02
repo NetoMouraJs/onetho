@@ -8,13 +8,6 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
-### Fixed
-
-- Codex pane and sidebar titles now follow `/rename` (read from Codex state DB) and no longer show
-  injected `# AGENTS.md instructions <INSTRUCTIONS>…` blocks as the session name.
-- Orchestrator board cards: worker and shell previews allow selecting and copying visible text again;
-  opening the inspector is skipped when the click follows a text selection.
-
 ## [0.1.0] - 2026-10-19
 
 Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960ae96c`).
@@ -37,6 +30,9 @@ Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960
   limits Claude Code passes to its status line, so the card no longer depends on the usage API,
   which often refuses requests. A status line of your own keeps working and shows the same output.
   The card says whether its reading came from a session or the API, and how old it is.
+- Preferences can start and stop the AI Memory service and show whether it is running.
+- Open a project folder in VS Code or Cursor from Onetho.
+- Smoke-test guide in `docs/TESTING.md` (with a pt-BR companion) for mock IPC and PTY checks.
 
 ### Changed
 
@@ -53,6 +49,12 @@ Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960
 
 ### Fixed
 
+- Codex respects `CODEX_HOME`, keeps session titles in sync (including `/rename` from the Codex
+  state DB, without injected `# AGENTS.md instructions…` blocks as the name), and caches session
+  reads so panes open faster.
+- Orchestrator board cards: worker and shell previews allow selecting and copying visible text
+  again; opening the inspector is skipped when the click follows a text selection. Codex usage
+  backs off cleanly when rate limited.
 - A Claude session you named now shows that name.
 - The sidebar resize handle shows whenever the resize cursor does.
 - Pane headers and sidebar rows now show the same name: a session named with `/rename` comes first,

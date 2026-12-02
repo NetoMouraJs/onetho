@@ -1661,6 +1661,14 @@ export const ptBR: Record<MessageKey, string> = {
     'Traz o trabalho do Alethe original desde a 1.7.0: configurações de voz, editor de playbooks, minimizar um terminal, fechar abas com o botão do meio do mouse e o sino de notificações.',
   'whatsNew.fork.v010.note11':
     'Traz o Alethe original 1.7.5: cada worker delegado pode abrir num painel próprio ao lado do planner, os planners aplicam os playbooks das Preferências pelas ferramentas de orquestração, e correções na orquestração, no editor de playbooks e na verificação de saúde do MCP.',
+  'whatsNew.fork.v010.note12':
+    'Nas Preferências dá para iniciar e parar o serviço AI Memory e ver se está a correr.',
+  'whatsNew.fork.v010.note13':
+    'Abrir a pasta de um projeto no VS Code ou no Cursor a partir do Onetho.',
+  'whatsNew.fork.v010.note14':
+    'O Codex respeita o CODEX_HOME, mantém os títulos de sessão alinhados e faz cache das leituras para os painéis abrirem mais depressa.',
+  'whatsNew.fork.v010.note15':
+    'Nos cartões do orquestrador dá para selecionar e copiar texto, e o uso do Codex recua de forma limpa quando há rate limit.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',

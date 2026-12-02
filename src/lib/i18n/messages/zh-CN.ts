@@ -1362,6 +1362,14 @@ export const zhCN: Record<MessageKey, string> = {
     '包含上游 Alethe 自 1.7.0 以来的更新：语音设置、Playbooks 编辑器、最小化终端、用鼠标中键关闭标签页以及通知铃铛。',
   'whatsNew.fork.v010.note11':
     '包含上游 Alethe 1.7.5：每个委派的 worker 都可以在其规划器旁作为独立的实时窗格打开，规划器可通过编排工具应用偏好设置中的 Playbooks，并修复了编排、Playbooks 编辑器和 MCP 健康检查的问题。',
+  'whatsNew.fork.v010.note12':
+    '可在偏好设置中启动或停止 AI Memory 服务，并查看其是否在运行。',
+  'whatsNew.fork.v010.note13':
+    '可从 Onetho 在 VS Code 或 Cursor 中打开项目文件夹。',
+  'whatsNew.fork.v010.note14':
+    'Codex 会遵循 CODEX_HOME，保持会话标题同步，并缓存会话读取，使窗格打开更快。',
+  'whatsNew.fork.v010.note15':
+    '编排器卡片支持选择和复制文本；Codex 用量在限速时会干净地退避。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',

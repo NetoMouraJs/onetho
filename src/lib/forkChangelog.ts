@@ -30,6 +30,10 @@ export const FORK_RELEASES: ForkRelease[] = [
       'whatsNew.fork.v010.note9',
       'whatsNew.fork.v010.note10',
       'whatsNew.fork.v010.note11',
+      'whatsNew.fork.v010.note12',
+      'whatsNew.fork.v010.note13',
+      'whatsNew.fork.v010.note14',
+      'whatsNew.fork.v010.note15',
     ],
   },
 ]
