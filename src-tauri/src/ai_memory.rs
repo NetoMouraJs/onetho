@@ -389,6 +389,9 @@ pub struct AiMemoryCapabilities {
     build: Option<String>,
     /// Where the build comes from; only an `https://github.com/` address is kept.
     repository: Option<String>,
+    /// The build runs as its own background service that `ai-memory service start|stop|status`
+    /// controls.
+    service_control: bool,
 }
 
 /// The capabilities of `cmd`. Cached per binary and version, so a terminal launch does not start
@@ -440,7 +443,109 @@ fn parse_capabilities(output: &str) -> AiMemoryCapabilities {
         session_label: value.get("session_label_env").and_then(Value::as_bool) == Some(true),
         build: text("build"),
         repository: text("repository").filter(|url| url.starts_with("https://github.com/")),
+        service_control: value.get("service_control").and_then(Value::as_bool) == Some(true),
     }
+}
+
+/// What `ai-memory service status --json` reports about the build's background service.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMemoryService {
+    /// The service's supervisor and server are running.
+    running: bool,
+    /// Something answers on the service's URL. With `running` false, that is another server.
+    responding: bool,
+    server_url: Option<String>,
+}
+
+fn parse_service_status(output: &str) -> Option<AiMemoryService> {
+    let value = serde_json::from_str::<Value>(output).ok()?;
+    Some(AiMemoryService {
+        running: value.get("running")?.as_bool()?,
+        responding: value.get("responding").and_then(Value::as_bool).unwrap_or(false),
+        server_url: value.get("server_url").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+/// `service start` waits up to 30 s for the server and `service stop` up to 10 s before forcing it.
+const SERVICE_ACTION_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Runs `ai-memory service <action>` and returns whether it succeeded. Output is not read: the
+/// service outlives the call, and a pipe it inherited would never close.
+fn run_service_action(cmd: &str, data_dir: Option<&str>, action: &str) -> Result<bool, String> {
+    let mut child = base_command(cmd, data_dir)
+        .args(["service", action])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ai_memory_spawn:{e}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) if started.elapsed() < SERVICE_ACTION_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("ai_memory_service_timeout".to_string());
+            }
+        }
+    }
+}
+
+fn service_status_of(cmd: &str, data_dir: Option<&str>) -> Option<AiMemoryService> {
+    let mut probe = base_command(cmd, data_dir);
+    probe.args(["service", "status", "--json"]);
+    probe_version_with_timeout(probe, VERSION_PROBE_TIMEOUT).and_then(|out| parse_service_status(&out))
+}
+
+/// The background service of a build that has one; `None` when the build has no service control
+/// or did not answer.
+#[tauri::command]
+pub async fn ai_memory_service_status(app: AppHandle) -> Result<Option<AiMemoryService>, String> {
+    let (cmd, data_dir) = command_for(&app, None);
+    tokio::task::spawn_blocking(move || service_status_of(&cmd, data_dir.as_deref()))
+        .await
+        .map_err(|e| format!("ai_memory_service_status:{e}"))
+}
+
+/// Starts the build's background service, which outlives Alethe. Fails with
+/// `ai_memory_port_in_use` when another server holds the service's address.
+#[tauri::command]
+pub async fn ai_memory_service_start(app: AppHandle) -> Result<(), String> {
+    let (cmd, data_dir) = command_for(&app, None);
+    tokio::task::spawn_blocking(move || {
+        if run_service_action(&cmd, data_dir.as_deref(), "start")? {
+            return Ok(());
+        }
+        match service_status_of(&cmd, data_dir.as_deref()) {
+            Some(service) if !service.running && service.responding => {
+                Err("ai_memory_port_in_use".to_string())
+            }
+            _ => Err("ai_memory_service_failed".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| format!("ai_memory_service_start:{e}"))?
+}
+
+/// Stops the build's background service. Every agent on the machine loses ai-memory until it is
+/// started again or the user logs in again.
+#[tauri::command]
+pub async fn ai_memory_service_stop(app: AppHandle) -> Result<(), String> {
+    let (cmd, data_dir) = command_for(&app, None);
+    tokio::task::spawn_blocking(move || {
+        if run_service_action(&cmd, data_dir.as_deref(), "stop")? {
+            Ok(())
+        } else {
+            Err("ai_memory_service_failed".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("ai_memory_service_stop:{e}"))?
 }
 
 fn endpoint_alive(endpoint: &str) -> bool {
@@ -1399,7 +1504,7 @@ mod tests {
 
     #[test]
     fn the_ownercode_capabilities_are_read_whole() {
-        let fork = r#"{"hook_inject_env":["all","no-handoff","none"],"session_role_env":["automation","builder","reviewer","qa"],"session_label_env":true,"build":"ownercode","repository":"https://github.com/NetoMouraJs/ai-memory"}"#;
+        let fork = r#"{"build":"ownercode","repository":"https://github.com/NetoMouraJs/ai-memory","hook_inject_env":["all","no-handoff","none"],"session_role_env":["automation","builder","reviewer","qa"],"session_label_env":true,"service_control":true}"#;
         assert_eq!(
             parse_capabilities(fork),
             AiMemoryCapabilities {
@@ -1408,8 +1513,27 @@ mod tests {
                 session_label: true,
                 build: Some("ownercode".into()),
                 repository: Some("https://github.com/NetoMouraJs/ai-memory".into()),
+                service_control: true,
             }
         );
+    }
+
+    #[test]
+    fn the_service_status_tells_a_running_service_from_another_server() {
+        let ours = r#"{"running":true,"supervisor_pid":46364,"server_pid":66052,"responding":true,"server_url":"http://127.0.0.1:49374"}"#;
+        assert_eq!(
+            parse_service_status(ours),
+            Some(AiMemoryService {
+                running: true,
+                responding: true,
+                server_url: Some("http://127.0.0.1:49374".into()),
+            })
+        );
+        let other = parse_service_status(r#"{"running":false,"supervisor_pid":null,"server_pid":null,"responding":true,"server_url":"http://127.0.0.1:49374"}"#)
+            .expect("parsed");
+        assert!(!other.running && other.responding);
+        assert_eq!(parse_service_status("error: unrecognized subcommand 'service'"), None);
+        assert_eq!(parse_service_status(r#"{"responding":true}"#), None);
     }
 
     #[test]
@@ -1418,6 +1542,7 @@ mod tests {
         let parsed = parse_capabilities(today);
         assert!(parsed.worker_contract && parsed.session_roles && parsed.session_label);
         assert_eq!(parsed.build, None);
+        assert!(!parsed.service_control);
         assert!(!parse_capabilities(r#"{"hook_inject_env":["all"]}"#).worker_contract);
         assert_eq!(
             parse_capabilities("error: unrecognized subcommand 'capabilities'"),

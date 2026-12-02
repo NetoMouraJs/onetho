@@ -763,6 +763,22 @@ export const ptBR: Record<MessageKey, string> = {
     'Outra coisa já está respondendo nessa porta — provavelmente a sua própria cópia do ai-memory. Deixe-a rodando e use essa em vez de iniciar outra.',
   'aiMemory.error.unsupportedPlatform':
     'O ai-memory não publica build para esta plataforma, então não há o que instalar aqui.',
+  'aiMemory.serviceRunning': 'Serviço do ai-memory rodando em {endpoint}',
+  'aiMemory.serviceStopped': 'Serviço do ai-memory parado',
+  'aiMemory.controlLabel': 'Controle de Iniciar e Parar',
+  'aiMemory.controlService': 'Serviço do ai-memory',
+  'aiMemory.controlOnetho': 'Servidor do próprio Alethe',
+  'aiMemory.controlServiceHint':
+    'O serviço que o ai-memory instala na sua conta. Continua rodando depois que o Alethe fecha e volta a iniciar quando você faz login.',
+  'aiMemory.controlOnethoHint':
+    'Um servidor que o próprio Alethe inicia. Ele para quando o Alethe fecha.',
+  'aiMemory.serviceStopConfirm':
+    'Parar o serviço desliga o ai-memory para todos os agentes deste computador, não só no Alethe, até você iniciá-lo de novo ou fazer login de novo.',
+  'aiMemory.serviceStopConfirmAction': 'Parar o serviço',
+  'aiMemory.serviceStopCancel': 'Cancelar',
+  'aiMemory.error.serviceFailed':
+    'O serviço do ai-memory não executou o comando. Rode ai-memory service status em um terminal para ver o motivo.',
+  'aiMemory.error.serviceTimeout': 'O serviço do ai-memory demorou demais para responder.',
   'aiMemory.error.binaryMissing':
     'O download terminou, mas nenhum binário do ai-memory estava nele. Tente instalar de novo.',
 

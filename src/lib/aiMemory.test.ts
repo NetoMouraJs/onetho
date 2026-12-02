@@ -5,6 +5,7 @@ import {
   AI_MEMORY_REPO,
   aiMemoryErrorMessage,
   aiMemoryRepoFor,
+  aiMemoryServerControl,
   type AiMemoryStatus,
   aiMemoryWorkerFlags,
   canStart,
@@ -12,6 +13,7 @@ import {
   normalizePort,
   offerInstall,
   portOwnedByOther,
+  serviceControlAvailable,
 } from './aiMemory'
 import type { TFunction } from './i18n'
 import type { AiMemoryCapabilities } from './tauri/aiMemory'
@@ -22,6 +24,7 @@ const NO_CAPABILITIES: AiMemoryCapabilities = {
   sessionLabel: false,
   build: null,
   repository: null,
+  serviceControl: false,
 }
 
 /** What the OwnerCode build reported before it named itself. */
@@ -77,6 +80,28 @@ describe('which ai-memory build is installed', () => {
 
   it('reads nothing from a binary that is not installed', () => {
     expect(isOwnerCodeBuild(status({ capabilities: WORKER_CAPABILITIES }))).toBe(false)
+  })
+})
+
+describe('what Start and Stop control', () => {
+  const withService = status({
+    installed: true,
+    capabilities: { ...WORKER_CAPABILITIES, build: 'ownercode', serviceControl: true },
+  })
+
+  it('uses the service of a build that has one, unless the person chose Alethe', () => {
+    expect(serviceControlAvailable(withService)).toBe(true)
+    expect(aiMemoryServerControl(withService, 'service')).toBe('service')
+    expect(aiMemoryServerControl(withService, undefined)).toBe('service')
+    expect(aiMemoryServerControl(withService, 'onetho')).toBe('onetho')
+  })
+
+  it('falls back to Alethe for builds without a service, whatever was chosen', () => {
+    const upstream = status({ installed: true })
+    expect(serviceControlAvailable(upstream)).toBe(false)
+    expect(aiMemoryServerControl(upstream, 'service')).toBe('onetho')
+    expect(aiMemoryServerControl(status(), 'service')).toBe('onetho')
+    expect(aiMemoryServerControl(null, 'service')).toBe('onetho')
   })
 })
 

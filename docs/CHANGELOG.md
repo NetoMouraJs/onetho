@@ -10,6 +10,12 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ## [Unreleased]
 
+### Added
+
+- **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
+  service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
+  keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks
+  first, since it turns ai-memory off for every agent on the computer.
 - **Dev diagnostics.** A local dashboard traces Claude and Codex usage refreshes and frontend failures with correlation IDs, timing and safe error categories.
 - **Dev diagnostic details.** Failed events can show a sanitized frontend stack and their full event ID.
 
