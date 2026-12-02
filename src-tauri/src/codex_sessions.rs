@@ -404,7 +404,7 @@ struct CodexThreadTitles {
 }
 
 fn codex_state_db_path() -> Option<PathBuf> {
-    provider_home_dir(&[".codex"]).map(|home| home.join("state_5.sqlite"))
+    codex_home_dir().map(|home| home.join("state_5.sqlite"))
 }
 
 fn load_codex_thread_titles(session_id: &str) -> Option<CodexThreadTitles> {
