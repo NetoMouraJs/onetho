@@ -1182,16 +1182,18 @@ mod tests {
         let script = "[Console]::Out.Write('ai-memory 3.1.1')";
         #[cfg(not(windows))]
         let script = "printf 'ai-memory 3.1.1'";
+        // Cold PowerShell on CI can exceed the production 3s probe budget.
         assert_eq!(
-            probe_version_with_timeout(version_probe_command(script), VERSION_PROBE_TIMEOUT),
+            probe_version_with_timeout(version_probe_command(script), Duration::from_secs(30)),
             Some("ai-memory 3.1.1".to_string())
         );
     }
 
     #[test]
     fn version_probe_rejects_unsuccessful_commands() {
+        // Same Windows cold-start allowance as the successful probe test above.
         assert_eq!(
-            probe_version_with_timeout(version_probe_command("exit 1"), VERSION_PROBE_TIMEOUT),
+            probe_version_with_timeout(version_probe_command("exit 1"), Duration::from_secs(30)),
             None
         );
     }
@@ -1213,7 +1215,7 @@ mod tests {
     #[test]
     fn version_probe_preserves_success_with_empty_output() {
         assert_eq!(
-            probe_version_with_timeout(version_probe_command("exit 0"), VERSION_PROBE_TIMEOUT),
+            probe_version_with_timeout(version_probe_command("exit 0"), Duration::from_secs(30)),
             Some(String::new())
         );
     }

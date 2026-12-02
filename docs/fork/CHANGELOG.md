@@ -10,7 +10,7 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [0.1.0] - 2026-10-19
 
-Upstream base: Alethe 1.7.0 plus upstream `main` up to `0acefe8` (`v1.7.0-403-g0acefe82`).
+Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960ae96c`).
 
 ### Added
 
@@ -33,7 +33,7 @@ Upstream base: Alethe 1.7.0 plus upstream `main` up to `0acefe8` (`v1.7.0-403-g0
 
 ### Changed
 
-- Synced with upstream Alethe `v1.7.0-403-g0acefe82`; what changed there is in
+- Synced with upstream Alethe `v1.7.5-1-g960ae96c`; what changed there is in
   [`docs/CHANGELOG.md`](../CHANGELOG.md). Preferences → About names the fork author, with a link to
   their GitHub profile, and hides the older-version installer, which would install upstream Alethe
   builds over Onetho.

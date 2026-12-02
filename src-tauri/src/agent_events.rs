@@ -858,35 +858,179 @@ pub(crate) const CODEX_PROJECT_CONFIG: &str = "/.codex/config.toml";
 const CODEX_MCP_MARK_START: &str = "# alethe-managed-mcp-start";
 const CODEX_MCP_MARK_END: &str = "# alethe-managed-mcp-end";
 
+const INSTANCE_ENV: &str = "ALETHE_INSTANCE";
+const PLANNER_ENV: &str = "ALETHE_PLANNER";
+const CODEX_MCP_BRIDGE_FILE: &str = "alethe-codex-mcp-bridge.ps1";
+const CODEX_MCP_DEFAULT_FILE: &str = "alethe-codex-mcp-default.txt";
+
+fn codex_mcp_endpoint_file(tag: &str) -> String {
+    format!("alethe-codex-mcp-{tag}.json")
+}
+
+// Must stay ASCII: Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page.
+const CODEX_MCP_BRIDGE_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+try { [Console]::InputEncoding = $utf8 } catch {}
+try { [Console]::OutputEncoding = $utf8 } catch {}
+$stdin = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $utf8)
+$stdout = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $utf8)
+$stdout.NewLine = "`n"
+$planner = $env:ALETHE_PLANNER
+$here = $PSScriptRoot
+
+function Send-Message([string]$json) {
+  $stdout.WriteLine($json)
+  $stdout.Flush()
+}
+
+function Send-RpcError($id, [int]$code, [string]$message) {
+  if ($null -eq $id) { return }
+  Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"error":{"code":' + $code + ',"message":' + (ConvertTo-Json -InputObject $message -Compress) + '}}')
+}
+
+function Get-Endpoint {
+  $tag = $env:ALETHE_INSTANCE
+  if ($tag -notmatch '^[0-9a-f]{8}$') {
+    $tag = [IO.File]::ReadAllText((Join-Path $here 'alethe-codex-mcp-default.txt')).Trim()
+  }
+  [IO.File]::ReadAllText((Join-Path $here ('alethe-codex-mcp-' + $tag + '.json')), $utf8) | ConvertFrom-Json
+}
+
+function Send-LocalAnswer($id, $msg, [string]$method) {
+  if ($null -eq $id) { return }
+  if ($method -eq 'initialize') {
+    $version = '2025-06-18'
+    if ($msg.params -and $msg.params.protocolVersion) { $version = [string]$msg.params.protocolVersion }
+    Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"result":{"protocolVersion":' + (ConvertTo-Json -InputObject $version -Compress) + ',"capabilities":{"tools":{}},"serverInfo":{"name":"alethe","version":"1"}}}')
+  } elseif ($method -eq 'tools/list') {
+    Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"result":{"tools":[]}}')
+  } elseif ($method -eq 'ping') {
+    Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"result":{}}')
+  } else {
+    Send-RpcError $id -32601 'Alethe planner tools are only available in a Codex terminal opened by Alethe.'
+  }
+}
+
+while ($true) {
+  $line = $stdin.ReadLine()
+  if ($null -eq $line) { break }
+  if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  $id = $null
+  $msg = $null
+  $method = ''
+  try {
+    $msg = ConvertFrom-Json -InputObject $line
+    if ($msg.PSObject.Properties['id'] -and $null -ne $msg.id) { $id = ConvertTo-Json -InputObject $msg.id -Compress }
+    $method = [string]$msg.method
+  } catch {}
+  if (-not $planner) {
+    Send-LocalAnswer $id $msg $method
+    continue
+  }
+  try {
+    $endpoint = Get-Endpoint
+  } catch {
+    $reason = 'Alethe planner endpoint not found; reopen this Codex terminal from Alethe: ' + $_.Exception.Message
+    [Console]::Error.WriteLine('[alethe-mcp] ' + $reason)
+    Send-RpcError $id -32000 $reason
+    continue
+  }
+  try {
+    $req = [System.Net.HttpWebRequest]::Create('http://127.0.0.1:' + $endpoint.port + '/mcp')
+    $req.Method = 'POST'
+    $req.Proxy = $null
+    $req.Timeout = 900000
+    $req.ReadWriteTimeout = 900000
+    $req.ContentType = 'application/json; charset=utf-8'
+    $req.Accept = 'application/json'
+    $req.Headers.Add('X-Alethe-Token', [string]$endpoint.token)
+    $req.Headers.Add('X-Alethe-Planner', $planner)
+    $bytes = $utf8.GetBytes($line)
+    $req.ContentLength = $bytes.Length
+    $requestStream = $req.GetRequestStream()
+    $requestStream.Write($bytes, 0, $bytes.Length)
+    $requestStream.Close()
+    $resp = $req.GetResponse()
+    try {
+      $reader = New-Object System.IO.StreamReader($resp.GetResponseStream(), $utf8)
+      $text = $reader.ReadToEnd()
+    } finally {
+      $resp.Close()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($text)) { Send-Message $text.Trim() }
+  } catch {
+    $status = 0
+    $webError = $_.Exception
+    while ($webError -and -not ($webError -is [System.Net.WebException])) { $webError = $webError.InnerException }
+    if ($webError -and $webError.Response) {
+      $status = [int]$webError.Response.StatusCode
+      $webError.Response.Close()
+    }
+    if ($status -eq 401) {
+      $reason = 'Alethe rejected this planner token. Another Alethe instance (for example a dev build next to the installed app) owns this repository''s Codex planner config; reopen this Codex terminal from the Alethe window that should run it.'
+    } elseif ($status -ne 0) {
+      $reason = 'Alethe answered HTTP ' + $status + ' to the planner request.'
+    } else {
+      $reason = 'Alethe is not reachable on port ' + $endpoint.port + ': ' + $_.Exception.Message
+    }
+    [Console]::Error.WriteLine('[alethe-mcp] ' + $reason)
+    Send-RpcError $id -32000 $reason
+  }
+}
+"#;
+
+fn write_file_if_changed(path: &Path, contents: &[u8]) -> Result<(), String> {
+    if std::fs::read(path).is_ok_and(|current| current == contents) {
+        return Ok(());
+    }
+    let staging = path.with_extension(format!("tmp-{}", nanoid::nanoid!(6)));
+    std::fs::write(&staging, contents).map_err(|e| format!("write_failed:{e}"))?;
+    std::fs::rename(&staging, path).map_err(|e| {
+        let _ = std::fs::remove_file(&staging);
+        format!("write_failed:{e}")
+    })
+}
+
 /// Codex's MCP client only declares servers via `command`/`args` (stdio), unlike Claude Code's
 /// remote `http` support — this script bridges stdin/stdout JSON-RPC to Alethe's `/mcp` endpoint.
-/// Like the forwarder, it reads the endpoint and token from `listener.json` on every request, so a
-/// bridge that outlives an app restart picks up the new run instead of failing with a stale token.
-fn write_codex_mcp_bridge(dir: &Path, port: u16) -> Result<PathBuf, String> {
-    write_codex_listener_file(dir, port)?;
-    let script = "$planner = $env:ALETHE_PLANNER\r\n\
-         $listenerFile = Join-Path $PSScriptRoot 'listener.json'\r\n\
-         while ($line = [Console]::In.ReadLine()) {\r\n\
-         \x20\x20if ([string]::IsNullOrWhiteSpace($line)) { continue }\r\n\
-         \x20\x20try {\r\n\
-         \x20\x20\x20\x20$listener = Get-Content -Raw -ErrorAction Stop -LiteralPath $listenerFile | ConvertFrom-Json\r\n\
-         \x20\x20\x20\x20$resp = Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri ($listener.endpoint + '/mcp') -Method Post -Body $line -ContentType 'application/json' -Headers @{ 'X-Alethe-Token' = $listener.token; 'X-Alethe-Planner' = $planner }\r\n\
-         \x20\x20\x20\x20if ($resp.Content) {\r\n\
-         \x20\x20\x20\x20\x20\x20[Console]::Out.WriteLine($resp.Content)\r\n\
-         \x20\x20\x20\x20\x20\x20[Console]::Out.Flush()\r\n\
-         \x20\x20\x20\x20}\r\n\
-         \x20\x20} catch {\r\n\
-         \x20\x20\x20\x20[Console]::Error.WriteLine('[alethe-mcp] request failed: ' + $_.Exception.Message)\r\n\
-         \x20\x20}\r\n\
-         }\r\n";
-    let name = format!("{CODEX_MCP_BRIDGE}{}.ps1", install_tag());
-    let path = dir.join(&name);
-    std::fs::write(&path, script).map_err(|e| format!("write_failed:{e}"))?;
-    let _ = std::fs::remove_file(std::env::temp_dir().join(name));
+/// It holds neither the token nor the endpoint: each request reads them from this instance's
+/// endpoint file beside it, so a bridge that outlives an app restart picks up the new run.
+fn write_codex_mcp_bridge(
+    dir: &Path,
+    tag: &str,
+    port: u16,
+    token: &str,
+) -> Result<PathBuf, String> {
+    let endpoint = serde_json::json!({ "port": port, "token": token }).to_string();
+    write_file_if_changed(&dir.join(codex_mcp_endpoint_file(tag)), endpoint.as_bytes())?;
+    write_file_if_changed(&dir.join(CODEX_MCP_DEFAULT_FILE), tag.as_bytes())?;
+    let path = dir.join(CODEX_MCP_BRIDGE_FILE);
+    write_file_if_changed(&path, CODEX_MCP_BRIDGE_SCRIPT.as_bytes())?;
+    let _ = std::fs::remove_file(dir.join(format!("alethe-codex-mcp-bridge-{tag}.ps1")));
     Ok(path)
 }
 
-const CODEX_MCP_BRIDGE: &str = "alethe-codex-mcp-bridge-";
+/// Where the Codex MCP bridge lives. Unlike the hook forwarder, one folder for every install: the
+/// repository's config names a single script, and each terminal picks its own instance's endpoint
+/// through ALETHE_INSTANCE, so a dev build and the installed app can both run planners in one
+/// repository. Never the temp folder, which cleaners empty under a live config (#50).
+fn codex_mcp_shared_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .local_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("onetho-shared")
+        .join("codex");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir_failed:{e}"))?;
+    Ok(dir)
+}
+
+fn codex_mcp_server_block(script_path: &Path) -> String {
+    let script_toml = toml_string(&script_path.to_string_lossy());
+    format!(
+        "\n{CODEX_MCP_MARK_START}\n[mcp_servers.alethe]\ncommand = \"powershell.exe\"\nargs = [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", {script_toml}]\nenv_vars = [\"{PLANNER_ENV}\", \"{INSTANCE_ENV}\"]\n{CODEX_MCP_MARK_END}\n",
+    )
+}
 
 fn codex_mcp_config_write_inner(
     dir: &Path,
@@ -895,7 +1039,7 @@ fn codex_mcp_config_write_inner(
 ) -> Result<(), String> {
     let port = wait_for_listener_port()
         .ok_or_else(|| "the agent listener is not available yet".to_string())?;
-    let script_path = write_codex_mcp_bridge(dir, port)?;
+    let script_path = write_codex_mcp_bridge(dir, install_tag(), port, init_token())?;
 
     let root = crate::git_control::repository_root(&repo)?;
     let codex_dir = root.join(".codex");
@@ -929,10 +1073,7 @@ fn codex_mcp_config_write_inner(
         body.push('\n');
     }
 
-    let script_toml = toml_string(&script_path.to_string_lossy());
-    body.push_str(&format!(
-        "\n{CODEX_MCP_MARK_START}\n[mcp_servers.alethe]\ncommand = \"powershell.exe\"\nargs = [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", {script_toml}]\n{CODEX_MCP_MARK_END}\n",
-    ));
+    body.push_str(&codex_mcp_server_block(&script_path));
 
     // Best effort: the file is Alethe's, so it stays out of the repository's status.
     let _ = crate::orchestrator_core::exclude_locally(&root, CODEX_PROJECT_CONFIG);
@@ -957,8 +1098,13 @@ pub async fn codex_mcp_config_write(
             id: planner_id.clone(),
             label: planner_label,
             agent: planner_agent,
+            cwd: Some(repo.clone()),
         });
-    let dir = codex_scripts_dir(&app)?;
+    // The per-install bridge earlier versions wrote; the config now names the shared one.
+    if let Ok(legacy) = codex_scripts_dir(&app) {
+        let _ = std::fs::remove_file(legacy.join(format!("alethe-codex-mcp-bridge-{}.ps1", install_tag())));
+    }
+    let dir = codex_mcp_shared_dir(&app)?;
     tokio::task::spawn_blocking(move || codex_mcp_config_write_inner(&dir, repo, planner_id))
         .await
         .map_err(|error| format!("codex_mcp_config_write: falha na task bloqueante: {error}"))?
@@ -1176,6 +1322,9 @@ fn accept_hook_request(request: tiny_http::Request) -> Option<(tiny_http::Reques
 }
 
 pub fn start_listener(app: AppHandle) {
+    // Terminals inherit these; a planner id from the terminal that launched Alethe must not reach workers.
+    std::env::set_var(INSTANCE_ENV, install_tag());
+    std::env::remove_var(PLANNER_ENV);
     std::thread::spawn(move || {
         let mut last_error: Option<String> = None;
         let mut bound: Option<(tiny_http::Server, u16)> = None;
@@ -1243,9 +1392,11 @@ pub fn start_listener(app: AppHandle) {
                         planner.as_deref(),
                     ) {
                         Some(payload) => {
-                            let header =
-                                tiny_http::Header::from_bytes("Content-Type", "application/json")
-                                    .expect("static header");
+                            let header = tiny_http::Header::from_bytes(
+                                "Content-Type",
+                                "application/json; charset=utf-8",
+                            )
+                            .expect("static header");
                             let _ = request.respond(
                                 tiny_http::Response::from_string(payload).with_header(header),
                             );
@@ -1739,16 +1890,16 @@ mod tests {
     #[test]
     fn codex_scripts_carry_neither_the_token_nor_the_endpoint() {
         let dir = scripts_dir("token");
-        let forwarder = super::write_codex_hook_forwarder(&dir, 8125).unwrap();
-        let bridge = super::write_codex_mcp_bridge(&dir, 8125).unwrap();
         let token = super::init_token();
+        let forwarder = super::write_codex_hook_forwarder(&dir, 8125).unwrap();
+        let bridge = super::write_codex_mcp_bridge(&dir, "0a1b2c3d", 8125, token).unwrap();
         for path in [&forwarder, &bridge] {
             let script = std::fs::read_to_string(path).unwrap();
             assert!(!script.contains(token), "{}", path.display());
             assert!(!script.contains("8125"), "{}", path.display());
-            assert!(script.contains("listener.json"), "{}", path.display());
             assert!(path.starts_with(&dir), "{}", path.display());
         }
+        assert!(std::fs::read_to_string(&forwarder).unwrap().contains("listener.json"));
         let listener: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("listener.json")).unwrap()).unwrap();
         assert_eq!(listener["token"], token);
@@ -1784,33 +1935,79 @@ mod tests {
         removed.expect("generated hook forwarder should be removable");
     }
 
+    fn bridge_scratch() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("alethe-bridge-test-{}", nanoid::nanoid!(8)));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
     #[test]
-    fn codex_mcp_bridge_script_requests_with_basic_parsing() {
-        // A folder of its own, so this never touches the bridge a running app uses.
-        let dir = scripts_dir("bridge");
-        let path = super::write_codex_mcp_bridge(&dir, 8123).expect("bridge script should be written");
+    fn codex_mcp_bridge_script_speaks_utf8_both_ways() {
+        let script = super::CODEX_MCP_BRIDGE_SCRIPT;
+
+        assert!(script.is_ascii(), "Windows PowerShell reads a BOM-less script as ANSI");
+        assert!(script.contains("New-Object System.Text.UTF8Encoding $false"));
+        assert!(script.contains("[Console]::InputEncoding = $utf8"));
+        assert!(script.contains("[Console]::OutputEncoding = $utf8"));
+        assert!(script.contains("[Console]::OpenStandardInput(), $utf8"));
+        assert!(script.contains("[Console]::OpenStandardOutput(), $utf8"));
+        assert!(script.contains("$utf8.GetBytes($line)"));
+        assert!(script.contains("'application/json; charset=utf-8'"));
+        assert!(script.contains("$resp.GetResponseStream(), $utf8"));
+        assert!(!script.contains("Invoke-WebRequest") && !script.contains("Invoke-RestMethod"));
+    }
+
+    #[test]
+    fn codex_mcp_bridge_script_answers_failures_with_a_json_rpc_error() {
+        let script = super::CODEX_MCP_BRIDGE_SCRIPT;
+
+        assert!(script.contains("Send-RpcError $id -32000 $reason"));
+        assert!(script.contains("if ($null -eq $id) { return }"));
+        assert!(script.contains("if ($status -eq 401)"));
+        assert!(script.contains("Another Alethe instance"));
+        assert!(script.contains("[Console]::Error.WriteLine('[alethe-mcp] ' + $reason)"));
+    }
+
+    #[test]
+    fn codex_mcp_bridge_keeps_secrets_out_of_the_shared_script() {
+        let dir = bridge_scratch();
+        let path = super::write_codex_mcp_bridge(&dir, "0a1b2c3d", 8123, "tok'en")
+            .expect("bridge should be written");
         let script = std::fs::read_to_string(&path).expect("bridge script should be readable");
-        let removed = std::fs::remove_file(&path);
+        let endpoint: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("alethe-codex-mcp-0a1b2c3d.json")).unwrap(),
+        )
+        .unwrap();
+        let default_tag = std::fs::read_to_string(dir.join("alethe-codex-mcp-default.txt")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
 
-        assert!(
-            script.contains("Invoke-WebRequest -UseBasicParsing -ErrorAction Stop -Uri"),
-            "bridge script should pass -UseBasicParsing and -ErrorAction Stop to Invoke-WebRequest"
-        );
-        assert!(
-            !script.contains("Invoke-WebRequest -Uri"),
-            "bridge script should not call Invoke-WebRequest without -UseBasicParsing"
-        );
-        // Failures go to stderr; stdout stays reserved for JSON-RPC responses.
-        assert!(
-            !script.contains("catch {}"),
-            "bridge script should not swallow request failures"
-        );
-        assert!(
-            script.contains("[Console]::Error.WriteLine("),
-            "bridge script should report request failures on stderr"
-        );
-        removed.expect("generated bridge script should be removable");
+        assert_eq!(path.file_name().unwrap(), "alethe-codex-mcp-bridge.ps1");
+        assert_eq!(script, super::CODEX_MCP_BRIDGE_SCRIPT);
+        assert!(!script.contains("tok'en") && !script.contains("8123"));
+        assert_eq!(endpoint["port"], 8123);
+        assert_eq!(endpoint["token"], "tok'en");
+        assert_eq!(default_tag, "0a1b2c3d");
+    }
+
+    #[test]
+    fn codex_mcp_server_block_is_the_same_for_every_instance_and_forwards_the_planner() {
+        let dir = bridge_scratch();
+        let dev = super::write_codex_mcp_bridge(&dir, "11111111", 9123, "a").unwrap();
+        let installed = super::write_codex_mcp_bridge(&dir, "22222222", 9124, "b").unwrap();
+        let block = super::codex_mcp_server_block(&installed);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(super::codex_mcp_server_block(&dev), block);
+        let document = block
+            .parse::<toml_edit::DocumentMut>()
+            .expect("server block should be valid TOML");
+        let env_vars: Vec<&str> = document["mcp_servers"]["alethe"]["env_vars"]
+            .as_array()
+            .expect("env_vars list")
+            .iter()
+            .filter_map(|value| value.as_str())
+            .collect();
+        assert_eq!(env_vars, vec!["ALETHE_PLANNER", "ALETHE_INSTANCE"]);
     }
 
     fn legacy_hooks(script: &str) -> String {
