@@ -37,6 +37,7 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Fixed
 
+- **Codex usage.** A rate-limited HTTP response no longer spawns `codex app-server`; the error carries `retry-after` so the usage UI can back off.
 - **Codex session discovery honors `CODEX_HOME`.** Recent chats, reset-last-session, session titles, and
   rollout usage now read `$CODEX_HOME/sessions` when `CODEX_HOME` is set, matching Codex and auth lookup;
   the default remains `~/.codex/sessions`.
