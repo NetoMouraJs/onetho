@@ -55,8 +55,8 @@ jobs:
             label: Windows
           - platform: ubuntu-22.04
             label: Linux
-          - platform: macos-latest
-            label: macOS
+          # Onetho has no macOS app (Mac-Port: n/a). macOS runners queue/cancel and mark the
+          # whole CI red; keep Windows + Linux only.
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v5
