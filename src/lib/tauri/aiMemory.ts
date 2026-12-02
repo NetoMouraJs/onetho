@@ -28,6 +28,32 @@ export type AiMemoryCapabilities = {
   build: string | null
   /** Where the build comes from (a GitHub address). */
   repository: string | null
+  /** The build runs as its own background service, controlled through `ai-memory service`. */
+  serviceControl: boolean
+}
+
+/** What `ai-memory service status --json` reports. */
+export type AiMemoryService = {
+  /** The service's supervisor and server are running. */
+  running: boolean
+  /** Something answers on the service's address; with `running` false, another server. */
+  responding: boolean
+  serverUrl: string | null
+}
+
+/** `null` when the build has no background service, or it did not answer. */
+export async function aiMemoryServiceStatus(): Promise<AiMemoryService | null> {
+  return invoke<AiMemoryService | null>('ai_memory_service_status')
+}
+
+/** Starts the background service, which keeps running after Alethe closes. */
+export async function aiMemoryServiceStart(): Promise<void> {
+  await invoke('ai_memory_service_start')
+}
+
+/** Stops the background service for every agent on this machine. */
+export async function aiMemoryServiceStop(): Promise<void> {
+  await invoke('ai_memory_service_stop')
 }
 
 export async function aiMemoryDetect(command?: string): Promise<AiMemoryStatus> {

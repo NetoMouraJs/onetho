@@ -746,6 +746,21 @@ export const en = {
     'Something else is already answering on that port — most likely your own copy of ai-memory. Leave it running and use that one instead.',
   'aiMemory.error.unsupportedPlatform':
     'ai-memory publishes no build for this platform, so there is nothing to install here.',
+  'aiMemory.serviceRunning': 'ai-memory service running on {endpoint}',
+  'aiMemory.serviceStopped': 'ai-memory service stopped',
+  'aiMemory.controlLabel': 'Start and Stop control',
+  'aiMemory.controlService': 'ai-memory service',
+  'aiMemory.controlOnetho': "Alethe's own server",
+  'aiMemory.controlServiceHint':
+    'The service ai-memory installs for your account. It keeps running after Alethe closes and starts again when you log in.',
+  'aiMemory.controlOnethoHint': 'A server Alethe starts itself. It stops when Alethe closes.',
+  'aiMemory.serviceStopConfirm':
+    'Stopping the service turns ai-memory off for every agent on this computer, not only in Alethe, until you start it again or log in again.',
+  'aiMemory.serviceStopConfirmAction': 'Stop the service',
+  'aiMemory.serviceStopCancel': 'Cancel',
+  'aiMemory.error.serviceFailed':
+    'The ai-memory service did not carry out the command. Run ai-memory service status in a terminal to see why.',
+  'aiMemory.error.serviceTimeout': 'The ai-memory service took too long to answer.',
   'aiMemory.error.binaryMissing':
     'The download finished but no ai-memory binary was in it. Try installing again.',
 

@@ -3555,6 +3555,21 @@ export const zhCN: Record<MessageKey, string> = {
     '该端口上已有其他程序在响应 —— 很可能是你自己的 ai-memory 副本。让它继续运行并改用它即可。',
   'aiMemory.error.unsupportedPlatform':
     'ai-memory 没有为此平台发布构建，因此这里没有可安装的内容。',
+  'aiMemory.serviceRunning': 'ai-memory 服务正在 {endpoint} 上运行',
+  'aiMemory.serviceStopped': 'ai-memory 服务已停止',
+  'aiMemory.controlLabel': '启动和停止控制',
+  'aiMemory.controlService': 'ai-memory 服务',
+  'aiMemory.controlOnetho': 'Alethe 自己的服务器',
+  'aiMemory.controlServiceHint':
+    'ai-memory 为你的账户安装的服务。关闭 Alethe 后仍会运行，登录时会再次启动。',
+  'aiMemory.controlOnethoHint': '由 Alethe 自己启动的服务器，关闭 Alethe 时会停止。',
+  'aiMemory.serviceStopConfirm':
+    '停止服务会为这台电脑上的所有代理关闭 ai-memory（不仅是 Alethe），直到你再次启动它或重新登录。',
+  'aiMemory.serviceStopConfirmAction': '停止服务',
+  'aiMemory.serviceStopCancel': '取消',
+  'aiMemory.error.serviceFailed':
+    'ai-memory 服务没有执行该命令。请在终端运行 ai-memory service status 查看原因。',
+  'aiMemory.error.serviceTimeout': 'ai-memory 服务响应超时。',
   'aiMemory.error.binaryMissing': '下载已完成，但其中没有 ai-memory 可执行文件。请重新安装。',
   'prefs.orchestratorShortcuts': '编排快捷指令',
   'prefs.orchestratorShortcutsDesc':

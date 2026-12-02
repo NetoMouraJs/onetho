@@ -780,6 +780,9 @@ export type VoiceProviderFlags = Partial<
   Record<CloudVoiceProviderId, { configured: boolean; invalid: boolean }>
 >
 
+/** What the AI Memory Start/Stop buttons control: Alethe's own server, or ai-memory's service. */
+export type AiMemoryServerControl = 'onetho' | 'service'
+
 export type Preferences = {
   voiceProviders: VoiceProviderFlags
   language: Locale
@@ -875,6 +878,8 @@ export type Preferences = {
   remoteUseTailscale: boolean
 
   enabledFeatures: Record<FeatureId, boolean>
+  /** Start/Stop act on ai-memory's background service when the build has one. Default 'service'. */
+  aiMemoryServerControl: AiMemoryServerControl
   /** Roles and limits for delegated workers, sent to the orchestrator. */
   orchestration: OrchestrationSettings
   // UI-only, so it stays out of `orchestration`, which is sent to the Rust core as-is.
@@ -1063,6 +1068,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   remoteReadOnly: true,
   remoteAllowShellInput: false,
   remoteUseTailscale: false,
+  aiMemoryServerControl: 'service',
   enabledFeatures: {
     browser: true,
     graphify: true,
