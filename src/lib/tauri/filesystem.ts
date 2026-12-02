@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
+import type { ExternalEditorId } from '../types'
+
 export type DirectoryEntry = {
   name: string
   path: string
@@ -97,7 +99,7 @@ export async function openInVscode(path: string): Promise<void> {
   await invoke('open_in_vscode', { path })
 }
 
-export async function openInExternalEditor(path: string, editor: 'vscode' | 'cursor'): Promise<void> {
+export async function openInExternalEditor(path: string, editor: ExternalEditorId): Promise<void> {
   await invoke('open_in_external_editor', { path, editor })
 }
 

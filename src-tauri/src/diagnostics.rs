@@ -10,11 +10,11 @@ use crate::paths::{app_data_dir, spawn_log_path};
 fn existing_path_from_user_input(path: &str) -> Result<PathBuf, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
-        return Err("path vazio".to_string());
+        return Err("empty path".to_string());
     }
     let target = PathBuf::from(trimmed);
     if !target.exists() {
-        return Err(format!("path nao existe: {trimmed}"));
+        return Err(format!("path does not exist: {trimmed}"));
     }
     Ok(target)
 }
