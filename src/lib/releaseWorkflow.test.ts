@@ -2,11 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { describe, expect, it } from 'vitest'
 
-// Checkouts with core.autocrlf=true have CRLF line endings; the parsing below expects LF.
-function readWorkflow(path: string): string {
-  return readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
-}
-
+const readWorkflow = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
 const ciWorkflow = readWorkflow('.github/workflows/ci.yml')
 const releaseWorkflow = readWorkflow('.github/workflows/release.yml')
 

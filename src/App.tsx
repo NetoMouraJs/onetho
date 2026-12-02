@@ -65,9 +65,11 @@ import { useDiscordPresence } from './hooks/useDiscordPresence'
 import { useKeybindings } from './hooks/useKeybindings'
 import { useOpenRouterUsage } from './hooks/useOpenRouterUsage'
 import { useOrchestrationSettingsSync } from './hooks/useOrchestrationSettingsSync'
+import { usePlaybooksSync } from './hooks/usePlaybooksSync'
 import { useRemoteControlService } from './hooks/useRemoteControlService'
 import { useResourceSupervisor } from './hooks/useResourceSupervisor'
 import { useRouter9AutoStart } from './hooks/useRouter9AutoStart'
+import { useWorkersOnScreen } from './hooks/useWorkersOnScreen'
 import { startActivityTracker } from './lib/activityTracker'
 import { resumeAgentCanvasMirror } from './lib/agentCanvasMirror'
 import { APP_SHELL_ID } from './lib/appShell'
@@ -213,6 +215,7 @@ export default function App() {
   useKeybindings()
   useDiscordPresence()
   useOrchestrationSettingsSync()
+  usePlaybooksSync()
   useRemoteControlService()
   useCloseConfirmation()
   useResourceSupervisor(hydrated)
@@ -223,6 +226,7 @@ export default function App() {
   useCodexUsagePush()
   useOpenRouterUsage()
   useAgentsSidebarAutoOpen()
+  useWorkersOnScreen()
   useCliOpenRequests(hydrated)
 
   useEffect(() => {
