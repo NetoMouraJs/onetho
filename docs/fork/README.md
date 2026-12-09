@@ -33,8 +33,10 @@ Translated texts are **not** edited: `translate()` (`src/lib/i18n/index.ts`) swa
 
 ## Rules that keep merges cheap
 
-1. **Do not rename internal identifiers**: `ALETHE_*`, `alethe:*` keys, `alethe://` events,
-   `alethe-plugin:`, `window.alethe`, `.alethe/`, the `alethe_*` MCP tools, the `alethe_lib` crate.
+1. **Keep upstream internal identifiers** such as `ALETHE_*`, `alethe:*` keys, `alethe://`
+   events, `alethe-plugin:`, `window.alethe`, `.alethe/`, and the `alethe_lib` crate.
+   The orchestration MCP is a fork exception. The server is registered as `onetho` and advertises
+   `oc_*` tools. It accepts the former `alethe_*` tool names as unlisted compatibility aliases.
 2. **Do not edit translation files or upstream docs** to change the brand — use `brand.ts`.
 3. **Keep rebrand commits separate** from features and fixes.
 4. **Generic improvements go upstream first** (issue/PR on Kc1t). Once accepted, the fork no longer

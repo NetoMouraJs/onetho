@@ -1527,7 +1527,7 @@ export function useXtermSession(params: {
           await codexHooksConfigWrite(cwd, ptyId).catch(() => undefined)
           if (disposed) return
 
-          // Registers this Codex terminal as a planner too, so it can call alethe_delegate.
+          // Registers this Codex terminal as a planner too, so it can call oc_delegate.
           await codexMcpConfigWrite(cwd, ptyId, plannerLabelFor(ptyId, command), command).catch(
             () => undefined,
           )

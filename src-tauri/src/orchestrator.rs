@@ -123,7 +123,7 @@ pub fn orchestrator_mcp_config_path(
     let token = crate::agent_events::agent_hooks_token();
     let config = json!({
         "mcpServers": {
-            "alethe": {
+            (crate::orchestrator_core::MCP_SERVER_NAME): {
                 "type": "http",
                 "url": format!("{endpoint}/mcp"),
                 "headers": {
@@ -484,7 +484,7 @@ pub fn orchestrator_job_activity(
     state.core.job_activity(&job_id)
 }
 
-/// Interrupts a running worker and settles it as cancelled — the same path `alethe_cancel` takes.
+/// Interrupts a running worker and settles it as cancelled — the same path `oc_cancel` takes.
 #[tauri::command]
 pub fn orchestrator_cancel_job(
     state: tauri::State<'_, OrchestratorState>,
@@ -547,7 +547,7 @@ pub fn orchestrator_message(
     let mut arguments = serde_json::Map::new();
     arguments.insert("jobId".into(), Value::String(job_id));
     arguments.insert("message".into(), Value::String(message));
-    let tool = if steer { "alethe_steer" } else { "alethe_send" };
+    let tool = if steer { "oc_steer" } else { "oc_send" };
     crate::orchestrator_core::call_tool(&state.core, tool, &arguments, None)
 }
 

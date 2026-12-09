@@ -281,7 +281,7 @@ export async function orchestratorDefaultRuleSets(): Promise<RuleSet[]> {
   return invoke<RuleSet[]>('orchestrator_default_rule_sets')
 }
 
-/** The unified diff a worker has produced so far — the same text `alethe_diff` hands the planner. */
+/** The unified diff a worker has produced so far — the same text `oc_diff` hands the planner. */
 export async function orchestratorJobDiff(jobId: string): Promise<string> {
   return invoke<string>('orchestrator_job_diff', { jobId })
 }
@@ -303,7 +303,7 @@ export async function orchestratorMessage(
   return invoke<unknown>('orchestrator_message', { jobId, message, steer })
 }
 
-/** Interrupts a running worker and settles it as cancelled — the same path `alethe_cancel` takes. */
+/** Interrupts a running worker and settles it as cancelled — the same path `oc_cancel` takes. */
 export async function orchestratorCancelJob(jobId: string): Promise<unknown> {
   return invoke<unknown>('orchestrator_cancel_job', { jobId })
 }

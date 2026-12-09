@@ -90,7 +90,7 @@ pub fn find_set<'a>(sets: &'a [RuleSet], name: &str) -> Option<&'a RuleSet> {
 }
 
 /// Wording shared by every call site that refuses an unknown rule-set name, so a planner sees the
-/// same message whether the refusal came from delegating, from `rules_block`, or from `alethe_rules`.
+/// same message whether the refusal came from delegating, from `rules_block`, or from `oc_rules`.
 pub fn unknown_set_error(sets: &[RuleSet], name: &str) -> String {
     let names: Vec<&str> = sets.iter().map(|set| set.name.as_str()).collect();
     format!(

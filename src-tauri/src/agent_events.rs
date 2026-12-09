@@ -934,7 +934,7 @@ function Send-LocalAnswer($id, $msg, [string]$method) {
   if ($method -eq 'initialize') {
     $version = '2025-06-18'
     if ($msg.params -and $msg.params.protocolVersion) { $version = [string]$msg.params.protocolVersion }
-    Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"result":{"protocolVersion":' + (ConvertTo-Json -InputObject $version -Compress) + ',"capabilities":{"tools":{}},"serverInfo":{"name":"alethe","version":"1"}}}')
+    Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"result":{"protocolVersion":' + (ConvertTo-Json -InputObject $version -Compress) + ',"capabilities":{"tools":{}},"serverInfo":{"name":"onetho","version":"1"}}}')
   } elseif ($method -eq 'tools/list') {
     Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"result":{"tools":[]}}')
   } elseif ($method -eq 'ping') {
@@ -1060,8 +1060,9 @@ fn codex_mcp_shared_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn codex_mcp_server_block(script_path: &Path) -> String {
     let script_toml = toml_string(&script_path.to_string_lossy());
+    let server = crate::orchestrator_core::MCP_SERVER_NAME;
     format!(
-        "\n{CODEX_MCP_MARK_START}\n[mcp_servers.alethe]\ncommand = \"powershell.exe\"\nargs = [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", {script_toml}]\nenv_vars = [\"{PLANNER_ENV}\", \"{INSTANCE_ENV}\"]\n{CODEX_MCP_MARK_END}\n",
+        "\n{CODEX_MCP_MARK_START}\n[mcp_servers.{server}]\ncommand = \"powershell.exe\"\nargs = [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", {script_toml}]\nenv_vars = [\"{PLANNER_ENV}\", \"{INSTANCE_ENV}\"]\n{CODEX_MCP_MARK_END}\n",
     )
 }
 
@@ -1085,6 +1086,14 @@ fn codex_mcp_config_write_inner(
         String::new()
     };
 
+    let body = update_codex_mcp_config(&existing, &script_path)?;
+
+    // Keep the generated project config out of the repository's status.
+    let _ = crate::orchestrator_core::exclude_locally(&root, CODEX_PROJECT_CONFIG);
+    std::fs::write(&path, body).map_err(|e| format!("write_failed:{e}"))
+}
+
+fn update_codex_mcp_config(existing: &str, script_path: &Path) -> Result<String, String> {
     let mut kept_lines: Vec<&str> = Vec::new();
     let mut skipping = false;
     for line in existing.lines() {
@@ -1101,21 +1110,26 @@ fn codex_mcp_config_write_inner(
             kept_lines.push(line);
         }
     }
-    let mut body = kept_lines.join("\n");
-    if !body.is_empty() && !body.ends_with('\n') {
-        body.push('\n');
+    let kept = kept_lines.join("\n");
+    let config = kept
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "invalid Codex project configuration".to_string())?;
+    let server = crate::orchestrator_core::MCP_SERVER_NAME;
+    if config
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(server))
+        .is_some()
+    {
+        return Err(format!("the Codex MCP server '{server}' is already configured outside Onetho's managed block"));
     }
 
-    body.push_str(&codex_mcp_server_block(&script_path));
-
-    // Best effort: the file is Alethe's, so it stays out of the repository's status.
-    let _ = crate::orchestrator_core::exclude_locally(&root, CODEX_PROJECT_CONFIG);
-    std::fs::write(&path, body).map_err(|e| format!("write_failed:{e}"))
+    let mut body = kept.trim_end_matches('\n').to_string();
+    body.push_str(&codex_mcp_server_block(script_path));
+    Ok(body)
 }
 
-/// Writes (idempotently, replacing its own prior block) the `[mcp_servers.alethe]` section that
-/// registers this Codex terminal as an orchestrator planner — so a Codex-driven session can call
-/// `alethe_delegate` too, same as a Claude terminal already can.
+/// Writes the `[mcp_servers.onetho]` section, replacing only the existing managed block, and
+/// registers the terminal as an orchestrator planner.
 #[tauri::command]
 pub async fn codex_mcp_config_write(
     app: tauri::AppHandle,
@@ -2056,13 +2070,42 @@ mod tests {
         let document = block
             .parse::<toml_edit::DocumentMut>()
             .expect("server block should be valid TOML");
-        let env_vars: Vec<&str> = document["mcp_servers"]["alethe"]["env_vars"]
+        let env_vars: Vec<&str> = document["mcp_servers"]["onetho"]["env_vars"]
             .as_array()
             .expect("env_vars list")
             .iter()
             .filter_map(|value| value.as_str())
             .collect();
         assert_eq!(env_vars, vec!["ALETHE_PLANNER", "ALETHE_INSTANCE"]);
+    }
+
+    #[test]
+    fn codex_mcp_config_migrates_the_managed_server_and_preserves_user_entries() {
+        let existing = r#"[mcp_servers.custom]
+command = "custom-server"
+
+# alethe-managed-mcp-start
+[mcp_servers.alethe]
+command = "old-bridge"
+# alethe-managed-mcp-end
+"#;
+        let script = std::path::Path::new("bridge.ps1");
+        let body = super::update_codex_mcp_config(existing, script).expect("migrated config");
+        let config = body.parse::<toml_edit::DocumentMut>().expect("valid TOML");
+        let servers = &config["mcp_servers"];
+        assert!(servers.get("alethe").is_none());
+        assert_eq!(servers["custom"]["command"].as_str(), Some("custom-server"));
+        assert_eq!(servers["onetho"]["command"].as_str(), Some("powershell.exe"));
+        assert_eq!(super::update_codex_mcp_config(&body, script), Ok(body));
+    }
+
+    #[test]
+    fn codex_mcp_config_rejects_a_user_owned_onetho_registration() {
+        let existing = r#"[mcp_servers."onetho"]
+command = "custom-server"
+"#;
+        let script = std::path::Path::new("bridge.ps1");
+        assert!(super::update_codex_mcp_config(existing, script).is_err());
     }
 
     fn legacy_hooks(script: &str) -> String {
