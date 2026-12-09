@@ -960,6 +960,7 @@ export const en = {
     'Could not list the Codex models ({error}). You can still type a model name.',
   'prefs.orchestrationCustomModel': 'Use "{value}"',
   'prefs.orchestrationCodexOnly': 'Codex workers only',
+  'prefs.orchestrationCursorReadOnly': 'Cursor workers are always read-only',
   'prefs.orchestrationRouting': 'Routing',
   'prefs.orchestrationRoutingDesc':
     'Which role a delegated call runs as when the planner leaves the choice to Alethe.',
