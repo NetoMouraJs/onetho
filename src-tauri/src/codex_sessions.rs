@@ -597,7 +597,7 @@ mod codex_home_tests {
 
         let _ = fs::remove_dir_all(&home);
     }
-
+}
 
 #[cfg(test)]
 mod session_meta_tests {

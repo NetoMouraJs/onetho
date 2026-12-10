@@ -1,5 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react'
 import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { OnboardingModal } from '../components/modals/OnboardingModal'
