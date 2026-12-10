@@ -6,6 +6,7 @@ import { loadClaudeUsage } from '../lib/claudeUsageCache'
 import { traceCachedCodexUsage } from '../lib/codexUsageCache'
 import { setAgentFitness } from '../lib/tauri'
 import { useProjectsStore } from '../stores/projectsStore'
+import { startVisibleInterval } from './usePolling'
 
 export type QuotaWarning = {
   agent: 'claude' | 'codex'
@@ -74,10 +75,10 @@ export function useOrchestratorQuotaWarnings(): QuotaWarning[] {
     }
 
     void check()
-    const timer = window.setInterval(check, QUOTA_CHECK_INTERVAL_MS)
+    const stopPolling = startVisibleInterval(() => void check(), QUOTA_CHECK_INTERVAL_MS)
     return () => {
       cancelled = true
-      window.clearInterval(timer)
+      stopPolling()
     }
   }, [claudeAccess, codexAccess])
 

@@ -1,4 +1,5 @@
 use chrono::{Duration, Local, NaiveDate};
+use crate::provider_common::run_blocking;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
@@ -162,9 +163,10 @@ pub(crate) fn session_meta_id(path: &Path) -> Option<String> {
 
 #[tauri::command]
 pub async fn snapshot_codex_sessions(cwd: String) -> Result<Vec<CodexSessionSnapshot>, String> {
-    tokio::task::spawn_blocking(move || snapshot_codex_sessions_inner(cwd))
-        .await
-        .map_err(|error| format!("snapshot_codex_sessions: falha na task bloqueante: {error}"))?
+    run_blocking("snapshot_codex_sessions", move || {
+        snapshot_codex_sessions_inner(cwd)
+    })
+    .await
 }
 
 fn snapshot_codex_sessions_inner(cwd: String) -> Result<Vec<CodexSessionSnapshot>, String> {
@@ -507,18 +509,20 @@ fn get_codex_session_title_inner(session_id: String) -> Result<Option<String>, S
 pub async fn get_codex_session_title_info(
     session_id: String,
 ) -> Result<Option<CodexSessionTitle>, String> {
-    tokio::task::spawn_blocking(move || get_codex_session_title_info_inner(session_id))
-        .await
-        .map_err(|error| format!("get_codex_session_title_info: blocking task failed: {error}"))?
+    run_blocking("get_codex_session_title_info", move || {
+        get_codex_session_title_info_inner(session_id)
+    })
+    .await
 }
 
 /// Mirrors `get_claude_session_title`: a pane header only needs the title of
 /// the one session it is attached to.
 #[tauri::command]
 pub async fn get_codex_session_title(session_id: String) -> Result<Option<String>, String> {
-    tokio::task::spawn_blocking(move || get_codex_session_title_inner(session_id))
-        .await
-        .map_err(|error| format!("get_codex_session_title: blocking task failed: {error}"))?
+    run_blocking("get_codex_session_title", move || {
+        get_codex_session_title_inner(session_id)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -593,7 +597,7 @@ mod codex_home_tests {
 
         let _ = fs::remove_dir_all(&home);
     }
-}
+
 
 #[cfg(test)]
 mod session_meta_tests {

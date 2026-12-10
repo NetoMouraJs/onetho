@@ -10,8 +10,7 @@ const COMPLETION_POLL_MS = 5_000
 /**
  * Feeds `agentCanvasStore` from the app's own subagent hooks (SubagentStart/Stop, PreToolUse,
  * agent_events.rs) regardless of which pane is open — without this mounted somewhere always-on, the
- * orchestrator board's native-subagent branch never fills in outside the AgentCanvasPOC pane, since
- * that pane owned the only other listener for this event.
+ * orchestrator board's native-subagent branch never fills in.
  */
 export function useAgentHookBridge(): void {
   useEffect(() => {

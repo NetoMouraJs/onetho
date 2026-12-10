@@ -1,7 +1,7 @@
 # Upstream sync evaluation — Alethe 1.7.6 / 1.7.7
 
-Evaluation branch: `cursor/upstream-to-master-862d` (merge trial only; conflicts were
-recorded then aborted so this branch stays clean).
+Evaluation (and sync) branch: `cursor/upstream-to-master-862d`. The trial merge conflict map
+below guided the real `merge upstream/main` on this branch.
 
 | | Value |
 |---|---|
@@ -107,7 +107,7 @@ Trial: `git merge --no-commit --no-ff upstream/main` from Onetho `main` at `306c
 8. Record upstream base in [`CHANGELOG.md`](CHANGELOG.md) / What's New: e.g. `v1.7.7-1-g836e8f5`.
 9. Do **not** bump Onetho to `1.7.7`; stay on the fork version line.
 
-## Out of scope for this branch
+## Status
 
-This branch documents the evaluation only. Completing the merge and shipping it should be a
-follow-up once the conflict plan above is accepted.
+The merge of `upstream/main` at `836e8f5` into Onetho `main` was completed on this branch using the
+resolution plan above. Re-run the conflict inventory only if upstream moves again before merge.
