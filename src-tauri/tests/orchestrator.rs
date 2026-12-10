@@ -1403,6 +1403,26 @@ fn a_claude_worker_reports_its_result_and_tokens() {
     let core = Core::default();
     let store = dir.join("orchestrator.json");
     core.set_store(store.clone());
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let store = store.clone();
+        core.set_observer(Arc::new(move |snapshot| {
+            if snapshot["jobs"][0]["status"] == "done" {
+                // A short-lived reader can prevent replacing the store on Windows.
+                let reader = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(&store)
+                    .expect("hold the worker store open");
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(150));
+                    drop(reader);
+                });
+            }
+        }));
+    }
     let transcript = concat!(
         r#"{"type":"system","subtype":"init","session_id":"fake-session-1"}"#,
         "\n",
@@ -1437,10 +1457,22 @@ fn a_claude_worker_reports_its_result_and_tokens() {
     assert_eq!(job["tokens"]["last"]["outputTokens"], 5);
     assert_eq!(job["costUsd"], 0.0123);
 
-    let restored = Core::default();
-    restored.set_store(store);
-    restored.restore();
-    let restored_snapshot = restored.snapshot();
+    // The in-memory status is published before the final record is written to disk.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let restored_snapshot = loop {
+        let restored = Core::default();
+        restored.set_store(store.clone());
+        restored.restore();
+        let snapshot = restored.snapshot();
+        if snapshot["jobs"][0]["status"] == "done" {
+            break snapshot;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "completed worker was not persisted: {snapshot}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    };
     let restored_job = &restored_snapshot["jobs"][0];
     assert_eq!(restored_job["tokens"]["total"]["totalTokens"], 15);
     assert_eq!(restored_job["costUsd"], 0.0123);
