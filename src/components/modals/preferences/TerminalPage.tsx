@@ -251,7 +251,9 @@ export function TerminalPage({ enabledCount }: { enabledCount: number }) {
                 <span className={styles.visualStyleCopy}>
                   <strong>
                     {t(
-                      editorId === 'cursor' ? 'prefs.externalEditor.cursor' : 'prefs.externalEditor.vscode',
+                      editorId === 'cursor'
+                        ? 'prefs.externalEditor.cursor'
+                        : 'prefs.externalEditor.vscode',
                     )}
                   </strong>
                 </span>
