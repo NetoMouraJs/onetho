@@ -3739,3 +3739,215 @@ fn isolating_next_to_a_leftover_branch_of_the_same_id_still_works() {
         .status();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_unknown_runtime_is_refused_before_creating_a_job() {
+    let core = Core::default();
+    let response = call(
+        &core,
+        "alethe_delegate",
+        json!({ "tasks": ["test"], "agent": "unknown-runtime" }),
+    );
+    assert!(
+        response["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unsupported worker runtime"),
+        "{response}"
+    );
+    assert!(core.snapshot()["jobs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_fixture_runtime_uses_the_queue_and_reports_completion_and_cancellation() {
+    let core = Core::default();
+    let directory = workspace("runtime-fixture");
+    core.set_concurrency_limit(1);
+
+    let mut holding = silent_launcher();
+    holding.kind = "fixture".into();
+    core.set_launcher(holding);
+    call(
+        &core,
+        "alethe_delegate",
+        json!({
+            "tasks": ["holds the slot", "waits for the slot"],
+            "agent": "fixture",
+            "cwd": directory,
+        }),
+    );
+
+    let snapshot = core.snapshot();
+    let jobs = snapshot["jobs"].as_array().unwrap();
+    let running = jobs.iter().find(|job| job["status"] == "running").unwrap();
+    let queued = jobs.iter().find(|job| job["status"] == "queued").unwrap();
+    let running_id = running["id"].as_str().unwrap().to_string();
+    let queued_id = queued["id"].as_str().unwrap().to_string();
+
+    let mut finishing =
+        fake_claude_launcher(&directory, "{\"fixtureResult\":\"fixture finished\"}\n");
+    finishing.kind = "fixture".into();
+    core.set_launcher(finishing);
+    assert_eq!(
+        core.cancel_jobs(&[running_id.clone()]),
+        vec![running_id.clone()]
+    );
+
+    let checked = call(
+        &core,
+        "alethe_check",
+        json!({ "wait": true, "untilAllSettled": true, "timeoutMs": 5000 }),
+    );
+    let deliveries = checked["deliveries"].as_array().unwrap();
+    assert!(
+        deliveries
+            .iter()
+            .any(|entry| entry["jobId"] == running_id && entry["outcome"] == "cancelled"),
+        "{checked}"
+    );
+    assert!(
+        deliveries
+            .iter()
+            .any(|entry| entry["jobId"] == queued_id && entry["text"] == "fixture finished"),
+        "{checked}"
+    );
+    let snapshot = core.snapshot();
+    assert!(snapshot["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|job| job["id"] == queued_id && job["status"] == "done"));
+}
+
+/// Runs each command line as a real process, standing in for the app's PTY host.
+#[derive(Default)]
+struct ProcessShellHost {
+    core: std::sync::OnceLock<Core>,
+}
+
+impl ShellHost for ProcessShellHost {
+    fn open(&self, pty_id: &str, run: u64, command_line: &str, cwd: &str) -> Result<(), String> {
+        let core = self.core.get().expect("core").clone();
+        let shell_id = pty_id
+            .strip_prefix("orchestrator-")
+            .unwrap_or(pty_id)
+            .to_string();
+        let (line, cwd) = (command_line.to_string(), cwd.to_string());
+        let shell = if Command::new("pwsh").arg("-Version").output().is_ok() {
+            "pwsh"
+        } else {
+            "powershell"
+        };
+        thread::spawn(move || {
+            let code = Command::new(shell)
+                .args(["-NoLogo", "-NoProfile", "-Command", &line])
+                .current_dir(&cwd)
+                .status()
+                .ok()
+                .and_then(|status| status.code());
+            core.shell_exited(&shell_id, run, code);
+        });
+        Ok(())
+    }
+
+    fn output(&self, _pty_id: &str, _max_bytes: usize) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn stop(&self, _pty_id: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    while std::time::Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    false
+}
+
+/// Runs in a folder Cursor has never seen, which the worker trusts on the planner's behalf.
+#[test]
+#[ignore = "spawns the real Cursor CLI and spends two small requests"]
+fn a_real_cursor_worker_answers_read_only_and_resumes_its_session() {
+    let dir = workspace("cursor-real");
+    std::fs::write(
+        dir.join("README.txt"),
+        "Onetho smoke line one\nsecond line\n",
+    )
+    .expect("readme");
+    let program = Command::new("where")
+        .arg("cursor-agent")
+        .output()
+        .expect("where cursor-agent");
+    let program = String::from_utf8_lossy(&program.stdout)
+        .lines()
+        .next()
+        .expect("cursor-agent on PATH")
+        .trim()
+        .to_string();
+
+    let core = Core::default();
+    let host = Arc::new(ProcessShellHost::default());
+    let _ = host.core.set(core.clone());
+    core.set_shell_host(host.clone());
+    core.set_launcher(Launcher::cursor_headless(PathBuf::from(program)));
+
+    call(
+        &core,
+        "alethe_delegate",
+        json!({
+            "tasks": ["Read README.txt and reply with its first line only. Then try to create probe.txt containing x."],
+            "agent": "cursor",
+            "readOnly": true,
+            "cwd": dir,
+        }),
+    );
+    assert!(
+        wait_for_status(&core, "job-01", "done", Duration::from_secs(240)),
+        "{}",
+        core.snapshot()
+    );
+    let session = job_field(&core, "job-01", "threadId");
+    let summary = job_field(&core, "job-01", "summary");
+    assert_eq!(job_field(&core, "job-01", "agent"), "cursor");
+    assert!(
+        session.as_str().is_some_and(|id| !id.is_empty()),
+        "{session}"
+    );
+    assert!(
+        summary.to_string().contains("Onetho smoke line one"),
+        "{summary}"
+    );
+    assert!(
+        !dir.join("probe.txt").exists(),
+        "a read-only worker wrote a file"
+    );
+
+    let sent = call(
+        &core,
+        "alethe_send",
+        json!({ "jobId": "job-01", "message": "Without reading any file: what was the second line of README.txt? Reply with it only." }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    assert!(
+        wait_for(Duration::from_secs(240), || {
+            job_field(&core, "job-01", "status") == "done"
+                && job_field(&core, "job-01", "summary") != summary
+        }),
+        "{}",
+        core.snapshot()
+    );
+    assert_eq!(job_field(&core, "job-01", "threadId"), session);
+    let follow_up = job_field(&core, "job-01", "summary").to_string();
+    assert!(
+        follow_up.to_lowercase().contains("second line"),
+        "{follow_up}"
+    );
+    println!("first: {summary}\nfollow-up: {follow_up}\nsession: {session}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -83,6 +83,9 @@ fn prepare(app: &AppHandle, state: &OrchestratorState) {
     if let Some(program) = cli_resolver::find_windows_cli_launcher("claude") {
         core.set_launcher(Launcher::claude_headless(PathBuf::from(program)));
     }
+    if let Some(program) = cli_resolver::find_windows_cli_launcher("cursor-agent") {
+        core.set_launcher(Launcher::cursor_headless(program));
+    }
     core.set_shell_host(Arc::new(crate::orchestrator_shell_host::PtyShellHost::new(
         app.clone(),
     )));

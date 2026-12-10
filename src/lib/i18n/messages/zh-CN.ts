@@ -838,6 +838,7 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationModelsFailed': '无法列出 Codex 模型（{error}）。你仍然可以输入模型名称。',
   'prefs.orchestrationCustomModel': '使用“{value}”',
   'prefs.orchestrationCodexOnly': '仅限 Codex 工作者',
+  'prefs.orchestrationCursorReadOnly': 'Cursor 工作者始终以只读模式运行',
   'prefs.orchestrationRouting': '路由',
   'prefs.orchestrationRoutingDesc': '当规划器把选择权交给 Alethe 时，委派的调用以哪个角色运行。',
   'prefs.orchestrationRoutingIntro':

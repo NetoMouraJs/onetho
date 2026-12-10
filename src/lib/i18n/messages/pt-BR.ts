@@ -975,6 +975,7 @@ export const ptBR: Record<MessageKey, string> = {
     'Não foi possível listar os modelos do Codex ({error}). Você ainda pode digitar o nome de um modelo.',
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
   'prefs.orchestrationCodexOnly': 'Só para workers Codex',
+  'prefs.orchestrationCursorReadOnly': 'Workers Cursor sempre executam em modo somente leitura',
   'prefs.orchestrationRouting': 'Roteamento',
   'prefs.orchestrationRoutingDesc':
     'Com qual papel uma chamada delegada roda quando o planner deixa a escolha para o Alethe.',

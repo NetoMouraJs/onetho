@@ -17,6 +17,10 @@ vi.mock('../../../lib/tauri/orchestrator', () => ({
   ]),
 }))
 
+vi.mock('../../../lib/tauri/agents', () => ({
+  discoverProviderModels: vi.fn(async () => [{ id: 'cursor-test', label: 'Cursor Test Model' }]),
+}))
+
 const reviewer: OrchestrationRole = {
   name: 'reviewer',
   agent: 'codex',
@@ -75,6 +79,25 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
       })
     })
     expect(screen.getByText('9router')).toBeTruthy()
+  })
+
+  it('creates a read-only Cursor role and loads its available models', async () => {
+    withRoles([reviewer])
+    render(<OrchestrationPage />)
+
+    choose('Agent for reviewer', 'Cursor')
+    expect(orchestration().roles[0]).toMatchObject({
+      agent: 'cursor',
+      model: null,
+      effort: null,
+      readOnly: true,
+    })
+    expect(screen.getByRole('switch', { name: /read.only.*reviewer/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Effort for reviewer' })).toBeDisabled()
+
+    await act(async () => {})
+    choose('Model for reviewer', 'Cursor Test Model')
+    expect(orchestration().roles[0].model).toBe('cursor-test')
   })
 
   it('adds a role that the orchestrator can run as soon as it appears', () => {

@@ -24,6 +24,14 @@ pub use shells::{Shell, ShellHost, ShellOwner, SHELL_EXITED, SHELL_RUNNING, SHEL
 
 #[path = "orchestrator_rules.rs"]
 mod rules;
+
+#[path = "orchestrator_runtime.rs"]
+mod runtime;
+use runtime::{WorkerOpening, WorkerRuntime, WorkerSteer};
+
+#[path = "orchestrator_cursor.rs"]
+mod cursor;
+use cursor::{CursorCompletion, CursorRun};
 pub use rules::{default_rule_sets, find_set, rules_block, unknown_set_error, RuleSet, GENERAL_ID};
 
 #[path = "orchestrator_activity.rs"]
@@ -69,6 +77,15 @@ pub struct Launcher {
 }
 
 impl Launcher {
+    pub fn cursor_headless(program: PathBuf) -> Self {
+        Self {
+            kind: "cursor".into(),
+            program,
+            args: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+
     pub fn codex_app_server(program: PathBuf) -> Self {
         Self {
             kind: "codex".into(),
@@ -1002,6 +1019,7 @@ struct Inner {
     planner_seen: HashMap<String, u64>,
     shells: Vec<Shell>,
     shell_counter: u64,
+    cursor_runs: HashMap<String, Arc<CursorRun>>,
 }
 
 const DELIVERY_DONE: &str = "worker_done";
@@ -1128,6 +1146,7 @@ pub struct Core {
     store_write_lock: Arc<Mutex<()>>,
     /// Runs shells for planners. Set by the desktop app; the standalone binary has none.
     shell_host: Arc<Mutex<Option<Arc<dyn ShellHost>>>>,
+    cursor_config_root: PathBuf,
     /// The person's sets, injected by the app. Empty until then, which means "use ours".
     rule_sets: Arc<Mutex<Vec<RuleSet>>>,
     /// Distinguishes "the app never spoke" from "the person removed them all".
@@ -1153,6 +1172,7 @@ impl Default for Core {
             store: Arc::new(Mutex::new(None)),
             store_write_lock: Arc::new(Mutex::new(())),
             shell_host: Arc::new(Mutex::new(None)),
+            cursor_config_root: cursor::config_root(),
             rule_sets: Arc::new(Mutex::new(Vec::new())),
             rules_injected: Arc::new(AtomicBool::new(false)),
             codex_models: Arc::new(Mutex::new(None)),
@@ -1694,20 +1714,11 @@ fn stage_rpc(
 /// the follow-up keeps everything the worker already read.
 fn next_from_inbox(inner: &mut Inner, job_id: &str) -> Option<(Arc<Mutex<ChildStdin>>, Value)> {
     let job = inner.jobs.get_mut(job_id)?;
-    let stdin = job.stdin.clone()?;
+    job.stdin.as_ref()?;
     let thread_id = job.thread_id.clone()?;
-    let is_claude = job.agent == "claude";
+    let runtime = WorkerRuntime::for_agent(&job.agent).ok()?;
     let message = job.inbox.pop_front()?;
-    if is_claude {
-        return Some((
-            stdin,
-            json!({
-                "type": "user",
-                "message": { "role": "user", "content": [{ "type": "text", "text": message }] }
-            }),
-        ));
-    }
-    stage_turn_start(inner, job_id, &thread_id, &message).ok()
+    runtime.stage_turn(inner, job_id, &thread_id, message).ok()
 }
 
 fn approval_policy_value(approval_policy: &str) -> Value {
@@ -2168,6 +2179,10 @@ impl Core {
     /// `run` ties the report to one start of the shell: after a restart, the old process's exit
     /// arrives late and must not mark the new one exited.
     pub fn shell_exited(&self, shell_id: &str, run: u64, code: Option<i32>) {
+        if let Some(job_id) = shell_id.strip_prefix(cursor::SHELL_PREFIX) {
+            self.cursor_shell_exited(job_id, run, code);
+            return;
+        }
         let is_current = |entry: &Shell| {
             entry.id == shell_id && entry.run == run && entry.status == SHELL_RUNNING
         };
@@ -2574,7 +2589,29 @@ impl Core {
             );
             return;
         };
-        let is_claude = agent == "claude";
+        let runtime = match WorkerRuntime::for_agent(&agent) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.settle(job_id, STATUS_FAILED, "failed", &error);
+                return;
+            }
+        };
+        let opening = WorkerOpening {
+            cwd: &cwd,
+            prompt: &spec,
+            resume_thread: resume_thread.as_deref(),
+            approval_policy: &approval_policy,
+            sandbox: &sandbox,
+            web_search,
+            model: model.as_deref(),
+            effort: effort.as_deref(),
+        };
+        if runtime == WorkerRuntime::Cursor {
+            if let Err(error) = self.spawn_cursor_worker(job_id, &launcher.program, &opening) {
+                self.settle(job_id, STATUS_FAILED, "failed", &error);
+            }
+            return;
+        }
 
         let mut command = Command::new(&launcher.program);
         command
@@ -2583,15 +2620,7 @@ impl Core {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        // Claude keeps its own session on disk under this id — no separate resume RPC like Codex's
-        // `thread/resume`, the CLI just needs the id up front.
-        if is_claude {
-            command.args(claude_worker_args(
-                resume_thread.as_deref(),
-                model.as_deref(),
-                effort.as_deref(),
-            ));
-        }
+        runtime.configure_command(&mut command, &opening);
         let (memory_args, memory_env) = memory;
         command.args(memory_args);
         // A worker that inherited the planner's id would get the planner tools too.
@@ -2639,63 +2668,7 @@ impl Core {
             self.notify(&inner);
         }
 
-        if is_claude {
-            // no handshake: the first line written is the first turn
-            let _ = send_rpc(
-                &stdin,
-                &json!({
-                    "type": "user",
-                    "message": { "role": "user", "content": [{ "type": "text", "text": spec }] }
-                }),
-            );
-        } else {
-            let _ = send_rpc(
-                &stdin,
-                &json!({
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "clientInfo": { "name": "alethe-orchestrator", "title": "Alethe", "version": "1" },
-                        // Granular approvals are gated behind this: without it the worker cannot route
-                        // its question here and gives up on the write instead of asking.
-                        "capabilities": { "experimentalApi": true }
-                    }
-                }),
-            );
-            let _ = send_rpc(&stdin, &json!({ "method": "initialized" }));
-            // Codex keeps threads on disk, so a worker whose process died can pick up its own history
-            // instead of reading everything again.
-            let mut opening = match &resume_thread {
-                Some(thread_id) => json!({
-                    "id": 2,
-                    "method": "thread/resume",
-                    "params": thread_resume_params(
-                        thread_id,
-                        &cwd,
-                        &approval_policy,
-                        &sandbox,
-                        web_search,
-                        model.as_deref(),
-                        effort.as_deref(),
-                    )
-                }),
-                None => json!({
-                    "id": 2,
-                    "method": "thread/start",
-                    "params": thread_start_params(
-                        &cwd,
-                        &approval_policy,
-                        &sandbox,
-                        web_search,
-                        model.as_deref(),
-                        effort.as_deref(),
-                    )
-                }),
-            };
-            let plugins = guard(&self.inner).worker_disabled_plugins.clone();
-            disable_plugins(&mut opening["params"], &plugins);
-            let _ = send_rpc(&stdin, &opening);
-        }
+        runtime.open(self, &stdin, &opening);
 
         self.arm_watchdog(job_id);
 
@@ -2713,12 +2686,13 @@ impl Core {
                     let Ok(message) = serde_json::from_str::<Value>(&line) else {
                         continue;
                     };
-                    core.activity.record(&owned_id, &cwd, is_claude, &message);
-                    if is_claude {
-                        core.on_worker_message_claude(&owned_id, &message);
-                    } else {
-                        core.on_worker_message(&owned_id, &stdin, &spec, &message);
-                    }
+                    core.activity.record(
+                        &owned_id,
+                        &cwd,
+                        runtime == WorkerRuntime::Claude,
+                        &message,
+                    );
+                    runtime.on_message(&core, &owned_id, &stdin, &spec, &message);
                 }
                 // A process torn down before a revive closes late; it must not end the new run.
                 let current = guard(&core.inner).jobs.get(&owned_id).is_some_and(|job| {
@@ -2746,31 +2720,28 @@ impl Core {
         let core = self.clone();
         let job_id = job_id.to_string();
         // Each turn that gets a budget is armed again, so this watchdog answers only for its own.
-        let Some((turn, timeout_ms)) = guard(&self.inner)
-            .jobs
-            .get(&job_id)
-            .and_then(|job| job.timeout_ms.map(|timeout_ms| (job.turn, timeout_ms)))
-        else {
+        let Some((turn, timeout_ms, cursor_run)) = ({
+            let inner = guard(&self.inner);
+            inner.jobs.get(&job_id).and_then(|job| {
+                job.timeout_ms.map(|timeout_ms| {
+                    let cursor_run = inner.cursor_runs.get(&job_id).map(|run| run.serial);
+                    (job.turn, timeout_ms, cursor_run)
+                })
+            })
+        }) else {
             return;
         };
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(timeout_ms));
-            let (payload, written) = {
-                let inner = guard(&core.inner);
+            let (interrupt, written) = {
+                let mut inner = guard(&core.inner);
                 let Some(job) = inner.jobs.get(&job_id) else {
                     return;
                 };
                 if job.settled() || job.turn != turn {
                     return;
                 }
-                let payload = match (job.thread_id.clone(), job.active_turn_id.clone()) {
-                    (Some(thread_id), Some(turn_id)) => {
-                        Some(json!({ "threadId": thread_id, "turnId": turn_id }))
-                    }
-                    _ => None,
-                };
-                // The live stream holds what the worker said this turn and the report its last
-                // finished message, which for Codex is part of the stream. Neither is dropped.
+                let runtime = WorkerRuntime::for_agent(&job.agent);
                 let reply = job.reply.trim();
                 let report = job.report.trim();
                 let written = if reply.is_empty() {
@@ -2780,26 +2751,22 @@ impl Core {
                 } else {
                     tail(&format!("{report}\n\n{reply}"), REPLY_LIMIT)
                 };
-                (payload, written)
+                let interrupt = runtime
+                    .ok()
+                    .and_then(|runtime| runtime.stage_interrupt(&mut inner, &job_id, false));
+                (interrupt, written)
             };
-            if let Some(payload) = payload {
-                let staged = {
-                    let mut inner = guard(&core.inner);
-                    stage_rpc(&mut inner, &job_id, "turn/interrupt", payload)
-                };
-                if let Ok((stdin, request)) = staged {
-                    // Detached: a worker that stopped reading its input can hold the write, and
-                    // the stop below still has to happen on time. The teardown closes the pipe.
-                    thread::spawn(move || {
-                        let _ = send_rpc(&stdin, &request);
-                    });
-                }
+            if let Some((stdin, request)) = interrupt {
+                // A worker whose stdin is full must not delay teardown.
+                thread::spawn(move || {
+                    let _ = send_rpc(&stdin, &request);
+                });
             }
             let stopped = format!(
                 "worker passed its {}s budget and was stopped",
                 timeout_ms / 1000
             );
-            core.finish(
+            core.finish_turn_with_completion(
                 &job_id,
                 STATUS_FAILED,
                 Some("timeout".into()),
@@ -2809,6 +2776,8 @@ impl Core {
                     format!("{stopped}. What it had written by then:\n\n{written}")
                 },
                 true,
+                true,
+                cursor_run.map(|serial| CursorCompletion { serial, turn: None }),
             );
         });
     }
@@ -2891,6 +2860,13 @@ impl Core {
                 .jobs
                 .get_mut(job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
+            let runtime = WorkerRuntime::for_agent(&job.agent)?;
+            if runtime == WorkerRuntime::Cursor {
+                return Err("Cursor workers do not support interactive approvals".into());
+            }
+            if !runtime.accepts_approvals() {
+                return Err(format!("job {job_id} is not waiting on anything"));
+            }
             let pending = job
                 .pending
                 .take()
@@ -2971,63 +2947,16 @@ impl Core {
     pub fn cancel_jobs(&self, job_ids: &[String]) -> Vec<String> {
         let mut cancelled = Vec::new();
         for job_id in job_ids.iter().cloned() {
-            let claude = {
-                let inner = guard(&self.inner);
-                inner.jobs.get(&job_id).map(|job| job.agent == "claude")
+            let staged = {
+                let mut inner = guard(&self.inner);
+                inner
+                    .jobs
+                    .get(&job_id)
+                    .and_then(|job| WorkerRuntime::for_agent(&job.agent).ok())
+                    .and_then(|runtime| runtime.stage_interrupt(&mut inner, &job_id, true))
             };
-            if claude == Some(true) {
-                // `cancel_queued` clears the CLI's own queue in the same round trip, so nothing
-                // it was holding starts a turn between the abort and the teardown below.
-                let staged = {
-                    let mut inner = guard(&self.inner);
-                    inner.jobs.get_mut(&job_id).and_then(|job| {
-                        job.awaiting_steer = false;
-                        job.next_request_id += 1;
-                        let request_id = format!("{job_id}-interrupt-{}", job.next_request_id);
-                        job.stdin.clone().map(|stdin| {
-                            (
-                                stdin,
-                                json!({
-                                    "type": "control_request",
-                                    "request_id": request_id,
-                                    "request": { "subtype": "interrupt", "cancel_queued": true }
-                                }),
-                            )
-                        })
-                    })
-                };
-                if let Some((stdin, request)) = staged {
-                    let _ = send_rpc(&stdin, &request);
-                }
-                self.finish(
-                    &job_id,
-                    STATUS_CANCELLED,
-                    Some("cancelled".into()),
-                    "cancelled by the lead".into(),
-                    true,
-                );
-                cancelled.push(job_id);
-                continue;
-            }
-            let payload = {
-                let inner = guard(&self.inner);
-                inner.jobs.get(&job_id).and_then(|job| {
-                    match (job.thread_id.clone(), job.active_turn_id.clone()) {
-                        (Some(thread_id), Some(turn_id)) => {
-                            Some(json!({ "threadId": thread_id, "turnId": turn_id }))
-                        }
-                        _ => None,
-                    }
-                })
-            };
-            if let Some(payload) = payload {
-                let staged = {
-                    let mut inner = guard(&self.inner);
-                    stage_rpc(&mut inner, &job_id, "turn/interrupt", payload)
-                };
-                if let Ok((stdin, request)) = staged {
-                    let _ = send_rpc(&stdin, &request);
-                }
+            if let Some((stdin, request)) = staged {
+                let _ = send_rpc(&stdin, &request);
             }
             self.finish(
                 &job_id,
@@ -3041,7 +2970,7 @@ impl Core {
         cancelled
     }
 
-    fn on_worker_message(
+    fn on_codex_message(
         &self,
         job_id: &str,
         stdin: &Arc<Mutex<ChildStdin>>,
@@ -3238,7 +3167,7 @@ impl Core {
     }
 
     /// Flat `{"type": ...}` events, no request/response envelope like Codex's.
-    fn on_worker_message_claude(&self, job_id: &str, message: &Value) {
+    fn on_claude_message(&self, job_id: &str, message: &Value) {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
             "rate_limit_event" => {
@@ -3416,14 +3345,51 @@ impl Core {
         terminal: bool,
         announce: bool,
     ) {
+        self.finish_turn_with_completion(job_id, status, outcome, text, terminal, announce, None);
+    }
+
+    fn finish_turn_with_completion(
+        &self,
+        job_id: &str,
+        status: &str,
+        outcome: Option<String>,
+        text: String,
+        terminal: bool,
+        announce: bool,
+        completion: Option<CursorCompletion>,
+    ) {
         let staged;
+        let shell;
         {
             let mut inner = guard(&self.inner);
+            if completion.as_ref().is_some_and(|completion| {
+                !inner
+                    .cursor_runs
+                    .get(job_id)
+                    .is_some_and(|run| run.serial == completion.serial)
+            }) {
+                return;
+            }
             let Some(job) = inner.jobs.get_mut(job_id) else {
                 return;
             };
             if job.settled() {
                 return;
+            }
+            if let Some(result) = completion
+                .as_ref()
+                .and_then(|completion| completion.turn.as_ref())
+            {
+                job.thread_id = Some(result.session.clone());
+                if let Some(last) = &result.usage {
+                    let total = job
+                        .tokens
+                        .as_ref()
+                        .and_then(|tokens| tokens.get("total"))
+                        .map_or_else(|| last.clone(), |total| add_token_counts(total, last));
+                    job.tokens = Some(json!({ "last": last, "total": total }));
+                }
+                job.reply = text.clone();
             }
             job.status = status.to_string();
             job.pending = None;
@@ -3437,8 +3403,24 @@ impl Core {
             if terminal {
                 job.teardown();
             }
+            // A Cursor turn is one process: a follow-up that waited for it starts the next one.
+            let continue_cursor =
+                completion.is_some() && status == STATUS_DONE && !job.inbox.is_empty();
+            if continue_cursor {
+                job.status = STATUS_QUEUED.to_string();
+            } else if job.agent == "cursor" && status != STATUS_DONE {
+                job.inbox.clear();
+            }
+            shell = if terminal {
+                inner.cursor_runs.remove(job_id)
+            } else {
+                None
+            };
             // A queued worker that ends here must not be started by the queue later.
             inner.queue.retain(|queued| queued != job_id);
+            if continue_cursor {
+                inner.queue.push_back(job_id.to_string());
+            }
             inner.deliveries.retain(|delivery| {
                 !(delivery.kind == DELIVERY_BLOCKED && delivery.job_id == job_id)
             });
@@ -3476,6 +3458,13 @@ impl Core {
                 release_oldest_parked(&mut inner);
             }
             self.notify(&inner);
+        }
+        if let Some(run) = shell {
+            if *guard(&run.started) {
+                if let Ok(host) = self.shell_host() {
+                    let _ = host.stop(&cursor::pty_id(job_id, run.serial));
+                }
+            }
         }
         if let Some((stdin, request)) = staged {
             if announce {
@@ -3904,7 +3893,7 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "alethe_delegate",
-            "description": "Hand independent units of work to Codex or Claude workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with alethe_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see alethe_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe.",
+            "description": "Hand independent units of work to Codex, Claude or Cursor workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with alethe_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see alethe_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -3915,8 +3904,8 @@ pub fn tools() -> Value {
                     },
                     "agent": {
                         "type": "string",
-                        "enum": ["codex", "claude"],
-                        "description": "Which CLI runs the worker. Defaults to codex. A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
+                        "enum": ["codex", "claude", "cursor"],
+                        "description": "Which CLI runs the worker. Defaults to codex. Cursor only accepts readOnly tasks and supports queued follow-ups via alethe_send. A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
                     },
                     "cwd": { "type": "string", "description": "Working directory. Defaults to your own terminal's folder; pass it when Alethe does not know that folder." },
                     "rules": {
@@ -3956,7 +3945,7 @@ pub fn tools() -> Value {
                     },
                     "readOnly": {
                         "type": "boolean",
-                        "description": "Start each Codex worker in a read-only sandbox: it can read files and run commands, but cannot write. Use it for reviews and audits that must not change anything. Cannot be combined with askForApproval, and not available for Claude workers."
+                        "description": "Start each Codex worker in a read-only sandbox: it can read files and run commands, but cannot write. Use it for reviews and audits that must not change anything. Cursor requires readOnly and denies file writes and shell commands. Cannot be combined with askForApproval, and not available for Claude workers."
                     },
                     "timeoutSeconds": {
                         "type": "number",
@@ -4483,8 +4472,7 @@ fn dispatch_tool(
             };
             let model = option_name(arguments, "model")?;
             let effort = option_name(arguments, "effort")?;
-            // Not validated here on purpose — an unconfigured agent fails cleanly later, in
-            // `spawn_worker`, through the normal delivery path.
+            // A supported runtime whose CLI is unavailable reports through the job delivery.
             let agent = arguments
                 .get("agent")
                 .and_then(Value::as_str)
@@ -4493,7 +4481,21 @@ fn dispatch_tool(
                 .to_string();
             // The headless Claude launch bypasses permissions. Dropping readOnly silently would
             // hand a worker meant to only read the right to write.
-            if agent == "claude" && read_only {
+            let runtime = WorkerRuntime::for_agent(&agent)?;
+            if runtime == WorkerRuntime::Cursor {
+                if ask {
+                    return Err("Cursor workers do not support interactive approvals".into());
+                }
+                if !read_only {
+                    return Err("Cursor workers require readOnly: true".into());
+                }
+                if effort.is_some() || web_search {
+                    return Err(
+                        "Cursor workers do not support effort or webSearch overrides".into(),
+                    );
+                }
+            }
+            if runtime == WorkerRuntime::Claude && read_only {
                 return Err("readOnly applies to Codex workers only".into());
             }
             // A read-only worker gives up on a write instead of asking, so it would never ask.
@@ -4895,70 +4897,33 @@ fn dispatch_tool(
             let job_id = required_str(arguments, "jobId")?;
             let message = required_str(arguments, "message")?;
             let mut inner = guard(&core.inner);
-            let (agent, thread_id, turn_id) = {
-                let job = inner
+            let runtime = WorkerRuntime::for_agent(
+                &inner
                     .jobs
                     .get(&job_id)
-                    .ok_or_else(|| format!("unknown job {job_id}"))?;
-                let thread_id = job
-                    .thread_id
-                    .clone()
-                    .ok_or_else(|| format!("job {job_id} has no thread yet"))?;
-                (job.agent.clone(), thread_id, job.active_turn_id.clone())
-            };
-            if agent == "claude" {
-                let job = inner
-                    .jobs
-                    .get_mut(&job_id)
-                    .ok_or_else(|| format!("unknown job {job_id}"))?;
-                // Claude has no mid-turn steer: the only control message that reaches a running
-                // turn is `interrupt`. Queueing the correction first and aborting second gets the
-                // same result, because `finish_turn` hands the inbox straight back to the worker.
-                let live = job.status == STATUS_RUNNING;
-                let stdin = job.stdin.clone();
-                match (live, stdin) {
-                    (true, Some(stdin)) => {
-                        job.inbox.push_front(message);
-                        job.awaiting_steer = true;
-                        job.next_request_id += 1;
-                        let request_id = format!("{job_id}-interrupt-{}", job.next_request_id);
-                        core.notify(&inner);
-                        drop(inner);
-                        let request = json!({
-                            "type": "control_request",
-                            "request_id": request_id,
-                            "request": { "subtype": "interrupt" }
-                        });
-                        send_rpc(&stdin, &request)?;
-                        return Ok(json!({ "steered": job_id }));
-                    }
-                    _ => {
-                        job.inbox.push_back(message);
-                        let queued = job.inbox.len();
-                        core.notify(&inner);
-                        return Ok(json!({
-                            "queued": job_id,
-                            "waiting": queued,
-                            "note": "worker is not running a turn; the steer starts as its next one"
-                        }));
-                    }
+                    .ok_or_else(|| format!("unknown job {job_id}"))?
+                    .agent,
+            )?;
+            let steer = runtime.stage_steer(&mut inner, &job_id, message)?;
+            if matches!(&steer, WorkerSteer::Queued(_) | WorkerSteer::Interrupt(_)) {
+                core.notify(&inner);
+            }
+            drop(inner);
+            match steer {
+                WorkerSteer::Queued(waiting) => Ok(json!({
+                    "queued": job_id,
+                    "waiting": waiting,
+                    "note": "worker is not running a turn; the steer starts as its next one"
+                })),
+                WorkerSteer::Interrupt((stdin, request)) => {
+                    send_rpc(&stdin, &request)?;
+                    Ok(json!({ "steered": job_id }))
+                }
+                WorkerSteer::Direct((stdin, request), turn_id) => {
+                    send_rpc(&stdin, &request)?;
+                    Ok(json!({ "steered": job_id, "turnId": turn_id }))
                 }
             }
-            let turn_id =
-                turn_id.ok_or_else(|| format!("job {job_id} has no running turn to steer"))?;
-            let (stdin, request) = stage_rpc(
-                &mut inner,
-                &job_id,
-                "turn/steer",
-                json!({
-                    "threadId": thread_id,
-                    "input": [{ "type": "text", "text": message }],
-                    "expectedTurnId": turn_id
-                }),
-            )?;
-            drop(inner);
-            send_rpc(&stdin, &request)?;
-            Ok(json!({ "steered": job_id, "turnId": turn_id }))
         }
 
         "alethe_send" => {
@@ -4969,6 +4934,10 @@ fn dispatch_tool(
                 .jobs
                 .get(&job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
+            if WorkerRuntime::for_agent(&job.agent)? == WorkerRuntime::Cursor {
+                drop(inner);
+                return core.send_cursor(&job_id, message);
+            }
             let thread_id = job
                 .thread_id
                 .clone()
@@ -5010,24 +4979,8 @@ fn dispatch_tool(
                     inner.max_concurrent
                 ));
             }
-            // Claude's process is already sitting there, multi-turn — the next line written on its
-            // stdin just is the next turn, no `turn/start` RPC to build like Codex needs.
-            let is_claude = job.agent == "claude";
-            let (stdin, request) = if is_claude {
-                let stdin = job
-                    .stdin
-                    .clone()
-                    .ok_or_else(|| format!("job {job_id} has no live worker"))?;
-                (
-                    stdin,
-                    json!({
-                        "type": "user",
-                        "message": { "role": "user", "content": [{ "type": "text", "text": message }] }
-                    }),
-                )
-            } else {
-                stage_turn_start(&mut inner, &job_id, &thread_id, &message)?
-            };
+            let runtime = WorkerRuntime::for_agent(&job.agent)?;
+            let (stdin, request) = runtime.stage_turn(&mut inner, &job_id, &thread_id, message)?;
             if let Some(job) = inner.jobs.get_mut(&job_id) {
                 job.status = STATUS_RUNNING.to_string();
                 job.superseded_by = None;

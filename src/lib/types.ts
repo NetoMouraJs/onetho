@@ -663,7 +663,7 @@ export const DEFAULT_ROUTER9_PREFERENCES: Router9Preferences = {
 /** A named preset for delegated workers. A delegate call that names it gets exactly these values. */
 export type OrchestrationRole = {
   name: string
-  agent: 'codex' | 'claude'
+  agent: 'codex' | 'claude' | 'cursor'
   /** null runs the CLI's default model. */
   model: string | null
   /** Reasoning effort, as the chosen CLI names it; null keeps the CLI's setting. */
