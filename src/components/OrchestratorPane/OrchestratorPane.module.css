@@ -1259,7 +1259,6 @@
   min-height: 0;
   background: var(--bg-elevated);
   border-left: 1px solid var(--border);
-  transition: width 0.14s ease;
 }
 
 .rail[data-collapsed='true'] {

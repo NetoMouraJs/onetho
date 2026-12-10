@@ -8,6 +8,13 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Changed
+
+- Synced with upstream Alethe `v1.7.7-1-g836e8f5` (WebGL terminals, leaner re-renders, Windows
+  startup/close fixes, Agents panel upgrades, memory-pressure deadlock fix, dead Agent Canvas and
+  macOS tree removed from this repo). Fork identity, usage/Codex fixes, external editor preference
+  and Dev diagnostics are kept on top. Details: [`UPSTREAM_EVAL_1.7.7.md`](UPSTREAM_EVAL_1.7.7.md).
+
 ## [0.1.0] - 2026-10-19
 
 Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960ae96c`).
