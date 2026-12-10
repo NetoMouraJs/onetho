@@ -15,7 +15,7 @@ beforeEach(() => {
 })
 
 describe('enableOrchestratorFeature', () => {
-  it('turns Claude and Codex usage reading on with the feature and says so', () => {
+  it('turns Claude, Codex, and Grok usage reading on with the feature and says so', () => {
     enableOrchestratorFeature()
 
     expect(preferences().enabledFeatures.orchestrator).toBe(true)
@@ -24,11 +24,13 @@ describe('enableOrchestratorFeature', () => {
       codex: true,
       antigravity: false,
       kimi: false,
-      grok: false,
+      grok: true,
       openrouter: false,
     })
     const [toast] = useUiStore.getState().toasts
-    expect(toast.body).toContain('Claude Code, Codex')
+    expect(toast.body).toContain('Grok Build')
+    expect(toast.body).toContain('Claude Code')
+    expect(toast.body).toContain('Codex')
   })
 
   it('names only the provider it had to turn on', () => {
@@ -79,7 +81,7 @@ describe('enableOrchestratorFeature', () => {
     expect(useUiStore.getState().toasts).toEqual([])
   })
 
-  it('says nothing when both were already on', () => {
+  it('says nothing when every orchestrator provider was already on', () => {
     useProjectsStore.setState({
       preferences: {
         ...DEFAULT_PREFERENCES,
@@ -88,7 +90,7 @@ describe('enableOrchestratorFeature', () => {
           codex: true,
           antigravity: false,
           kimi: false,
-          grok: false,
+          grok: true,
           openrouter: false,
         },
       },

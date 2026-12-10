@@ -13,7 +13,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - Grok Build usage card on the home usage strip and in the AI usage modal, reading the same
   `cli-chat-proxy.grok.com` billing endpoint the official Grok CLI uses (`grok login` credentials in
   `~/.grok/auth.json`). Shows weekly or monthly pool usage, handles sign-in missing, rate limits, and
-  manual refresh with throttling like Claude.
+  manual refresh with throttling like Claude. OIDC access tokens are refreshed through
+  `auth.x.ai/oauth2/token` and written back to `auth.json` atomically (same shape as the CLI).
+  Orchestrator setup turns Grok usage consent on with Claude and Codex; the Grok topbar pill defaults
+  on for new and migrated profiles.
 
 ### Changed
 

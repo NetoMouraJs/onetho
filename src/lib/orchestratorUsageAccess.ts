@@ -3,14 +3,15 @@ import { useUiStore } from '../stores/uiStore'
 import { getLocale, translate } from './i18n'
 import { USAGE_PROVIDERS } from './usageProviders'
 
-/** The orchestrator warns and picks roles from the quota of these two. */
+/** The orchestrator warns and picks roles from the quota of these providers. */
 const ORCHESTRATOR_PROVIDERS = USAGE_PROVIDERS.filter(
-  (provider) => provider.id === 'claude' || provider.id === 'codex',
+  (provider) =>
+    provider.id === 'claude' || provider.id === 'codex' || provider.id === 'grok',
 )
 
 /**
- * Turns the orchestrator feature on. It reads Claude and Codex quota, so their usage reading is
- * turned on with it and the user is told. This only happens on the switch from off to on: a user
+ * Turns the orchestrator feature on. It reads Claude, Codex, and Grok quota, so their usage reading
+ * is turned on with it and the user is told. This only happens on the switch from off to on: a user
  * who turns the reading off again afterwards keeps it off, and the orchestrator runs without quota.
  */
 export function enableOrchestratorFeature(): void {

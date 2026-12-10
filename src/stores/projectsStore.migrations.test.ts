@@ -551,6 +551,21 @@ describe('projects file migration', () => {
     expect(migrated.projects[0].terminals[0].remoteShared).toBe(true)
   })
 
+  it('enables the Grok topbar pill when the saved file predates the preference', () => {
+    expect(
+      normalizePreferences({
+        ...DEFAULT_PREFERENCES,
+        topbarShowGrokUsage: undefined as unknown as boolean,
+      }).topbarShowGrokUsage,
+    ).toBe(true)
+    expect(
+      normalizePreferences({
+        ...DEFAULT_PREFERENCES,
+        topbarShowGrokUsage: false,
+      }).topbarShowGrokUsage,
+    ).toBe(false)
+  })
+
   it('starts a profile with no saved file with every usage provider off', () => {
     const off = {
       claude: false,

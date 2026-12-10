@@ -1069,7 +1069,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   topbarShowCodexUsage: true,
   topbarShowAntigravityUsage: true,
   topbarShowKimiUsage: false,
-  topbarShowGrokUsage: false,
+  topbarShowGrokUsage: true,
   topbarShowOpenRouterUsage: true,
   topbarShowSync: true,
   topbarShowProfile: true,

@@ -8,6 +8,10 @@ const LEGACY_SESSION_SCOPE: &str = "https://accounts.x.ai/sign-in";
 const CLI_PROXY_DEFAULT: &str = "https://cli-chat-proxy.grok.com/v1";
 const TOKEN_AUTH_HEADER: &str = "xai-grok-cli";
 const FALLBACK_CLIENT_VERSION: &str = "1.0.0";
+const DEFAULT_OIDC_ISSUER: &str = "https://auth.x.ai";
+const DEFAULT_OIDC_CLIENT_ID: &str = "b1a00492-073a-47ea-816f-4c329264a828";
+/// Match Grok CLI early invalidation (five minutes before `expires_at`).
+const REFRESH_MARGIN_MS: i64 = 300_000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GrokUsageWindow {
@@ -30,6 +34,12 @@ struct GrokAuth {
     user_id: String,
 }
 
+#[derive(Debug, Clone)]
+struct AuthSelection {
+    scope: String,
+    entry: Value,
+}
+
 fn empty(status: &str) -> GrokUsage {
     GrokUsage {
         status: status.into(),
@@ -44,6 +54,13 @@ fn grok_home() -> Option<PathBuf> {
         return Some(PathBuf::from(custom));
     }
     dirs_next::home_dir().map(|home| home.join(".grok"))
+}
+
+fn auth_json_path(home: &Path) -> PathBuf {
+    std::env::var_os("GROK_AUTH_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("auth.json"))
 }
 
 fn non_empty(value: &str) -> Option<&str> {
@@ -67,6 +84,38 @@ fn is_entry_expired(entry: &Value, now_ms: i64) -> bool {
         .is_some_and(|expires| now_ms >= expires)
 }
 
+fn entry_needs_refresh(entry: &Value, now_ms: i64) -> bool {
+    entry_expires_ms(entry)
+        .is_some_and(|expires| now_ms + REFRESH_MARGIN_MS >= expires)
+}
+
+fn oidc_client_id(scope: &str, entry: &Value) -> String {
+    if let Some(id) = entry
+        .get("oidc_client_id")
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+    {
+        return id.into();
+    }
+    if let Some(id) = scope.strip_prefix(OIDC_SCOPE_PREFIX).and_then(non_empty) {
+        return id.into();
+    }
+    DEFAULT_OIDC_CLIENT_ID.into()
+}
+
+fn oidc_issuer(entry: &Value) -> String {
+    entry
+        .get("oidc_issuer")
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+        .unwrap_or(DEFAULT_OIDC_ISSUER)
+        .into()
+}
+
+fn oidc_token_url(issuer: &str) -> String {
+    format!("{}/oauth2/token", issuer.trim_end_matches('/'))
+}
+
 fn auth_from_entry(entry: &Value) -> Option<GrokAuth> {
     let key = non_empty(entry.get("key").and_then(Value::as_str).unwrap_or_default())?;
     let user_id = non_empty(
@@ -81,7 +130,7 @@ fn auth_from_entry(entry: &Value) -> Option<GrokAuth> {
     })
 }
 
-fn select_auth_entry(root: &Value) -> Option<GrokAuth> {
+fn select_auth_selection(root: &Value) -> Option<AuthSelection> {
     let object = root.as_object()?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut oidc: Vec<(&str, &Value)> = Vec::new();
@@ -99,7 +148,7 @@ fn select_auth_entry(root: &Value) -> Option<GrokAuth> {
         }
     }
 
-    let rank = |candidates: &[(&str, &Value)]| -> Option<GrokAuth> {
+    let rank = |candidates: &[(&str, &Value)]| -> Option<AuthSelection> {
         let mut sorted = candidates.to_vec();
         sorted.sort_by(|a, b| {
             let a_expired = is_entry_expired(a.1, now_ms);
@@ -113,17 +162,175 @@ fn select_auth_entry(root: &Value) -> Option<GrokAuth> {
                 })
                 .then_with(|| a.0.cmp(b.0))
         });
-        sorted.first().and_then(|(_, entry)| auth_from_entry(entry))
+        sorted.first().map(|(scope, entry)| AuthSelection {
+            scope: (*scope).into(),
+            entry: (*entry).clone(),
+        })
     };
 
     rank(&oidc).or_else(|| rank(&legacy))
 }
 
-fn read_auth() -> Option<GrokAuth> {
-    let home = grok_home()?;
-    let raw = std::fs::read_to_string(home.join("auth.json")).ok()?;
-    let root: Value = serde_json::from_str(&raw).ok()?;
-    select_auth_entry(&root)
+fn apply_token_refresh(entry: &mut Value, body: &Value) -> bool {
+    let Some(object) = entry.as_object_mut() else {
+        return false;
+    };
+    let Some(access) = body
+        .get("access_token")
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+    else {
+        return false;
+    };
+    object.insert("key".into(), Value::String(access.into()));
+    if let Some(refresh) = body
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+    {
+        object.insert("refresh_token".into(), Value::String(refresh.into()));
+    }
+    let expires_in = body.get("expires_in").and_then(|v| {
+        v.as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+    });
+    if let Some(expires_in) = expires_in {
+        if expires_in > 0 {
+            let expires = chrono::Utc::now() + chrono::Duration::seconds(expires_in);
+            object.insert(
+                "expires_at".into(),
+                Value::String(expires.to_rfc3339()),
+            );
+        }
+    }
+    true
+}
+
+async fn refresh_auth_entry(
+    client: &reqwest::Client,
+    scope: &str,
+    entry: &mut Value,
+) -> Result<(), ()> {
+    let refresh_token = entry
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .and_then(non_empty)
+        .ok_or(())?;
+    let client_id = oidc_client_id(scope, entry);
+    let issuer = oidc_issuer(entry);
+    let token_url = oidc_token_url(&issuer);
+    let mut form = vec![
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+        ("client_id", client_id.as_str()),
+    ];
+    let principal_type = entry
+        .get("principal_type")
+        .and_then(Value::as_str)
+        .and_then(non_empty);
+    let principal_id = entry
+        .get("principal_id")
+        .and_then(Value::as_str)
+        .and_then(non_empty);
+    if let (Some(kind), Some(id)) = (principal_type, principal_id) {
+        form.push(("principal_type", kind));
+        form.push(("principal_id", id));
+    }
+    let response = client
+        .post(token_url)
+        .form(&form)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|_| ())?;
+    if !response.status().is_success() {
+        return Err(());
+    }
+    let body: Value = response.json().await.map_err(|_| ())?;
+    apply_token_refresh(entry, &body)
+        .then_some(())
+        .ok_or(())
+}
+
+async fn write_auth_json_atomically(path: &Path, json: &str) -> Result<(), String> {
+    let tmp = path.with_extension(format!("onetho-{}.tmp", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|_| "Grok credential update failed")?;
+        file.write_all(json.as_bytes())
+            .map_err(|_| "Grok credential update failed")?;
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::fs::write(&tmp, json)
+            .await
+            .map_err(|_| "Grok credential update failed")?;
+    }
+    tokio::fs::rename(&tmp, path)
+        .await
+        .map_err(|_| "Grok credential replacement failed")?;
+    Ok(())
+}
+
+async fn persist_auth_root(
+    path: &Path,
+    root: &Value,
+    original_on_disk: &str,
+) -> Result<(), String> {
+    if tokio::fs::read_to_string(path).await.ok().as_deref() != Some(original_on_disk) {
+        return Ok(());
+    }
+    let json = serde_json::to_string_pretty(root).map_err(|_| "Grok credential serialization failed")?;
+    write_auth_json_atomically(path, &format!("{json}\n")).await
+}
+
+async fn load_fresh_auth(
+    home: &Path,
+    client: &reqwest::Client,
+) -> Result<GrokAuth, String> {
+    let path = auth_json_path(home);
+    let original = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|_| "Grok auth unavailable")?;
+    let mut root: Value =
+        serde_json::from_str(&original).map_err(|_| "Grok auth unavailable")?;
+    let Some(mut selection) = select_auth_selection(&root) else {
+        return Err("no_auth".into());
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let can_refresh = selection
+        .entry
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .is_some_and(|v| !v.trim().is_empty());
+
+    if can_refresh
+        && (entry_needs_refresh(&selection.entry, now_ms) || is_entry_expired(&selection.entry, now_ms))
+    {
+        match refresh_auth_entry(client, &selection.scope, &mut selection.entry).await {
+            Ok(()) => {
+                if let Some(object) = root.as_object_mut() {
+                    object.insert(selection.scope.clone(), selection.entry.clone());
+                }
+                let _ = persist_auth_root(&path, &root, &original).await;
+            }
+            Err(()) if is_entry_expired(&selection.entry, now_ms) => {
+                return Err("no_auth".into());
+            }
+            Err(()) => {
+                // Keep using the existing access token until it is rejected upstream.
+            }
+        }
+    }
+
+    auth_from_entry(&selection.entry).ok_or_else(|| "no_auth".into())
 }
 
 fn read_client_version(home: &Path) -> String {
@@ -237,16 +444,11 @@ fn proxy_base(home: &Path) -> String {
     CLI_PROXY_DEFAULT.into()
 }
 
-async fn fetch_billing(auth: &GrokAuth, home: &Path) -> Result<GrokUsage, String> {
+async fn fetch_billing(client: &reqwest::Client, auth: &GrokAuth, home: &Path) -> GrokUsage {
     let base = proxy_base(home);
     let url = format!("{base}/billing?format=credits");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "Grok HTTP client unavailable")?;
     let version = read_client_version(home);
-    let response = client
+    let response = match client
         .get(url)
         .header("Authorization", format!("Bearer {}", auth.key))
         .header("X-XAI-Token-Auth", TOKEN_AUTH_HEADER)
@@ -255,25 +457,50 @@ async fn fetch_billing(auth: &GrokAuth, home: &Path) -> Result<GrokUsage, String
         .header("x-grok-client-surface", "grok-build")
         .send()
         .await
-        .map_err(|_| "Grok usage request failed")?;
+    {
+        Ok(response) => response,
+        Err(_) => return empty("unavailable"),
+    };
 
     if response.status() == reqwest::StatusCode::UNAUTHORIZED
         || response.status() == reqwest::StatusCode::FORBIDDEN
     {
-        return Ok(empty("no_auth"));
+        return empty("no_auth");
     }
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        return Ok(empty("rate_limited"));
+        return empty("rate_limited");
     }
     if !response.status().is_success() {
-        return Ok(empty("unavailable"));
+        return empty("unavailable");
     }
 
-    let payload: Value = response
-        .json()
+    match response.json::<Value>().await {
+        Ok(payload) => parse_billing(&payload),
+        Err(_) => empty("unavailable"),
+    }
+}
+
+async fn refresh_and_retry_billing(
+    home: &Path,
+    client: &reqwest::Client,
+) -> Option<GrokUsage> {
+    let path = auth_json_path(home);
+    let original = tokio::fs::read_to_string(&path).await.ok()?;
+    let mut root: Value = serde_json::from_str(&original).ok()?;
+    let mut selection = select_auth_selection(&root)?;
+    refresh_auth_entry(client, &selection.scope, &mut selection.entry)
         .await
-        .map_err(|_| "Invalid Grok usage response")?;
-    Ok(parse_billing(&payload))
+        .ok()?;
+    let object = root.as_object_mut()?;
+    object.insert(selection.scope.clone(), selection.entry.clone());
+    persist_auth_root(&path, &root, &original).await.ok()?;
+    let auth = auth_from_entry(&selection.entry)?;
+    let usage = fetch_billing(client, &auth, home).await;
+    if usage.status == "ready" {
+        Some(usage)
+    } else {
+        None
+    }
 }
 
 #[tauri::command]
@@ -284,10 +511,27 @@ pub async fn get_grok_usage() -> Result<GrokUsage, String> {
         Some(home) => home,
         None => return Ok(empty("no_auth")),
     };
-    let Some(auth) = read_auth() else {
-        return Ok(empty("no_auth"));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Grok HTTP client unavailable")?;
+
+    let auth = match load_fresh_auth(&home, &client).await {
+        Ok(auth) => auth,
+        Err(code) if code == "no_auth" => return Ok(empty("no_auth")),
+        Err(_) => return Ok(empty("no_auth")),
     };
-    fetch_billing(&auth, &home).await
+
+    let mut usage = fetch_billing(&client, &auth, &home).await;
+    if usage.status == "no_auth" {
+        if let Some(retry) = refresh_and_retry_billing(&home, &client).await {
+            usage = retry;
+        } else {
+            return Ok(empty("no_auth"));
+        }
+    }
+    Ok(usage)
 }
 
 #[cfg(test)]
@@ -334,7 +578,7 @@ mod tests {
 
     #[test]
     fn prefers_non_expired_oidc_entry() {
-        let auth = select_auth_entry(&serde_json::json!({
+        let selection = select_auth_selection(&serde_json::json!({
             "https://auth.x.ai::client-a": {
                 "key": "old",
                 "user_id": "u1",
@@ -347,7 +591,55 @@ mod tests {
             }
         }))
         .expect("auth");
+        let auth = auth_from_entry(&selection.entry).expect("credentials");
         assert_eq!(auth.key, "fresh");
         assert_eq!(auth.user_id, "u2");
+    }
+
+    #[test]
+    fn client_id_comes_from_scope_when_missing_on_entry() {
+        let entry = serde_json::json!({ "key": "k" });
+        assert_eq!(
+            oidc_client_id("https://auth.x.ai::from-scope", &entry),
+            "from-scope"
+        );
+    }
+
+    #[test]
+    fn refresh_window_starts_five_minutes_before_expiry() {
+        let entry = serde_json::json!({
+            "expires_at": "2030-01-01T12:00:00Z"
+        });
+        let expires = entry_expires_ms(&entry).expect("expires");
+        assert!(!entry_needs_refresh(&entry, expires - REFRESH_MARGIN_MS - 1));
+        assert!(entry_needs_refresh(&entry, expires - REFRESH_MARGIN_MS));
+    }
+
+    #[test]
+    fn apply_refresh_updates_key_refresh_and_expiry() {
+        let mut entry = serde_json::json!({
+            "key": "old",
+            "refresh_token": "rt",
+            "user_id": "u"
+        });
+        assert!(apply_token_refresh(
+            &mut entry,
+            &serde_json::json!({
+                "access_token": "new",
+                "refresh_token": "rt2",
+                "expires_in": 3600
+            })
+        ));
+        assert_eq!(entry["key"], "new");
+        assert_eq!(entry["refresh_token"], "rt2");
+        assert!(entry.get("expires_at").and_then(Value::as_str).is_some());
+    }
+
+    #[test]
+    fn token_endpoint_matches_xai_default() {
+        assert_eq!(
+            oidc_token_url("https://auth.x.ai"),
+            "https://auth.x.ai/oauth2/token"
+        );
     }
 }
