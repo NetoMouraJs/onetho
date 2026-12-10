@@ -682,6 +682,12 @@ export type OrchestrationRole = {
    * wins over the row for any with the same name.
    */
   orchestrator?: 'claude' | 'codex'
+  /** Arguments added to the worker's command line after the ones the runtime sets. */
+  extraArgs?: string[]
+  /** Variables set on the worker process only; kept in the settings file as plain text. */
+  env?: Record<string, string>
+  /** Text put ahead of every task the role runs. */
+  instructions?: string | null
 }
 
 export type OrchestrationStrategy =

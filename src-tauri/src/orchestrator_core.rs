@@ -5,7 +5,7 @@
 //! is what lets `tests/orchestrator.rs` compile this file directly instead of linking the GUI
 //! stack a Rust test binary cannot load.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -154,6 +154,86 @@ pub struct Role {
     /// The planner agent this row is for ("claude" or "codex"); None serves any planner (#276).
     #[serde(default)]
     pub orchestrator: Option<String>,
+    /// Arguments added to the worker's command line after the ones the runtime sets (#72).
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    /// Variables set on the worker process only. Never serialized, so snapshots and status
+    /// responses leave the values out.
+    #[serde(default, skip_serializing)]
+    pub env: BTreeMap<String, String>,
+    /// Text put ahead of every task this role runs.
+    #[serde(default)]
+    pub instructions: Option<String>,
+}
+
+/// Environment variables Alethe sets on workers itself; a role cannot replace them (#72).
+const RESERVED_WORKER_ENV: [&str; 3] = [PLANNER_ENV, "CURSOR_CONFIG_DIR", "PATH"];
+
+/// Why a role's customization cannot run, if it cannot (#72): an argument that collides with a
+/// flag the runtime sets, or an environment variable Alethe sets itself.
+fn role_profile_problem(role: &Role) -> Option<String> {
+    let runtime = WorkerRuntime::for_agent(&role.agent).ok()?;
+    let owned = runtime.owned_flags();
+    for arg in &role.extra_args {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+        if owned.contains(&flag) {
+            return Some(format!(
+                "role {} cannot pass {flag}: Alethe sets it for {} workers",
+                role.name, role.agent
+            ));
+        }
+    }
+    for key in role.env.keys() {
+        if key.is_empty() || key.contains(['=', '\0']) {
+            return Some(format!(
+                "role {} has an invalid environment variable name {key:?}",
+                role.name
+            ));
+        }
+        let upper = key.to_ascii_uppercase();
+        if RESERVED_WORKER_ENV.contains(&upper.as_str()) || upper.starts_with("AI_MEMORY_") {
+            return Some(format!(
+                "role {} cannot set {key}: Alethe sets it for workers",
+                role.name
+            ));
+        }
+    }
+    None
+}
+
+/// What a role adds to the worker it starts (#72).
+#[derive(Clone, Debug, Default)]
+struct WorkerProfile {
+    extra_args: Vec<String>,
+    env: Vec<(String, String)>,
+    instructions: Option<String>,
+}
+
+impl Role {
+    fn profile(&self) -> WorkerProfile {
+        WorkerProfile {
+            extra_args: self.extra_args.clone(),
+            env: self
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            instructions: self
+                .instructions
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(ToOwned::to_owned),
+        }
+    }
+}
+
+/// The role row a job's customization comes from: the one that actually ran it, fallback
+/// included. Looked up again at every start, so a revived worker keeps its environment.
+#[derive(Clone, Debug)]
+struct RoleRef {
+    name: String,
+    orchestrator: Option<String>,
 }
 
 /// The row a role name means for a planner on `orchestrator` (#276): the row for that orchestrator,
@@ -760,6 +840,8 @@ struct Job {
     web_search: bool,
     /// The role it was delegated under, if any; what the role set is in the fields below.
     role: Option<String>,
+    /// The role row that ran it, whose extra arguments, environment and instructions apply.
+    profile: Option<RoleRef>,
     /// The model the planner asked for; None runs the CLI's own default.
     model: Option<String>,
     /// Codex reasoning effort (`model_reasoning_effort`); None keeps the CLI's own setting.
@@ -847,6 +929,10 @@ impl Job {
             // 0 is "no limit", so a record that lacks the field can still mean the old default.
             "timeoutMs": self.timeout_ms.unwrap_or(0),
             "role": self.role,
+            "profile": self.profile.as_ref().map(|profile| json!({
+                "role": profile.name,
+                "orchestrator": profile.orchestrator,
+            })),
             "model": self.model,
             "effort": self.effort,
             "summary": self.report,
@@ -921,6 +1007,15 @@ impl Job {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             role: text("role"),
+            profile: value.get("profile").and_then(|profile| {
+                Some(RoleRef {
+                    name: profile.get("role")?.as_str()?.to_string(),
+                    orchestrator: profile
+                        .get("orchestrator")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned),
+                })
+            }),
             model: text("model"),
             effort: text("effort"),
             pending: None,
@@ -1522,7 +1617,7 @@ fn resolve_role(
     core: &Core,
     arguments: &Map<String, Value>,
     planner: Option<&str>,
-) -> Result<Option<(Map<String, Value>, Option<Value>)>, String> {
+) -> Result<Option<(Map<String, Value>, Option<Value>, RoleRef)>, String> {
     let name = match arguments.get("role") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(name)) => name,
@@ -1569,8 +1664,15 @@ fn resolve_role(
         Some((fallback, note)) => (fallback, Some(note)),
         None => (asked, None),
     };
+    if let Some(problem) = role_profile_problem(role) {
+        return Err(problem);
+    }
     // The worker keeps the role the planner asked for, so the next delegation of that role decides
     // again. A worker picked up with alethe_send stays where it ran: its thread lives on that agent.
+    let used = RoleRef {
+        name: role.name.clone(),
+        orchestrator: role.orchestrator.clone(),
+    };
     let mut resolved = arguments.clone();
     resolved.insert("agent".into(), json!(role.agent));
     if let Some(model) = &role.model {
@@ -1583,7 +1685,7 @@ fn resolve_role(
     if let Some(seconds) = role.timeout_seconds {
         resolved.insert("timeoutSeconds".into(), json!(seconds));
     }
-    Ok(Some((resolved, note)))
+    Ok(Some((resolved, note, used)))
 }
 
 // A playbook phase also becomes ordinary arguments, in place of the routing rules.
@@ -2504,15 +2606,36 @@ impl Core {
         // Read before `inner` is locked: `Core::rule_sets` takes its own lock, and holding both at
         // once is how this file deadlocks.
         let sets = self.rule_sets();
-        let (agent, cwd, spec, resume_thread, approval_policy, sandbox, web_search, model, effort, memory) = {
+        let (
+            agent,
+            cwd,
+            spec,
+            resume_thread,
+            approval_policy,
+            sandbox,
+            web_search,
+            model,
+            effort,
+            memory,
+            profile,
+        ) = {
             let mut inner = guard(&self.inner);
+            let profile = match inner.jobs.get(job_id) {
+                Some(job) if !job.settled() => profile_of(&inner.roles, job),
+                // A worker that ended while it waited in the queue stays ended.
+                _ => return,
+            };
+            let profile = match profile {
+                Ok(profile) => profile,
+                Err(problem) => {
+                    drop(inner);
+                    self.settle(job_id, STATUS_FAILED, "failed", &problem);
+                    return;
+                }
+            };
             let Some(job) = inner.jobs.get_mut(job_id) else {
                 return;
             };
-            // A worker that ended while it waited in the queue stays ended.
-            if job.settled() {
-                return;
-            }
             job.status = STATUS_RUNNING.to_string();
             // A worker that runs again is current again, whatever replaced it meanwhile.
             job.superseded_by = None;
@@ -2525,7 +2648,7 @@ impl Core {
             let first_turn = with_budget(
                 match job.inbox.pop_front() {
                     Some(queued) => queued,
-                    None => first_turn_for(&sets, job),
+                    None => first_turn_for(&sets, job, profile.instructions.as_deref()),
                 },
                 job.timeout_ms,
             );
@@ -2544,6 +2667,7 @@ impl Core {
                     job.role.as_deref(),
                     &ai_memory_session_label(job.run_label.as_deref(), &job.id),
                 ),
+                profile,
             );
             started
         };
@@ -2573,6 +2697,8 @@ impl Core {
             web_search,
             model: model.as_deref(),
             effort: effort.as_deref(),
+            extra_args: &profile.extra_args,
+            env: &profile.env,
         };
         if runtime == WorkerRuntime::Cursor {
             if let Err(error) = self.spawn_cursor_worker(job_id, &launcher.program, &opening) {
@@ -2581,21 +2707,7 @@ impl Core {
             return;
         }
 
-        let mut command = Command::new(&launcher.program);
-        command
-            .args(&launcher.args)
-            .current_dir(PathBuf::from(&cwd))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        runtime.configure_command(&mut command, &opening);
-        let (memory_args, memory_env) = memory;
-        command.args(memory_args);
-        // A worker that inherited the planner's id would get the planner tools too.
-        command.env_remove(PLANNER_ENV);
-        for (key, value) in launcher.env.iter().chain(memory_env.iter()) {
-            command.env(key, value);
-        }
+        let mut command = worker_command(&launcher, runtime, &opening, memory);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -3461,11 +3573,62 @@ fn first_turn_text(block: &str, spec: &str) -> String {
 /// A miss falls back to the general block rather than to nothing — General always applies, and
 /// losing it silently is worse than losing the specialised set. `rules_name` is left as delegated:
 /// it records what was asked for, which is what the board reports.
-fn first_turn_for(sets: &[RuleSet], job: &Job) -> String {
+fn first_turn_for(sets: &[RuleSet], job: &Job, instructions: Option<&str>) -> String {
     let block = rules_block(sets, job.rules_name.as_deref())
         .or_else(|_| rules_block(sets, None))
         .unwrap_or_default();
-    first_turn_text(&block, &job.spec)
+    match instructions {
+        Some(instructions) => first_turn_text(&block, &format!("{instructions}\n\n{}", job.spec)),
+        None => first_turn_text(&block, &job.spec),
+    }
+}
+
+/// The command line and environment of a Codex or Claude worker: the launcher's own, the runtime's,
+/// ai-memory's, then the role's (#72).
+fn worker_command(
+    launcher: &Launcher,
+    runtime: WorkerRuntime,
+    opening: &WorkerOpening<'_>,
+    memory: (Vec<String>, Vec<(String, String)>),
+) -> Command {
+    let mut command = Command::new(&launcher.program);
+    command
+        .args(&launcher.args)
+        .current_dir(PathBuf::from(opening.cwd))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    runtime.configure_command(&mut command, opening);
+    let (memory_args, memory_env) = memory;
+    command.args(memory_args);
+    command.args(opening.extra_args);
+    // A worker that inherited the planner's id would get the planner tools too.
+    command.env_remove(PLANNER_ENV);
+    for (key, value) in launcher
+        .env
+        .iter()
+        .chain(memory_env.iter())
+        .chain(opening.env.iter())
+    {
+        command.env(key, value);
+    }
+    command
+}
+
+/// What the job's role adds to its worker, read from the current settings at every start so an
+/// edited role applies to the next turn. A role that is gone adds nothing; a role edited into
+/// something that cannot run stops the worker with the reason.
+fn profile_of(roles: &[Role], job: &Job) -> Result<WorkerProfile, String> {
+    let Some(used) = &job.profile else {
+        return Ok(WorkerProfile::default());
+    };
+    let Some(role) = role_for(roles, &used.name, used.orchestrator.as_deref()) else {
+        return Ok(WorkerProfile::default());
+    };
+    match role_profile_problem(role) {
+        Some(problem) => Err(problem),
+        None => Ok(role.profile()),
+    }
 }
 
 #[cfg(test)]
@@ -3582,7 +3745,157 @@ mod tests {
         let sets = core.rule_sets();
         let inner = guard(&core.inner);
         let job = inner.jobs.values().next().expect("the delegated job");
-        first_turn_for(&sets, job)
+        let profile = profile_of(&inner.roles, job).expect("a runnable role");
+        first_turn_for(&sets, job, profile.instructions.as_deref())
+    }
+
+    fn with_roles(core: &Core, roles: Value) {
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": roles
+            }))
+            .expect("settings"),
+        );
+    }
+
+    fn delegate_role(core: &Core, role: &str) -> Result<Value, String> {
+        let mut arguments = Map::new();
+        arguments.insert("cwd".into(), json!(std::env::temp_dir().to_string_lossy()));
+        arguments.insert("tasks".into(), json!(["do the thing"]));
+        arguments.insert("role".into(), json!(role));
+        dispatch_tool(core, "alethe_delegate", &arguments, None)
+    }
+
+    fn role_from(value: Value) -> Role {
+        serde_json::from_value(value).expect("role")
+    }
+
+    #[test]
+    fn a_role_cannot_pass_flags_or_variables_alethe_sets() {
+        for (agent, arg) in [
+            ("codex", "--listen"),
+            ("claude", "--resume"),
+            ("claude", "--model=opus"),
+            ("cursor", "--mode=agent"),
+            ("cursor", "--yolo"),
+        ] {
+            let role = role_from(json!({ "name": "r", "agent": agent, "extraArgs": [arg] }));
+            let problem = role_profile_problem(&role).expect(arg);
+            assert!(problem.contains("cannot pass"), "{problem}");
+        }
+        for key in [
+            "ALETHE_PLANNER",
+            "path",
+            "CURSOR_CONFIG_DIR",
+            "AI_MEMORY_SESSION_ROLE",
+            "A=B",
+            "",
+        ] {
+            let role = role_from(json!({ "name": "r", "agent": "codex", "env": { key: "x" } }));
+            assert!(role_profile_problem(&role).is_some(), "{key:?}");
+        }
+        let fine = role_from(json!({
+            "name": "r",
+            "agent": "claude",
+            "extraArgs": ["--add-dir", "../docs"],
+            "env": { "CLAUDE_CONFIG_DIR": "C:/other" }
+        }));
+        assert!(role_profile_problem(&fine).is_none());
+    }
+
+    #[test]
+    fn a_role_with_a_colliding_flag_is_refused_before_any_job_exists() {
+        let core = Core::default();
+        with_roles(
+            &core,
+            json!([{ "name": "rev", "agent": "claude", "extraArgs": ["--resume", "x"] }]),
+        );
+        let error = delegate_role(&core, "rev").expect_err("refused");
+        assert!(error.contains("--resume"), "{error}");
+        assert!(guard(&core.inner).jobs.is_empty());
+    }
+
+    #[test]
+    fn a_role_leads_the_first_turn_with_its_instructions_and_keeps_its_values_private() {
+        let core = Core::default();
+        with_roles(
+            &core,
+            json!([{
+                "name": "rev",
+                "agent": "codex",
+                "instructions": "  Answer in English.  ",
+                "env": { "ROLE_TOKEN": "secret-value" }
+            }]),
+        );
+        delegate_role(&core, "rev").expect("accepted");
+        let turn = first_turn_of(&core);
+        assert!(
+            turn.contains("Answer in English.\n\ndo the thing"),
+            "{turn}"
+        );
+
+        let snapshot = core.snapshot().to_string();
+        assert!(!snapshot.contains("secret-value"), "{snapshot}");
+        let status = dispatch_tool(&core, "alethe_status", &Map::new(), None)
+            .expect("status")
+            .to_string();
+        assert!(!status.contains("secret-value"), "{status}");
+        let record = guard(&core.inner)
+            .jobs
+            .values()
+            .next()
+            .expect("job")
+            .record();
+        assert!(!record.to_string().contains("secret-value"), "{record}");
+        assert_eq!(
+            record["profile"],
+            json!({ "role": "rev", "orchestrator": null })
+        );
+        let restored = Job::from_record(&record).expect("restored");
+        assert_eq!(
+            restored.profile.map(|profile| profile.name).as_deref(),
+            Some("rev")
+        );
+    }
+
+    #[test]
+    fn a_worker_command_ends_with_the_role_arguments_and_environment() {
+        let extra = vec!["--add-dir".to_string(), "../docs".to_string()];
+        let env = vec![("CLAUDE_CONFIG_DIR".to_string(), "C:/other".to_string())];
+        let opening = WorkerOpening {
+            cwd: ".",
+            prompt: "p",
+            resume_thread: Some("session-1"),
+            approval_policy: "never",
+            sandbox: "workspace-write",
+            web_search: false,
+            model: Some("opus"),
+            effort: None,
+            extra_args: &extra,
+            env: &env,
+        };
+        for (launcher, runtime) in [
+            (
+                Launcher::claude_headless(PathBuf::from("claude")),
+                WorkerRuntime::Claude,
+            ),
+            (
+                Launcher::codex_app_server(PathBuf::from("codex")),
+                WorkerRuntime::Codex,
+            ),
+        ] {
+            let command = worker_command(&launcher, runtime, &opening, (Vec::new(), Vec::new()));
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(args[args.len() - 2..], ["--add-dir", "../docs"], "{args:?}");
+            assert!(command.get_envs().any(|(key, value)| {
+                key == "CLAUDE_CONFIG_DIR" && value.is_some_and(|value| value == "C:/other")
+            }));
+        }
     }
 
     #[test]
@@ -4337,10 +4650,11 @@ fn dispatch_tool(
             let rule_note = routed.as_ref().map(|(_, note)| note.clone());
             let arguments = routed.as_ref().map_or(arguments, |(resolved, _)| resolved);
             let resolved = resolve_role(core, arguments, planner)?;
-            let fallback_note = resolved.as_ref().and_then(|(_, note)| note.clone());
+            let fallback_note = resolved.as_ref().and_then(|(_, note, _)| note.clone());
+            let profile = resolved.as_ref().map(|(_, _, used)| used.clone());
             let arguments = resolved
                 .as_ref()
-                .map_or(arguments, |(resolved, _)| resolved);
+                .map_or(arguments, |(resolved, _, _)| resolved);
             // The note the worker card shows: a fallback says more than the rule that picked the
             // role, so it wins and carries the rule id along.
             let mut routing_at_start = match (fallback_note.clone(), rule_note.clone()) {
@@ -4630,6 +4944,7 @@ fn dispatch_tool(
                             sandbox: sandbox.clone(),
                             web_search,
                             role: role.clone(),
+                            profile: profile.clone(),
                             model: model.clone(),
                             effort: effort.clone(),
                             pending: None,
@@ -5108,6 +5423,7 @@ mod restart_tests {
             turn: 0,
             turn_request_id: None,
             role: None,
+            profile: None,
             model: None,
             effort: None,
             rules_name: None,
@@ -5623,14 +5939,14 @@ mod restart_tests {
 
         let core = routing_core(settings(80.0));
         fitness(&core);
-        let (_, note) = resolve_role(&core, &call, None)
+        let (_, note, _) = resolve_role(&core, &call, None)
             .expect("role")
             .expect("resolved");
         assert!(note.is_none(), "60% is not critical at 80: {note:?}");
 
         let core = routing_core(settings(50.0));
         fitness(&core);
-        let (resolved, note) = resolve_role(&core, &call, None)
+        let (resolved, note, _) = resolve_role(&core, &call, None)
             .expect("role")
             .expect("resolved");
         assert_eq!(resolved["agent"], json!("codex"), "60% is critical at 50");

@@ -3714,3 +3714,61 @@ fn a_real_cursor_worker_answers_read_only_and_resumes_its_session() {
     println!("first: {summary}\nfollow-up: {follow_up}\nsession: {session}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A stand-in Cursor CLI that answers with the role's variable and the arguments it received, so
+/// the launch path a real turn takes (parameters file, environment, structured arguments) runs.
+#[cfg(windows)]
+#[test]
+fn a_cursor_role_reaches_the_turn_process_with_its_environment_and_arguments() {
+    let dir = workspace("cursor-role-launch");
+    let program = dir.join("fake-cursor.ps1");
+    std::fs::write(
+        &program,
+        concat!(
+            "$i = [Array]::IndexOf($args, '--')\n",
+            "$extra = $args[($i - 2)..($i - 1)] -join ' '\n",
+            "$led = $args[$i + 1].Contains(\"Be brief.`n`nRead a file\")\n",
+            "$text = \"$env:ROLE_FLAVOR|$extra|$led\"\n",
+            "@{ type = 'result'; subtype = 'success'; session_id = 'fake-session'; result = $text }",
+            " | ConvertTo-Json -Compress\n",
+        ),
+    )
+    .expect("fake cursor");
+
+    let core = Core::default();
+    let host = Arc::new(ProcessShellHost::default());
+    let _ = host.core.set(core.clone());
+    core.set_shell_host(host.clone());
+    core.set_launcher(Launcher::cursor_headless(program));
+    core.apply_settings(
+        serde_json::from_value::<OrchestrationSettings>(json!({
+            "maxConcurrent": 1,
+            "defaultTimeoutSeconds": 0,
+            "roles": [{
+                "name": "review",
+                "agent": "cursor",
+                "readOnly": true,
+                "extraArgs": ["--add-dir", "my docs"],
+                "env": { "ROLE_FLAVOR": "mint" },
+                "instructions": "Be brief."
+            }]
+        }))
+        .expect("settings"),
+    );
+
+    call(
+        &core,
+        "alethe_delegate",
+        json!({ "tasks": ["Read a file"], "role": "review", "cwd": dir }),
+    );
+    assert!(
+        wait_for_status(&core, "job-01", "done", Duration::from_secs(60)),
+        "{}",
+        core.snapshot()
+    );
+    assert_eq!(
+        job_field(&core, "job-01", "summary"),
+        "mint|--add-dir my docs|True"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

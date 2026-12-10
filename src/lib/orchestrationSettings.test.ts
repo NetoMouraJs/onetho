@@ -1,7 +1,56 @@
 import { describe, expect, it } from 'vitest'
 
-import { normalizeOrchestrationSettings, normalizeRoutingSettings } from './orchestrationSettings'
-import { DEFAULT_ROUTING_SETTINGS } from './types'
+import {
+  formatRoleEnv,
+  normalizeOrchestrationSettings,
+  normalizeRoutingSettings,
+  parseRoleArgs,
+  parseRoleEnv,
+  roleProfileProblem,
+} from './orchestrationSettings'
+import { DEFAULT_ROUTING_SETTINGS, type OrchestrationRole } from './types'
+
+describe('role extras', () => {
+  const role = (patch: Partial<OrchestrationRole>): OrchestrationRole => ({
+    name: 'r',
+    agent: 'codex',
+    model: null,
+    effort: null,
+    readOnly: false,
+    timeoutSeconds: null,
+    ...patch,
+  })
+
+  it('reads one argument per line and NAME=value pairs', () => {
+    expect(parseRoleArgs(' --add-dir \n\n../my docs\n')).toEqual(['--add-dir', '../my docs'])
+    expect(parseRoleEnv('A=1\nB = two=2\nnope\n=x')).toEqual({
+      env: { A: '1', B: ' two=2' },
+      invalid: ['nope', '=x'],
+    })
+    expect(formatRoleEnv({ A: '1', B: '2' })).toBe('A=1\nB=2')
+  })
+
+  it('flags what the orchestrator would refuse, as it does', () => {
+    expect(roleProfileProblem(role({ agent: 'claude', extraArgs: ['--model=opus'] }))).toEqual({
+      kind: 'flag',
+      value: '--model',
+    })
+    expect(roleProfileProblem(role({ agent: 'cursor', extraArgs: ['--yolo'] }))?.kind).toBe('flag')
+    expect(roleProfileProblem(role({ env: { path: 'x' } }))).toEqual({ kind: 'env', value: 'path' })
+    expect(roleProfileProblem(role({ env: { AI_MEMORY_X: '1' } }))?.kind).toBe('env')
+    expect(roleProfileProblem(role({ extraArgs: ['-c', 'x=1'], env: { CODEX_HOME: 'y' } }))).toBe(
+      null,
+    )
+  })
+
+  it('keeps the extras of a stored role and drops a role whose extras are malformed', () => {
+    const kept = role({ extraArgs: ['-c', 'x=1'], env: { A: '1' }, instructions: 'Be brief.' })
+    const settings = normalizeOrchestrationSettings({
+      roles: [kept, role({ name: 'bad', extraArgs: 'not-a-list' as unknown as string[] })],
+    })
+    expect(settings.roles).toEqual([kept])
+  })
+})
 
 const validRule = {
   id: 'r1',

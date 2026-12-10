@@ -54,6 +54,13 @@ fullscreen; flat mode mixes panes from several projects.
   board offers a shortcut that writes that instruction into the lead's terminal, ready to edit and
   send.
 - The board header warns when Claude or Codex is close to its usage limit.
+- Roles live in **Preferences -> Orchestration**. Besides agent, model, effort, read-only and time
+  budget, **More options** on a role adds extra command-line arguments (one per line), environment
+  variables (`NAME=value` per line, such as another `CODEX_HOME` or `CLAUDE_CONFIG_DIR`) and
+  instructions put ahead of every task. Flags Onetho sets itself (output format, session, mode,
+  model) and the variables it sets (`PATH`, `CURSOR_CONFIG_DIR`, `AI_MEMORY_*`) cannot be
+  overridden, and a delegation to a role that tries is refused. Environment values never show in
+  the board or in status; they stay in the settings file as plain text.
 - A planner can start long-running commands (a dev server, `docker compose up`) as **shells**. They
   show up on the board as their own cards, joined by a line to the agent that opened them, with
   stop, restart, run again, open terminal and remove appearing when the person hovers a card.

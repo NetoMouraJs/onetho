@@ -28,6 +28,10 @@ pub(super) struct WorkerOpening<'a> {
     pub web_search: bool,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
+    /// The role's extra arguments, added after the ones the runtime sets (#72).
+    pub extra_args: &'a [String],
+    /// The role's environment variables, set on the worker process only.
+    pub env: &'a [(String, String)],
 }
 
 type WorkerRequest = (Arc<Mutex<ChildStdin>>, Value);
@@ -52,6 +56,48 @@ impl WorkerRuntime {
 
     pub fn accepts_approvals(self) -> bool {
         self == Self::Codex
+    }
+
+    /// Flags the runtime sets itself. A role that passed one could change the output format, the
+    /// session or the access the worker runs with, so roles cannot (#72).
+    pub fn owned_flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => &["--stdio", "--listen"],
+            Self::Claude => &[
+                "-p",
+                "--print",
+                "--input-format",
+                "--output-format",
+                "--verbose",
+                "--permission-mode",
+                "--dangerously-skip-permissions",
+                "-r",
+                "--resume",
+                "-c",
+                "--continue",
+                "--session-id",
+                "--model",
+                "--effort",
+            ],
+            Self::Cursor => &[
+                "-p",
+                "--print",
+                "--output-format",
+                "--mode",
+                "--trust",
+                "--workspace",
+                "--resume",
+                "--continue",
+                "--model",
+                "-f",
+                "--force",
+                "--yolo",
+                "--sandbox",
+                "--approve-mcps",
+            ],
+            #[cfg(test)]
+            Self::Fixture => &[],
+        }
     }
 
     pub fn configure_command(self, command: &mut Command, opening: &WorkerOpening<'_>) {

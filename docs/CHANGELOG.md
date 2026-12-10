@@ -16,6 +16,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   (`agent: "cursor"` or a Cursor role), follow them on the board, and send follow-ups that continue
   the same Cursor conversation. Cursor workers cannot write files, run commands, ask for approval
   or be steered mid-turn. The folder the planner delegates to is trusted for Cursor CLI on its behalf.
+- **Customizable orchestration roles.** In Preferences → Orchestration, **More options** on a role
+  adds extra command-line arguments, environment variables and instructions for the workers it
+  starts, on Codex, Claude and Cursor. Flags and variables Onetho sets itself cannot be overridden,
+  and environment values never appear on the board or in status responses.
 - **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
   keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks
