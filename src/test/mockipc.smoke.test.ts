@@ -1,7 +1,8 @@
-import { invoke } from '@tauri-apps/api/core'
 import { clearMocks, mockIPC, mockWindows } from '@tauri-apps/api/mocks'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { afterEach, describe, expect, it } from 'vitest'
+
+import { listProfiles, loadProjectsFile } from '../lib/tauri'
 
 /**
  * Viability check for the official Tauri v2 renderer mocking pattern.
@@ -29,9 +30,9 @@ describe('mockIPC smoke (Tauri v2)', () => {
       }
       return null
     })
-    await expect(invoke('list_profiles')).resolves.toMatchObject({
+    await expect(listProfiles()).resolves.toMatchObject({
       active_profile_id: 'default',
     })
-    await expect(invoke('load_projects')).resolves.toBeNull()
+    await expect(loadProjectsFile()).resolves.toBeNull()
   })
 })

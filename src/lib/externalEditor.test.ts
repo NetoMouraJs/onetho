@@ -15,7 +15,9 @@ describe('externalEditor preference', () => {
   })
 
   it('rejects unknown values', () => {
-    expect(normalizePreferences({ externalEditor: 'emacs' as 'vscode' }).externalEditor).toBe('vscode')
+    expect(normalizePreferences({ externalEditor: 'emacs' as 'vscode' }).externalEditor).toBe(
+      'vscode',
+    )
   })
 
   it('maps editor ids to display-name keys', () => {
