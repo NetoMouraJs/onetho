@@ -969,7 +969,8 @@ export const en = {
   'prefs.orchestrationInstructions': 'Instructions',
   'prefs.orchestrationInstructionsFor': 'Instructions for {name}',
   'prefs.orchestrationInstructionsHint': 'Put ahead of every task this role runs.',
-  'prefs.orchestrationOwnedFlag': 'Onetho sets {flag} for {agent} workers, so a role cannot pass it.',
+  'prefs.orchestrationOwnedFlag':
+    'Onetho sets {flag} for {agent} workers, so a role cannot pass it.',
   'prefs.orchestrationReservedEnv': 'Onetho sets {name} for workers, so a role cannot change it.',
   'prefs.orchestrationInvalidEnvName': '{name} is not a valid variable name.',
   'prefs.orchestrationInvalidEnvLines': 'Lines without NAME=value are ignored: {lines}',
