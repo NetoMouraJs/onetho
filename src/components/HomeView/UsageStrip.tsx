@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { getCachedAntigravityUsage } from '../../lib/antigravityUsageCache'
 import { claudeUsageNextRequestAt, loadClaudeUsage } from '../../lib/claudeUsageCache'
 import { traceCachedCodexUsage } from '../../lib/codexUsageCache'
+import { grokUsageNextRequestAt, loadGrokUsage } from '../../lib/grokUsageCache'
 import { formatRelativeTimestamp } from '../../lib/greeting'
 import { getLocale, translate, useT } from '../../lib/i18n'
 import type { MessageKey } from '../../lib/i18n/messages/en'
@@ -16,6 +17,7 @@ import {
   codexHeadlineWindow,
   type CodexUsage,
   deleteOpenRouterManagementKey,
+  type GrokUsage,
   hasCodexWindow,
   type OpenRouterUsage,
   setOpenRouterManagementKey,
@@ -23,7 +25,7 @@ import {
 import { USAGE_PROVIDERS, type UsageProviderDef } from '../../lib/usageProviders'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import { AntigravityIcon, ClaudeIcon, CodexIcon, KimiIcon } from '../icons/AgentIcons'
+import { AntigravityIcon, ClaudeIcon, CodexIcon, GrokIcon, KimiIcon } from '../icons/AgentIcons'
 import { ActivityGraph } from './ActivityGraph'
 import styles from './HomeView.module.css'
 
@@ -111,6 +113,10 @@ async function refreshAntigravity(): Promise<void> {
   }
 }
 
+async function refreshGrok(): Promise<void> {
+  await loadGrokUsage(true)
+}
+
 const PROVIDER_CARD: Record<
   UsageProviderDef['id'],
   { name: string; badgeClass: string; icon: ReactNode; refresh: () => Promise<void> }
@@ -138,6 +144,12 @@ const PROVIDER_CARD: Record<
     badgeClass: styles.badgeKimi,
     icon: <KimiIcon size={16} />,
     refresh: refreshKimi,
+  },
+  grok: {
+    name: 'grok build',
+    badgeClass: styles.badgeGrok,
+    icon: <GrokIcon size={16} />,
+    refresh: refreshGrok,
   },
   openrouter: {
     name: 'openrouter',
@@ -720,6 +732,115 @@ function AntigravityCard({ usage }: { usage: AntigravityUsage | null }) {
   )
 }
 
+function grokWindowLabel(t: ReturnType<typeof useT>, key: string): string {
+  if (key === 'week') return t('widget.week')
+  if (key === 'month') return t('widget.month')
+  return key
+}
+
+function GrokCard({ usage }: { usage: GrokUsage | null }) {
+  const t = useT()
+  const loading = useUiStore((s) => s.grokUsageLoading)
+  const retryAt = useUiStore((s) => s.grokUsageRetryAt)
+  const accent = 'var(--agent-grok)'
+  const nextRequestAt = grokUsageNextRequestAt()
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const wait = nextRequestAt - Date.now()
+    if (wait <= 0) return
+    const timer = window.setTimeout(() => setTick((n) => n + 1), wait + 50)
+    return () => window.clearTimeout(timer)
+  }, [nextRequestAt])
+  const now = Date.now()
+  const rateLimited =
+    (usage?.status === 'rate_limited' || usage?.rate_limited) &&
+    retryAt !== null &&
+    retryAt > now
+  const retryHint = rateLimited ? t('widget.usageRetryAt', { time: formatClock(retryAt) }) : null
+  const refreshBlockedTitle =
+    nextRequestAt > now ? t('widget.usageRetryAt', { time: formatClock(nextRequestAt) }) : null
+  const ready = usage?.status === 'ready' && (usage?.windows.length ?? 0) > 0
+
+  const head = (
+    <CardHead
+      badgeClass={styles.badgeGrok}
+      icon={<GrokIcon size={16} />}
+      name="grok build"
+      plan={usage?.subscription_tier || undefined}
+      accent={accent}
+      hasData={ready && !rateLimited}
+      onRefresh={refreshGrok}
+      refreshBlockedTitle={refreshBlockedTitle}
+      loading={loading}
+    />
+  )
+
+  if (!usage && loading) {
+    return (
+      <div className={styles.usageCard}>
+        {head}
+        <div className={styles.usageEmpty} role="status">
+          <Loader2 size={16} className={styles.usageLoader} />
+          <span className={styles.usageEmptyHint}>{t('widget.usageLoading')}</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (!ready) {
+    const emptyTitle =
+      rateLimited || usage?.status === 'rate_limited'
+        ? t('widget.usageRateLimited')
+        : usage?.status === 'no_auth'
+          ? t('widget.grokNotSignedIn')
+          : t('widget.usageUnavailable')
+    return (
+      <div className={styles.usageCard}>
+        {head}
+        <div className={styles.usageEmpty}>
+          <span className={styles.usageEmptyTitle}>{emptyTitle}</span>
+          <span className={styles.usageEmptyHint}>
+            {retryHint ?? t('widget.grokUsageHint')}
+          </span>
+        </div>
+      </div>
+    )
+  }
+
+  const primary = usage.windows[0]
+  const maxUtil = Math.max(...usage.windows.map((window) => window.used_percent))
+  return (
+    <div className={styles.usageCard}>
+      {head}
+      <Hero
+        percent={primary.used_percent}
+        reset={formatResetTime(primary.resets_at)}
+        critical={primary.used_percent >= 80}
+        sub={grokWindowLabel(t, primary.label)}
+      />
+      <div className={styles.cardBody}>
+        <div className={styles.meterList}>
+          {usage.windows.map((window) => (
+            <Meter
+              key={window.label}
+              label={grokWindowLabel(t, window.label)}
+              reset={formatResetTime(window.resets_at)}
+              value={`${pctNum(window.used_percent)}%`}
+              util={window.used_percent}
+              base={accent}
+            />
+          ))}
+        </div>
+      </div>
+      <CardFoot
+        accent={accent}
+        left={t('widget.live')}
+        right={t('widget.peak', { v: `${pctNum(maxUtil)}%` })}
+      />
+    </div>
+  )
+}
+
 function KimiCard() {
   const t = useT()
   const usage = useUiStore((s) => s.kimiUsage)
@@ -1068,10 +1189,11 @@ export function UsageStrip({
   const showCodex = useProjectsStore((s) => s.preferences.usageShowCodex)
   const showAntigravity = useProjectsStore((s) => s.preferences.usageShowAntigravity)
   const showKimi = useProjectsStore((s) => s.preferences.usageShowKimi ?? true)
+  const showGrok = useProjectsStore((s) => s.preferences.usageShowGrok ?? true)
   const showOpenRouter = useProjectsStore((s) => s.preferences.usageShowOpenRouter)
+  const grokUsage = useUiStore((s) => s.grokUsage)
   const access = useProjectsStore((s) => s.preferences.usageAccess)
-
-  if (!showClaude && !showCodex && !showAntigravity && !showKimi && !showOpenRouter) {
+  if (!showClaude && !showCodex && !showGrok && !showAntigravity && !showKimi && !showOpenRouter) {
     return (
       <div className={`${styles.usageStrip} ${showActivity ? '' : styles.usageStripTwo}`}>
         <div className={styles.usageEmpty}>{t('usageModal.allHidden')}</div>
@@ -1090,6 +1212,11 @@ export function UsageStrip({
         <CodexCard usage={codexUsage} showResetCreditAction={showResetCreditAction} />
       ) : (
         <UsageOffCard providerId="codex" />
+      )}
+      {!showGrok ? null : access.grok ? (
+        <GrokCard usage={grokUsage} />
+      ) : (
+        <UsageOffCard providerId="grok" />
       )}
       {showActivity || !showAntigravity ? null : access.antigravity ? (
         <AntigravityCard usage={antigravityUsage} />

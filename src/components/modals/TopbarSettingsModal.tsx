@@ -4,7 +4,13 @@ import { useT } from '../../lib/i18n'
 import type { Preferences } from '../../lib/types'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import { AntigravityIcon, ClaudeIcon, CodexIcon, KimiIcon } from '../icons/AgentIcons'
+import {
+  AntigravityIcon,
+  ClaudeIcon,
+  CodexIcon,
+  GrokIcon,
+  KimiIcon,
+} from '../icons/AgentIcons'
 import { Modal } from './Modal'
 import styles from './TopbarSettingsModal.module.css'
 
@@ -14,6 +20,7 @@ type ToggleKey = keyof Pick<
   | 'topbarShowCodexUsage'
   | 'topbarShowAntigravityUsage'
   | 'topbarShowKimiUsage'
+  | 'topbarShowGrokUsage'
   | 'topbarShowOpenRouterUsage'
   | 'topbarShowSync'
   | 'topbarShowProfile'
@@ -47,6 +54,11 @@ export function TopbarSettingsModal() {
       key: 'topbarShowKimiUsage',
       label: t('ui.titlebar.itemKimi'),
       icon: <KimiIcon size={18} />,
+    },
+    {
+      key: 'topbarShowGrokUsage',
+      label: t('ui.titlebar.itemGrok'),
+      icon: <GrokIcon size={18} />,
     },
     {
       key: 'topbarShowOpenRouterUsage',

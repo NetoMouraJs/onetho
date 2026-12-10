@@ -24,6 +24,7 @@ describe('enableOrchestratorFeature', () => {
       codex: true,
       antigravity: false,
       kimi: false,
+      grok: false,
       openrouter: false,
     })
     const [toast] = useUiStore.getState().toasts
@@ -34,7 +35,14 @@ describe('enableOrchestratorFeature', () => {
     useProjectsStore.setState({
       preferences: {
         ...DEFAULT_PREFERENCES,
-        usageAccess: { claude: true, codex: false, antigravity: false, kimi: false },
+        usageAccess: {
+          claude: true,
+          codex: false,
+          antigravity: false,
+          kimi: false,
+          grok: false,
+          openrouter: false,
+        },
       },
     })
     enableOrchestratorFeature()
@@ -47,7 +55,14 @@ describe('enableOrchestratorFeature', () => {
   it('respects a reading turned off again while the feature stays on', () => {
     enableOrchestratorFeature()
     useProjectsStore.getState().setPreferences({
-      usageAccess: { claude: false, codex: false, antigravity: false, kimi: false },
+      usageAccess: {
+        claude: false,
+        codex: false,
+        antigravity: false,
+        kimi: false,
+        grok: false,
+        openrouter: false,
+      },
     })
     useUiStore.setState({ toasts: [] })
 
@@ -58,6 +73,8 @@ describe('enableOrchestratorFeature', () => {
       codex: false,
       antigravity: false,
       kimi: false,
+      grok: false,
+      openrouter: false,
     })
     expect(useUiStore.getState().toasts).toEqual([])
   })
@@ -66,7 +83,14 @@ describe('enableOrchestratorFeature', () => {
     useProjectsStore.setState({
       preferences: {
         ...DEFAULT_PREFERENCES,
-        usageAccess: { claude: true, codex: true, antigravity: false, kimi: false },
+        usageAccess: {
+          claude: true,
+          codex: true,
+          antigravity: false,
+          kimi: false,
+          grok: false,
+          openrouter: false,
+        },
       },
     })
     enableOrchestratorFeature()

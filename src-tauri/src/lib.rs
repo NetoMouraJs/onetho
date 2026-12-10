@@ -41,6 +41,7 @@ mod handoff;
 mod health_probe;
 mod jev;
 mod kimi_usage;
+mod grok_usage;
 mod leftover_processes;
 mod logging;
 mod mcp_agents;
@@ -587,6 +588,7 @@ pub fn run() {
             codex_usage::consume_codex_reset_credit,
             antigravity_usage::get_antigravity_usage,
             kimi_usage::get_kimi_usage,
+            grok_usage::get_grok_usage,
             openrouter_usage::get_openrouter_usage,
             openrouter_usage::openrouter_set_management_key,
             openrouter_usage::openrouter_delete_management_key,

@@ -24,7 +24,7 @@ export type BuiltinAgentType =
 export type AgentType = BuiltinAgentType | (string & {})
 
 /** Providers whose subscription usage Alethe can read. */
-export type UsageProviderId = 'claude' | 'codex' | 'antigravity' | 'kimi' | 'openrouter'
+export type UsageProviderId = 'claude' | 'codex' | 'antigravity' | 'kimi' | 'grok' | 'openrouter'
 
 export const AGENT_TYPE_LABELS: Record<BuiltinAgentType, string> = {
   claude: 'Claude Code',
@@ -861,12 +861,14 @@ export type Preferences = {
   usageShowCodex: boolean
   usageShowAntigravity: boolean
   usageShowKimi: boolean
+  usageShowGrok: boolean
   usageShowOpenRouter: boolean
   /** Optional items shown on the right side of the topbar. */
   topbarShowClaudeUsage: boolean
   topbarShowCodexUsage: boolean
   topbarShowAntigravityUsage: boolean
   topbarShowKimiUsage: boolean
+  topbarShowGrokUsage: boolean
   topbarShowOpenRouterUsage: boolean
   topbarShowSync: boolean
   topbarShowProfile: boolean
@@ -1056,16 +1058,18 @@ export const DEFAULT_PREFERENCES: Preferences = {
   spotifyClientId: '',
   spotifyClientSecret: '',
   discordRichPresenceEnabled: false,
-  usageAccess: { claude: false, codex: false, antigravity: false, kimi: false, openrouter: false },
+  usageAccess: { claude: false, codex: false, antigravity: false, kimi: false, grok: false, openrouter: false },
   usageShowClaude: true,
   usageShowCodex: true,
   usageShowAntigravity: true,
   usageShowKimi: true,
+  usageShowGrok: true,
   usageShowOpenRouter: true,
   topbarShowClaudeUsage: true,
   topbarShowCodexUsage: true,
   topbarShowAntigravityUsage: true,
   topbarShowKimiUsage: false,
+  topbarShowGrokUsage: false,
   topbarShowOpenRouterUsage: true,
   topbarShowSync: true,
   topbarShowProfile: true,

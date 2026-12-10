@@ -28,6 +28,7 @@ export interface UsageProviderDef {
     | 'usageShowCodex'
     | 'usageShowAntigravity'
     | 'usageShowKimi'
+    | 'usageShowGrok'
     | 'usageShowOpenRouter'
   >
   /** Preferences key controlling the topbar pill. */
@@ -37,6 +38,7 @@ export interface UsageProviderDef {
     | 'topbarShowCodexUsage'
     | 'topbarShowAntigravityUsage'
     | 'topbarShowKimiUsage'
+    | 'topbarShowGrokUsage'
     | 'topbarShowOpenRouterUsage'
   >
 }
@@ -77,6 +79,15 @@ export const USAGE_PROVIDERS: UsageProviderDef[] = [
     vendor: 'Moonshot AI',
     usagePrefKey: 'usageShowKimi',
     topbarPrefKey: 'topbarShowKimiUsage',
+  },
+  {
+    id: 'grok',
+    agentType: 'grok',
+    label: AGENT_TYPE_LABELS.grok,
+    credential: 'signin',
+    vendor: 'xAI',
+    usagePrefKey: 'usageShowGrok',
+    topbarPrefKey: 'topbarShowGrokUsage',
   },
   {
     id: 'openrouter',

@@ -8,6 +8,13 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- Grok Build usage card on the home usage strip and in the AI usage modal, reading the same
+  `cli-chat-proxy.grok.com` billing endpoint the official Grok CLI uses (`grok login` credentials in
+  `~/.grok/auth.json`). Shows weekly or monthly pool usage, handles sign-in missing, rate limits, and
+  manual refresh with throttling like Claude.
+
 ### Changed
 
 - Synced with upstream Alethe `v1.7.7-1-g836e8f5` (WebGL terminals, leaner re-renders, Windows

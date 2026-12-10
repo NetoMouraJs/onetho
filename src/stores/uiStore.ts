@@ -11,6 +11,7 @@ import {
 import { basename } from '../lib/paths'
 import type {
   AntigravityUsage,
+  GrokUsage,
   ClaudeUsage,
   CodexUsage,
   KimiUsage,
@@ -114,6 +115,10 @@ type UiState = {
   codexUsageSource: { kind: 'session' | 'api'; at: number } | null
   antigravityUsage: AntigravityUsage | null
   kimiUsage: KimiUsage | null
+  grokUsage: GrokUsage | null
+  /** A Grok usage read is on its way. */
+  grokUsageLoading: boolean
+  grokUsageRetryAt: number | null
   openrouterUsage: OpenRouterUsage | null
 
   focusedTerminalId: string | null
@@ -193,6 +198,9 @@ type UiState = {
   setCodexUsageSource: (value: { kind: 'session' | 'api'; at: number } | null) => void
   setAntigravityUsage: (value: AntigravityUsage | null) => void
   setKimiUsage: (value: KimiUsage | null) => void
+  setGrokUsage: (value: GrokUsage | null) => void
+  setGrokUsageLoading: (value: boolean) => void
+  setGrokUsageRetryAt: (value: number | null) => void
   setOpenRouterUsage: (value: OpenRouterUsage | null) => void
   setFocusedTerminal: (id: string | null) => void
   requestPaneFocus: (terminalId: string) => void
@@ -254,7 +262,11 @@ export const useUiStore = create<UiState>((set) => ({
   codexUsageSource: null,
   antigravityUsage: null,
   kimiUsage: null,
-  openrouterUsage: null,
+  grokUsage: GrokUsage | null
+  /** A Grok usage read is on its way. */
+  grokUsageLoading: boolean
+  grokUsageRetryAt: number | null
+  openrouterUsage: OpenRouterUsage | null
   focusedTerminalId: null,
   keptAlivePaneIds: [],
   mountedPaneIds: [],
@@ -323,6 +335,9 @@ export const useUiStore = create<UiState>((set) => ({
   setCodexUsageSource: (value) => set({ codexUsageSource: value }),
   setAntigravityUsage: (value) => set({ antigravityUsage: value }),
   setKimiUsage: (value) => set({ kimiUsage: value }),
+  setGrokUsage: (value) => set({ grokUsage: value }),
+  setGrokUsageLoading: (value) => set({ grokUsageLoading: value }),
+  setGrokUsageRetryAt: (value) => set({ grokUsageRetryAt: value }),
   setOpenRouterUsage: (value) => set({ openrouterUsage: value }),
   setFocusedTerminal: (id) => set({ focusedTerminalId: id }),
   requestPaneFocus: (terminalId) => set({ focusRequest: { terminalId, ts: Date.now() } }),

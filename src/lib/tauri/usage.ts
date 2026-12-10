@@ -19,6 +19,17 @@ export function getKimiUsage(): Promise<KimiUsage> {
   return withUsageAccess('kimi', () => invoke<KimiUsage>('get_kimi_usage'))
 }
 
+export type GrokUsage = {
+  status: 'ready' | 'no_auth' | 'unavailable' | 'rate_limited'
+  subscription_tier: string
+  rate_limited: boolean
+  windows: { label: string; used_percent: number; resets_at: string }[]
+}
+
+export function getGrokUsage(): Promise<GrokUsage> {
+  return withUsageAccess('grok', () => invoke<GrokUsage>('get_grok_usage'))
+}
+
 export type ClaudeUsageWindow = {
   utilization: number
   resets_at: string

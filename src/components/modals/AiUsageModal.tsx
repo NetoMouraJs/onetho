@@ -5,6 +5,7 @@ import { getCachedAntigravityUsage } from '../../lib/antigravityUsageCache'
 import { loadClaudeUsage } from '../../lib/claudeUsageCache'
 import { traceCachedCodexUsage } from '../../lib/codexUsageCache'
 import { useT } from '../../lib/i18n'
+import { loadGrokUsage } from '../../lib/grokUsageCache'
 import { getCachedKimiUsage } from '../../lib/kimiUsageCache'
 import { getCachedOpenRouterUsage } from '../../lib/openrouterUsageCache'
 import { DEFAULT_PREFERENCES } from '../../lib/types'
@@ -81,6 +82,7 @@ export function AiUsageModal() {
   const codexAccess = useProjectsStore((state) => state.preferences.usageAccess.codex)
   const antigravityAccess = useProjectsStore((state) => state.preferences.usageAccess.antigravity)
   const kimiAccess = useProjectsStore((state) => state.preferences.usageAccess.kimi)
+  const grokAccess = useProjectsStore((state) => state.preferences.usageAccess.grok)
   const openrouterAccess = useProjectsStore((state) => state.preferences.usageAccess.openrouter)
   const preferences = useProjectsStore((state) => state.preferences)
   const [editing, setEditing] = useState(false)
@@ -116,6 +118,7 @@ export function AiUsageModal() {
         () => !cancelled && setKimiUsage(null),
       )
     }
+    if (grokAccess) void loadGrokUsage(true)
     if (openrouterAccess) {
       void getCachedOpenRouterUsage(true).then(
         (usage) => !cancelled && setOpenRouterUsage(usage),
@@ -131,6 +134,7 @@ export function AiUsageModal() {
     codexAccess,
     antigravityAccess,
     kimiAccess,
+    grokAccess,
     openrouterAccess,
     setAntigravityUsage,
     setCodexUsage,
