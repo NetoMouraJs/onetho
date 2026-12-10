@@ -28,6 +28,7 @@ import { Dropdown } from '../../ui/Dropdown'
 import controls from '../controls.module.css'
 import styles from './OrchestrationPage.module.css'
 import { SettingsSection } from './primitives'
+import { RoleExtras } from './RoleExtras'
 import { RoutingSection } from './RoutingSection'
 import { StrategyArchitecture } from './StrategyArchitecture'
 
@@ -577,6 +578,11 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                   {nameInvalid ? (
                     <p className={styles.error}>{t('prefs.orchestrationRoleNameInvalid')}</p>
                   ) : null}
+                  <RoleExtras
+                    role={role}
+                    label={label}
+                    onSave={(patch) => saveRole(index, patch)}
+                  />
                 </div>
               )
             })}

@@ -32,10 +32,7 @@ impl CursorRun {
     pub fn prepare(
         program: &Path,
         config_dir: &Path,
-        cwd: &str,
-        prompt: &str,
-        model: Option<&str>,
-        previous_session: Option<&str>,
+        opening: &WorkerOpening<'_>,
     ) -> Result<Self, String> {
         let serial = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -48,11 +45,11 @@ impl CursorRun {
         let mut run = Self {
             serial,
             command: String::new(),
-            previous_session: previous_session.map(str::to_owned),
+            previous_session: opening.resume_thread.map(str::to_owned),
             started: Mutex::new(false),
             dir,
         };
-        run.command = run.prepare_command(program, config_dir, cwd, prompt, model)?;
+        run.command = run.prepare_command(program, config_dir, opening)?;
         Ok(run)
     }
 
@@ -60,16 +57,15 @@ impl CursorRun {
         &self,
         program: &Path,
         config_dir: &Path,
-        cwd: &str,
-        prompt: &str,
-        model: Option<&str>,
+        opening: &WorkerOpening<'_>,
     ) -> Result<String, String> {
+        let prompt = opening.prompt;
         let output = self.dir.join("turn.jsonl");
         let stderr = self.dir.join("stderr.txt");
         fs::create_dir_all(config_dir)
             .map_err(|error| format!("cannot create the Cursor session directory: {error}"))?;
         let config = config_dir.join("cli-config.json");
-        let args = self.args(cwd, model);
+        let args = self.args(opening.cwd, opening.model, opening.extra_args);
         let config_value = read_only_config()?;
         fs::write(&config, config_value.to_string())
             .map_err(|error| format!("cannot write Cursor permission configuration: {error}"))?;
@@ -77,6 +73,7 @@ impl CursorRun {
         {
             // The official Windows CMD launcher uses delayed expansion. Invoke its PowerShell
             // sibling with structured arguments so prompts are never interpreted as a command.
+            // The parameters file holds the role's environment, so it is removed once read.
             let executable = match program.extension().and_then(|value| value.to_str()) {
                 Some(ext) if ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat") => {
                     let ps1 = program.with_extension("ps1");
@@ -88,17 +85,25 @@ impl CursorRun {
                 _ => program.to_owned(),
             };
             let manifest = self.dir.join("launch.json");
+            let env = opening
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect::<serde_json::Map<_, _>>();
             let spec = json!({
                 "program": executable,
                 "arguments": args.into_iter().chain([prompt.to_string()]).collect::<Vec<_>>(),
                 "configDir": config_dir,
+                "env": env,
                 "output": output,
                 "stderr": stderr
             });
             fs::write(&manifest, spec.to_string())
                 .map_err(|error| format!("cannot write Cursor launch parameters: {error}"))?;
             Ok(format!(
-                "$s = Get-Content -Raw -Encoding UTF8 -LiteralPath {} | ConvertFrom-Json; \
+                "$s = Get-Content -Raw -Encoding UTF8 -LiteralPath {0} | ConvertFrom-Json; \
+                 Remove-Item -LiteralPath {0}; \
+                 foreach ($e in $s.env.PSObject.Properties) {{ Set-Item -LiteralPath \"env:$($e.Name)\" -Value $e.Value }}; \
                  $env:CURSOR_CONFIG_DIR = $s.configDir; $a = @($s.arguments); \
                  $PSNativeCommandArgumentPassing = 'Standard'; \
                  $writer = [IO.StreamWriter]::new($s.output); \
@@ -114,8 +119,14 @@ impl CursorRun {
                 .map(|arg| quote_sh(arg))
                 .collect::<Vec<_>>()
                 .join(" ");
+            let env = opening
+                .env
+                .iter()
+                .map(|(key, value)| quote_sh(&format!("{key}={value}")))
+                .collect::<Vec<_>>()
+                .join(" ");
             Ok(format!(
-                "CURSOR_CONFIG_DIR={} {} {args} {} > {} 2> {}",
+                "env {env} CURSOR_CONFIG_DIR={} {} {args} {} > {} 2> {}",
                 quote_sh(&config_dir.to_string_lossy()),
                 quote_sh(&program.to_string_lossy()),
                 quote_sh(prompt),
@@ -125,7 +136,7 @@ impl CursorRun {
         }
     }
 
-    fn args(&self, cwd: &str, model: Option<&str>) -> Vec<String> {
+    fn args(&self, cwd: &str, model: Option<&str>, extra_args: &[String]) -> Vec<String> {
         let mut args = [
             "-p",
             "--output-format",
@@ -147,6 +158,7 @@ impl CursorRun {
         if let Some(session) = &self.previous_session {
             args.extend(["--resume".into(), session.clone()]);
         }
+        args.extend(extra_args.iter().cloned());
         args.push("--".into());
         args
     }
@@ -375,14 +387,7 @@ impl Core {
                 )
                 .join(job_id)
         };
-        let run = Arc::new(CursorRun::prepare(
-            program,
-            &config_dir,
-            opening.cwd,
-            opening.prompt,
-            opening.model,
-            opening.resume_thread,
-        )?);
+        let run = Arc::new(CursorRun::prepare(program, &config_dir, opening)?);
         let mut started = guard(&run.started);
         {
             let mut inner = guard(&self.inner);
@@ -539,6 +544,63 @@ mod tests {
             run.serial,
             Some(0),
         );
+    }
+
+    #[test]
+    fn a_cursor_role_passes_its_arguments_before_the_prompt_and_its_environment_to_the_turn() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::cursor_headless(PathBuf::from("fake-cursor.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "review",
+                    "agent": "cursor",
+                    "readOnly": true,
+                    "extraArgs": ["--add-dir", "../docs"],
+                    "env": { "CURSOR_TEAM": "docs" }
+                }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "alethe_delegate",
+            json!({ "tasks": ["Read a file"], "role": "review", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+
+        let run = shell(&core, "job-01");
+        #[cfg(windows)]
+        {
+            let launch: Value =
+                serde_json::from_str(&fs::read_to_string(run.dir.join("launch.json")).unwrap())
+                    .unwrap();
+            let arguments = launch["arguments"].as_array().unwrap();
+            let separator = arguments.iter().position(|arg| arg == "--").unwrap();
+            assert_eq!(arguments[separator - 2], "--add-dir");
+            assert_eq!(arguments[separator - 1], "../docs");
+            assert_eq!(launch["env"]["CURSOR_TEAM"], "docs");
+            assert!(run.command.contains("Remove-Item"), "{}", run.command);
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(
+                run.command.contains("'CURSOR_TEAM=docs'"),
+                "{}",
+                run.command
+            );
+            assert!(
+                run.command.contains("'--add-dir' '../docs' '--'"),
+                "{}",
+                run.command
+            );
+        }
+        let snapshot = core.snapshot().to_string();
+        assert!(!snapshot.contains("CURSOR_TEAM"), "{snapshot}");
     }
 
     #[test]
