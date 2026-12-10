@@ -11,6 +11,8 @@ its own file here and a line in this index.
 - [`CHANGELOG.md`](CHANGELOG.md) — Onetho's releases, each with the upstream code it is built on.
 - [`RELEASES.md`](RELEASES.md) — milestones, release candidates, final versions and the local build.
 - [`brand/`](brand/README.md) — the Onetho mark and icons, and how every bitmap is generated.
+- [`UPSTREAM_EVAL_1.7.7.md`](UPSTREAM_EVAL_1.7.7.md) — usefulness and conflict map for syncing
+  Alethe 1.7.6 / 1.7.7 into the fork (evaluation only).
 
 ## Identity
 

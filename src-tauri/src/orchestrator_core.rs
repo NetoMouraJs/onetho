@@ -394,9 +394,15 @@ const ROLE_FIELDS: [&str; 5] = ["agent", "model", "effort", "readOnly", "timeout
 const PARKED_LIMIT: usize = 4;
 
 fn git(cwd: &std::path::Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
+    let mut command = Command::new("git");
+    command.args(args).current_dir(cwd).stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
         .output()
         .map_err(|error| format!("git not available: {error}"))?;
     if !output.status.success() {
@@ -1232,6 +1238,7 @@ pub struct Core {
     observer: Arc<Mutex<Option<Observer>>>,
     dispatch: Arc<Mutex<Option<Sender<Value>>>>,
     store: Arc<Mutex<Option<PathBuf>>>,
+    store_write_lock: Arc<Mutex<()>>,
     /// Runs shells for planners. Set by the desktop app; the standalone binary has none.
     shell_host: Arc<Mutex<Option<Arc<dyn ShellHost>>>>,
     cursor_config_root: PathBuf,
@@ -1258,6 +1265,7 @@ impl Default for Core {
             observer: Arc::new(Mutex::new(None)),
             dispatch: Arc::new(Mutex::new(None)),
             store: Arc::new(Mutex::new(None)),
+            store_write_lock: Arc::new(Mutex::new(())),
             shell_host: Arc::new(Mutex::new(None)),
             cursor_config_root: cursor::config_root(),
             rule_sets: Arc::new(Mutex::new(Vec::new())),
@@ -2036,7 +2044,11 @@ impl Core {
         {
             inner.max_concurrent = (limit as usize).clamp(1, 16);
         }
-        for record in value.get("shells").and_then(Value::as_array).unwrap_or(&vec![]) {
+        for record in value
+            .get("shells")
+            .and_then(Value::as_array)
+            .unwrap_or(&vec![])
+        {
             let Some(shell) = Shell::from_record(record) else {
                 continue;
             };
@@ -2048,6 +2060,8 @@ impl Core {
 
     /// Written on the transitions that matter rather than on every token update, which streams.
     fn persist(&self) {
+        // Take the snapshot under the write lock so a retry cannot overwrite a newer snapshot.
+        let _write = guard(&self.store_write_lock);
         let Some(path) = guard(&self.store).clone() else {
             return;
         };
@@ -2084,8 +2098,21 @@ impl Core {
             let _ = std::fs::create_dir_all(parent);
         }
         let temp = path.with_extension("json.tmp");
-        if std::fs::write(&temp, &bytes).is_ok() {
-            let _ = std::fs::rename(&temp, &path);
+        let saved = std::fs::write(&temp, &bytes).and_then(|_| {
+            let mut retries = if cfg!(windows) { 8 } else { 0 };
+            loop {
+                match std::fs::rename(&temp, &path) {
+                    // Windows can return access denied or a sharing violation for an open file.
+                    Err(error) if retries > 0 && matches!(error.raw_os_error(), Some(5 | 32)) => {
+                        retries -= 1;
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    result => return result,
+                }
+            }
+        });
+        if let Err(error) = saved {
+            eprintln!("[orchestrator] Could not save worker state: {error}");
         }
     }
 
@@ -2234,7 +2261,12 @@ impl Core {
             .ok_or_else(|| format!("unknown shell {shell_id}"))?;
         let lines = lines.clamp(1, MAX_OUTPUT_LINES);
         let output = if shell.status == SHELL_RUNNING {
-            shells::tail_lines(&host.output(&shell.pty_id(), OUTPUT_BYTES).unwrap_or_default(), lines)
+            shells::tail_lines(
+                &host
+                    .output(&shell.pty_id(), OUTPUT_BYTES)
+                    .unwrap_or_default(),
+                lines,
+            )
         } else {
             shells::tail_lines(&shell.last_output, lines)
         };
@@ -2992,6 +3024,38 @@ impl Core {
 
     /// Interrupts running workers and settles them as cancelled. Returns the ids it acted on.
     /// Both `alethe_cancel` and the app's cancel command go through here.
+    pub fn clear_settled_jobs(&self, planner: Option<&str>) -> Vec<String> {
+        let removed = {
+            let mut guarded = guard(&self.inner);
+            let inner = &mut *guarded;
+            let ids: Vec<String> = inner
+                .order
+                .iter()
+                .filter(|id| {
+                    inner.jobs.get(*id).is_some_and(|job| {
+                        job.settled() && visible_to(planner, job.planner_id.as_deref())
+                    })
+                })
+                .cloned()
+                .collect();
+            for id in &ids {
+                if let Some(mut job) = inner.jobs.remove(id) {
+                    job.teardown();
+                }
+            }
+            inner.order.retain(|id| inner.jobs.contains_key(id));
+            inner
+                .deliveries
+                .retain(|delivery| inner.jobs.contains_key(&delivery.job_id));
+            self.notify(inner);
+            ids
+        };
+        if !removed.is_empty() {
+            self.persist();
+        }
+        removed
+    }
+
     pub fn cancel_jobs(&self, job_ids: &[String]) -> Vec<String> {
         let mut cancelled = Vec::new();
         for job_id in job_ids.iter().cloned() {
@@ -3722,8 +3786,16 @@ mod tests {
 
     fn two_sets() -> Vec<RuleSet> {
         vec![
-            RuleSet { id: GENERAL_ID.into(), name: "General".into(), text: "always this".into() },
-            RuleSet { id: "backend".into(), name: "Backend".into(), text: "server side".into() },
+            RuleSet {
+                id: GENERAL_ID.into(),
+                name: "General".into(),
+                text: "always this".into(),
+            },
+            RuleSet {
+                id: "backend".into(),
+                name: "Backend".into(),
+                text: "server side".into(),
+            },
         ]
     }
 
@@ -3908,10 +3980,15 @@ mod tests {
         assert!(text.starts_with("<alethe-rules>"), "{text}");
         // Order is part of the contract (design §6): the general rules come first, so a named
         // set that contradicts them reads as the narrower rule, not a correction out of nowhere.
-        let general = text.find("always this").expect("the general set travels too");
+        let general = text
+            .find("always this")
+            .expect("the general set travels too");
         let named = text.find("server side").expect("the named set is there");
         assert!(general < named, "general comes first: {text}");
-        assert!(text.contains("the repository wins"), "the precedence line: {text}");
+        assert!(
+            text.contains("the repository wins"),
+            "the precedence line: {text}"
+        );
         assert!(text.contains("<task>\ndo the thing\n</task>"), "{text}");
     }
 
@@ -3940,8 +4017,14 @@ mod tests {
         }]);
 
         let text = first_turn_of(&core);
-        assert!(text.contains("always this"), "the general rules survive the miss: {text}");
-        assert!(text.contains("the repository wins"), "a real block, not a fragment: {text}");
+        assert!(
+            text.contains("always this"),
+            "the general rules survive the miss: {text}"
+        );
+        assert!(
+            text.contains("the repository wins"),
+            "a real block, not a fragment: {text}"
+        );
         assert!(text.contains("<task>\ndo the thing\n</task>"), "{text}");
         assert_eq!(
             core.snapshot()["jobs"][0]["rules"],
@@ -5748,7 +5831,10 @@ mod restart_tests {
         let (arguments, note) =
             routed(&core, json!({ "tasks": ["x"], "kind": "research" })).expect("a match");
         assert_eq!(arguments["role"], json!("builder"), "the first match wins");
-        assert_eq!(note, json!({ "verdict": "rule", "rule": "r1", "role": "builder" }));
+        assert_eq!(
+            note,
+            json!({ "verdict": "rule", "rule": "r1", "role": "builder" })
+        );
 
         // A kind no rule lists still reaches the rules open to any kind — none here.
         assert!(routed(&core, json!({ "tasks": ["x"], "kind": "code" })).is_none());
@@ -5784,9 +5870,11 @@ mod restart_tests {
             assert_eq!(arguments["role"], json!("deep"), "{key}");
         }
         // A standard effort skips the deep rule and lands on the open one.
-        let (arguments, _) =
-            routed(&core, json!({ "tasks": ["x"], "kind": "code", "effortClass": "standard" }))
-                .expect("a match");
+        let (arguments, _) = routed(
+            &core,
+            json!({ "tasks": ["x"], "kind": "code", "effortClass": "standard" }),
+        )
+        .expect("a match");
         assert_eq!(arguments["role"], json!("any"));
     }
 
@@ -5841,15 +5929,29 @@ mod restart_tests {
                     "windows": { "5h": 10, "week": 70, "opus": 60 } }),
         );
         let (arguments, _) = routed(&core, call.clone()).expect("a match");
-        assert_eq!(arguments["role"], json!("any"), "the gate held the expert rule back");
+        assert_eq!(
+            arguments["role"],
+            json!("any"),
+            "the gate held the expert rule back"
+        );
 
         // An older snapshot without the per-window table reads its worst window when named.
-        core.set_agent_fitness("claude", json!({ "worst": "opus", "used": 90, "rateLimited": false }));
+        core.set_agent_fitness(
+            "claude",
+            json!({ "worst": "opus", "used": 90, "rateLimited": false }),
+        );
         let (arguments, _) = routed(&core, call.clone()).expect("a match");
         assert_eq!(arguments["role"], json!("any"), "worst = opus at 90%");
-        core.set_agent_fitness("claude", json!({ "worst": "week", "used": 90, "rateLimited": false }));
+        core.set_agent_fitness(
+            "claude",
+            json!({ "worst": "week", "used": 90, "rateLimited": false }),
+        );
         let (arguments, _) = routed(&core, call.clone()).expect("a match");
-        assert_eq!(arguments["role"], json!("expert"), "opus is unknown here, so it passes");
+        assert_eq!(
+            arguments["role"],
+            json!("expert"),
+            "opus is unknown here, so it passes"
+        );
     }
 
     #[test]
@@ -5866,7 +5968,10 @@ mod restart_tests {
             json!({ "tasks": ["x"], "kind": "code", "role": "any" }),
             json!({ "tasks": ["x"], "kind": "code", "model": "gpt-6-astra" }),
         ] {
-            assert!(routed(&core, call).is_none(), "an explicit choice skips the rules");
+            assert!(
+                routed(&core, call).is_none(),
+                "an explicit choice skips the rules"
+            );
         }
         // No kind, no rules: nothing to match on.
         assert!(routed(&core, json!({ "tasks": ["x"] })).is_none());
@@ -5908,7 +6013,11 @@ mod restart_tests {
         let (arguments, _) = routed(&routing_core(settings(true)), call.clone()).expect("a match");
         assert_eq!(arguments["role"], json!("expert"));
         let (arguments, _) = routed(&routing_core(settings(false)), call.clone()).expect("a match");
-        assert_eq!(arguments["role"], json!("any"), "opus is off the rules' table");
+        assert_eq!(
+            arguments["role"],
+            json!("any"),
+            "opus is off the rules' table"
+        );
     }
 
     #[test]
@@ -5950,10 +6059,7 @@ mod restart_tests {
             .expect("role")
             .expect("resolved");
         assert_eq!(resolved["agent"], json!("codex"), "60% is critical at 50");
-        assert_eq!(
-            note.expect("a fallback note")["verdict"],
-            json!("fallback")
-        );
+        assert_eq!(note.expect("a fallback note")["verdict"], json!("fallback"));
     }
 
     #[test]
@@ -6054,7 +6160,10 @@ mod restart_tests {
                 .expect("older settings");
         assert_eq!(settings.routing.preset, "balanced");
         assert!(settings.routing.rules.is_empty());
-        assert_eq!(settings.routing.critical_threshold, DEFAULT_CRITICAL_THRESHOLD);
+        assert_eq!(
+            settings.routing.critical_threshold,
+            DEFAULT_CRITICAL_THRESHOLD
+        );
         assert!(settings.routing.allow_opus_on_deep);
         assert_eq!(settings.routing.on_both_critical, "ask");
     }
@@ -6219,6 +6328,20 @@ mod lifecycle_tests {
         assert_eq!(core.counts(), (2, 1));
         guard(&core.inner).jobs.get_mut("job-02").unwrap().status = STATUS_RELEASED.into();
         assert_eq!(core.counts(), (1, 1));
+    }
+
+    #[test]
+    fn clearing_history_drops_only_settled_workers_of_the_planner() {
+        let core = core_with(vec![
+            job("job-01", "p", STATUS_RUNNING),
+            job("job-02", "p", STATUS_DONE),
+            job("job-03", "p", STATUS_INTERRUPTED),
+            job("job-04", "q", STATUS_FAILED),
+        ]);
+        assert_eq!(core.clear_settled_jobs(Some("p")), vec!["job-02", "job-03"]);
+        assert_eq!(guard(&core.inner).order, vec!["job-01", "job-04"]);
+        assert_eq!(core.clear_settled_jobs(None), vec!["job-04"]);
+        assert_eq!(guard(&core.inner).order, vec!["job-01"]);
     }
 
     #[test]

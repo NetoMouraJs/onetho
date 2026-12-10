@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Onetho",
+        "title": "Alethe",
         "width": 1280,
         "height": 800,
         "minWidth": 800,
@@ -22,7 +22,6 @@
         "backgroundThrottling": "disabled"
       }
     ],
-    "macOSPrivateApi": true,
     "security": {
       "csp": {
         "default-src": ["'none'"],
@@ -66,9 +65,9 @@
     "active": true,
     "createUpdaterArtifacts": true,
     "targets": "all",
-    "publisher": "Neto Moura",
+    "publisher": "Kau\u00e3 Miguel",
     "shortDescription": "Terminal multiplexer GUI",
-    "longDescription": "Onetho (a fork of Alethe) is a Windows-first terminal multiplexer GUI: projects on the left, split-pane terminals on the right, with sub-tabs per pane.",
+    "longDescription": "Alethe is a Windows-first terminal multiplexer GUI: projects on the left, split-pane terminals on the right, with sub-tabs per pane.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -76,9 +75,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "macOS": {
-      "minimumSystemVersion": "10.15"
-    },
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"
@@ -93,7 +89,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdERjQwQTVDMDJFMDY3QzQKUldURVorQUNYQXIwZlpTZjNhc1dNamhiSERnalducjJCdDdiR0NFYy8ydnJqcU52VG05cFNqcHUK",
-      "endpoints": ["https://github.com/NetoMouraJs/onetho/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/Kc1t/alethe-agents/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"
       }

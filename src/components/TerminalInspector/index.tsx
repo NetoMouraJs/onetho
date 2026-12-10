@@ -19,8 +19,8 @@ import { relaunchAgentPty } from '../../lib/agentRelaunch'
 import { graphifyRepoOf } from '../../lib/claudeMcpConfigs'
 import { externalEditorNameKey, openInExternalEditor } from '../../lib/externalEditor'
 import { useT } from '../../lib/i18n'
-import type { SubTab, Terminal } from '../../lib/types'
 import { getPtyCwd, openInBrowser, openInFileExplorer } from '../../lib/tauri'
+import type { SubTab, Terminal } from '../../lib/types'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useTerminalsStore } from '../../stores/terminalsStore'
 import { useUiStore } from '../../stores/uiStore'
@@ -74,12 +74,12 @@ function InspectorBody({ projectId, terminal }: { projectId: string; terminal: T
     () => terminal.tabs.find((tab) => tab.id === terminal.activeTabId) ?? terminal.tabs[0],
     [terminal.activeTabId, terminal.tabs],
   )
-  const runtime = useTerminalsStore((state) =>
-    activeTab?.ptyId ? (state.byPtyId[activeTab.ptyId] ?? null) : null,
+  const runtimeStatus = useTerminalsStore((state) =>
+    activeTab?.ptyId ? state.byPtyId[activeTab.ptyId]?.status : undefined,
   )
   const status = terminal.disabled
     ? 'disabled'
-    : (runtime?.status ?? (activeTab ? 'waiting' : 'stopped'))
+    : (runtimeStatus ?? (activeTab ? 'waiting' : 'stopped'))
   const isFocusMode = focusedTerminalId === terminal.id
   const effectiveLaneVisible = terminal.tabs.length > 1 ? true : terminal.laneVisible === true
   const cwd = activeTab?.cwd?.trim() || terminal.cwd?.trim() || ''
@@ -205,7 +205,10 @@ function InspectorBody({ projectId, terminal }: { projectId: string; terminal: T
               }
               label={t('ui.terminal.openInExternalEditor', { editor: externalEditorLabel })}
               onClick={() =>
-                void openWithCwd((path) => openInExternalEditor(path, externalEditor), externalEditorLabel)
+                void openWithCwd(
+                  (path) => openInExternalEditor(path, externalEditor),
+                  externalEditorLabel,
+                )
               }
             />
             <InspectorAction
