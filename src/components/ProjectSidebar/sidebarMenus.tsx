@@ -564,11 +564,7 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
               kind: 'item' as const,
               label: t('ui.terminal.openInExternalEditor', { editor: externalEditorLabel }),
               icon:
-                externalEditor === 'cursor' ? (
-                  <CursorIcon size={14} />
-                ) : (
-                  <VSCodeIcon size={14} />
-                ),
+                externalEditor === 'cursor' ? <CursorIcon size={14} /> : <VSCodeIcon size={14} />,
               onClick: () =>
                 void openTerminalPath(
                   term,

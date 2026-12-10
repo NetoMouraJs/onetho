@@ -53,7 +53,9 @@ describe('preference normalization', () => {
   it('defaults the external editor to VS Code and keeps Cursor when saved', () => {
     expect(normalizePreferences({}).externalEditor).toBe('vscode')
     expect(normalizePreferences({ externalEditor: 'cursor' }).externalEditor).toBe('cursor')
-    expect(normalizePreferences({ externalEditor: 'emacs' as 'vscode' }).externalEditor).toBe('vscode')
+    expect(normalizePreferences({ externalEditor: 'emacs' as 'vscode' }).externalEditor).toBe(
+      'vscode',
+    )
   })
 
   it('launches Claude in the classic renderer unless the profile asked for fullscreen', () => {

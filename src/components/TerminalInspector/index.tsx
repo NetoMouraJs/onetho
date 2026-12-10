@@ -205,7 +205,10 @@ function InspectorBody({ projectId, terminal }: { projectId: string; terminal: T
               }
               label={t('ui.terminal.openInExternalEditor', { editor: externalEditorLabel })}
               onClick={() =>
-                void openWithCwd((path) => openInExternalEditor(path, externalEditor), externalEditorLabel)
+                void openWithCwd(
+                  (path) => openInExternalEditor(path, externalEditor),
+                  externalEditorLabel,
+                )
               }
             />
             <InspectorAction

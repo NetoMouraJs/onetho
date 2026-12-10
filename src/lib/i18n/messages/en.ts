@@ -1640,8 +1640,7 @@ export const en = {
     'Brings upstream Alethe 1.7.5: each delegated worker can open as its own live pane next to its planner, planners apply the Preferences playbooks through the orchestration tools, and fixes to orchestration, the playbooks editor and the MCP health check.',
   'whatsNew.fork.v010.note12':
     'Preferences can start and stop the AI Memory service and shows whether it is running.',
-  'whatsNew.fork.v010.note13':
-    'Open a project folder in VS Code or Cursor from Onetho.',
+  'whatsNew.fork.v010.note13': 'Open a project folder in VS Code or Cursor from Onetho.',
   'whatsNew.fork.v010.note14':
     'Codex respects CODEX_HOME, keeps session titles in sync, and caches session reads so panes open faster.',
   'whatsNew.fork.v010.note15':

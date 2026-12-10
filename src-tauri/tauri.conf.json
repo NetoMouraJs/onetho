@@ -24,26 +24,12 @@
     ],
     "security": {
       "csp": {
-        "default-src": [
-          "'none'"
-        ],
-        "object-src": [
-          "'none'"
-        ],
-        "base-uri": [
-          "'none'"
-        ],
-        "form-action": [
-          "'none'"
-        ],
-        "frame-ancestors": [
-          "'none'"
-        ],
-        "script-src": [
-          "'self'",
-          "alethe-plugin:",
-          "http://alethe-plugin.localhost"
-        ],
+        "default-src": ["'none'"],
+        "object-src": ["'none'"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"],
+        "frame-ancestors": ["'none'"],
+        "script-src": ["'self'", "alethe-plugin:", "http://alethe-plugin.localhost"],
         "style-src": [
           "'self'",
           "'unsafe-inline'",
@@ -60,18 +46,8 @@
           "http:",
           "https:"
         ],
-        "media-src": [
-          "'self'",
-          "asset:",
-          "http://asset.localhost",
-          "mediastream:",
-          "blob:"
-        ],
-        "font-src": [
-          "'self'",
-          "alethe-plugin:",
-          "http://alethe-plugin.localhost"
-        ],
+        "media-src": ["'self'", "asset:", "http://asset.localhost", "mediastream:", "blob:"],
+        "font-src": ["'self'", "alethe-plugin:", "http://alethe-plugin.localhost"],
         "connect-src": [
           "'self'",
           "ipc:",
@@ -79,15 +55,8 @@
           "https://registry.npmjs.org",
           "https://api.github.com"
         ],
-        "worker-src": [
-          "'none'"
-        ],
-        "frame-src": [
-          "asset:",
-          "http://asset.localhost",
-          "http:",
-          "https:"
-        ]
+        "worker-src": ["'none'"],
+        "frame-src": ["asset:", "http://asset.localhost", "http:", "https:"]
       },
       "devCsp": null
     }
@@ -120,9 +89,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdERjQwQTVDMDJFMDY3QzQKUldURVorQUNYQXIwZlpTZjNhc1dNamhiSERnalducjJCdDdiR0NFYy8ydnJqcU52VG05cFNqcHUK",
-      "endpoints": [
-        "https://github.com/Kc1t/alethe-agents/releases/latest/download/latest.json"
-      ],
+      "endpoints": ["https://github.com/Kc1t/alethe-agents/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"
       }
