@@ -1143,6 +1143,7 @@ pub struct Core {
     observer: Arc<Mutex<Option<Observer>>>,
     dispatch: Arc<Mutex<Option<Sender<Value>>>>,
     store: Arc<Mutex<Option<PathBuf>>>,
+    store_write_lock: Arc<Mutex<()>>,
     /// Runs shells for planners. Set by the desktop app; the standalone binary has none.
     shell_host: Arc<Mutex<Option<Arc<dyn ShellHost>>>>,
     cursor_config_root: PathBuf,
@@ -1169,6 +1170,7 @@ impl Default for Core {
             observer: Arc::new(Mutex::new(None)),
             dispatch: Arc::new(Mutex::new(None)),
             store: Arc::new(Mutex::new(None)),
+            store_write_lock: Arc::new(Mutex::new(())),
             shell_host: Arc::new(Mutex::new(None)),
             cursor_config_root: cursor::config_root(),
             rule_sets: Arc::new(Mutex::new(Vec::new())),
@@ -1956,6 +1958,8 @@ impl Core {
 
     /// Written on the transitions that matter rather than on every token update, which streams.
     fn persist(&self) {
+        // Take the snapshot under the write lock so a retry cannot overwrite a newer snapshot.
+        let _write = guard(&self.store_write_lock);
         let Some(path) = guard(&self.store).clone() else {
             return;
         };
@@ -1992,8 +1996,21 @@ impl Core {
             let _ = std::fs::create_dir_all(parent);
         }
         let temp = path.with_extension("json.tmp");
-        if std::fs::write(&temp, &bytes).is_ok() {
-            let _ = std::fs::rename(&temp, &path);
+        let saved = std::fs::write(&temp, &bytes).and_then(|_| {
+            let mut retries = if cfg!(windows) { 8 } else { 0 };
+            loop {
+                match std::fs::rename(&temp, &path) {
+                    // Windows can return access denied or a sharing violation for an open file.
+                    Err(error) if retries > 0 && matches!(error.raw_os_error(), Some(5 | 32)) => {
+                        retries -= 1;
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                    result => return result,
+                }
+            }
+        });
+        if let Err(error) = saved {
+            eprintln!("[orchestrator] Could not save worker state: {error}");
         }
     }
 
