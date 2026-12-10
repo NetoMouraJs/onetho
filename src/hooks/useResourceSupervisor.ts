@@ -101,13 +101,16 @@ function collectRuntimeMetas(): PtyRuntimeMeta[] {
 
   for (const runtime of Object.values(terminalsState.byPtyId)) {
     if (known.has(runtime.ptyId)) continue
+    // The orchestrator inspector can display a live PTY without a workspace tab.
+    const visible = visiblePtys.has(runtime.ptyId)
+    const focused = focusedPtys.has(runtime.ptyId)
     metas.push({
       id: runtime.ptyId,
       kind: 'agent',
       status: runtime.status,
-      visible: false,
-      focused: false,
-      protected: false,
+      visible,
+      focused,
+      protected: visible || focused,
       lastIoAtMs: runtime.lastIoAt,
       spawnedAtMs: runtime.spawnedAt,
       lastUsedAtMs: runtime.lastIoAt,
