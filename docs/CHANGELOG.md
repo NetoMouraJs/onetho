@@ -40,6 +40,7 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Fixed
 
+- **Orchestration history on Windows.** Completed worker results are saved when another process briefly holds the history file open.
 - **Orchestration shell inspector.** Live terminal output keeps updating when the shell is open
   in the inspector without a workspace tab.
 - **Codex usage.** A rate-limited HTTP response no longer spawns `codex app-server`; the error carries `retry-after` so the usage UI can back off.
