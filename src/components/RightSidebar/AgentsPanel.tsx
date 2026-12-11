@@ -27,6 +27,7 @@ import {
 } from '../../lib/agentsPanelGroups'
 import { fmtUsd } from '../../lib/costFormat'
 import { useT } from '../../lib/i18n'
+import { canAnswerJob } from '../../lib/jobCapabilities'
 import { nativeSubagentJobs } from '../../lib/orchestratorSubagents'
 import { writeClipboardText } from '../../lib/tauri/filesystem'
 import {
@@ -443,6 +444,7 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
     : [job.model, job.effort, job.role].filter((value): value is string => Boolean(value))
   const cost = job.costUsd !== null ? fmtUsd(job.costUsd) : null
   const ask = job.native ? null : job.pendingApproval
+  const canAnswer = Boolean(ask) && canAnswerJob(job)
   const canStop = live && !job.native
   const canRestart = !live && !job.native
   const restartLabel =
@@ -574,29 +576,38 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
                 {ask.command}
               </code>
             ) : null}
-            <div className={styles.actions}>
-              <button
-                type="button"
-                className={styles.answerButton}
-                data-decision="accept"
-                onClick={answer('accept')}
-                disabled={acting}
-                title={t('orchestrator.answerAcceptTitle')}
+            {canAnswer ? (
+              <div className={styles.actions}>
+                <button
+                  type="button"
+                  className={styles.answerButton}
+                  data-decision="accept"
+                  onClick={answer('accept')}
+                  disabled={acting}
+                  title={t('orchestrator.answerAcceptTitle')}
+                >
+                  <Check size={11} />
+                  {t('orchestrator.answerAccept')}
+                </button>
+                <button
+                  type="button"
+                  className={styles.answerButton}
+                  onClick={answer('decline')}
+                  disabled={acting}
+                  title={t('orchestrator.answerDeclineTitle')}
+                >
+                  <X size={11} />
+                  {t('orchestrator.answerDecline')}
+                </button>
+              </div>
+            ) : (
+              <span
+                className={styles.askWhat}
+                title={t('orchestrator.capabilityAnswerUnavailable')}
               >
-                <Check size={11} />
-                {t('orchestrator.answerAccept')}
-              </button>
-              <button
-                type="button"
-                className={styles.answerButton}
-                onClick={answer('decline')}
-                disabled={acting}
-                title={t('orchestrator.answerDeclineTitle')}
-              >
-                <X size={11} />
-                {t('orchestrator.answerDecline')}
-              </button>
-            </div>
+                {t('orchestrator.capabilityAnswerUnavailable')}
+              </span>
+            )}
           </div>
         ) : null}
       </div>

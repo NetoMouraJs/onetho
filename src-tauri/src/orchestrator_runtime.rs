@@ -20,6 +20,50 @@ pub(super) enum WorkerRuntime {
     Fixture,
 }
 
+/// What a job (or its runtime) can do from the board / MCP tools (#26).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JobCapabilities {
+    pub send: bool,
+    pub resume: bool,
+    pub steer: bool,
+    pub answer: bool,
+    pub read_only: bool,
+    pub ask_for_approval: bool,
+    pub isolate: bool,
+}
+
+impl JobCapabilities {
+    pub const NONE: Self = Self {
+        send: false,
+        resume: false,
+        steer: false,
+        answer: false,
+        read_only: false,
+        ask_for_approval: false,
+        isolate: false,
+    };
+
+    pub fn to_json(self) -> Value {
+        json!({
+            "send": self.send,
+            "resume": self.resume,
+            "steer": self.steer,
+            "answer": self.answer,
+            "readOnly": self.read_only,
+            "askForApproval": self.ask_for_approval,
+            "isolate": self.isolate,
+        })
+    }
+}
+
+/// Uniform capability refusal for MCP tools (#26).
+pub fn unsupported_capability(operation: &str, agent: &str, status: Option<&str>) -> String {
+    match status {
+        Some(status) => format!("{operation} is not supported for {agent} jobs in state {status}"),
+        None => format!("{operation} is not supported for {agent} jobs"),
+    }
+}
+
 pub(super) struct WorkerOpening<'a> {
     pub cwd: &'a str,
     pub prompt: &'a str,
@@ -64,8 +108,7 @@ impl WorkerRuntime {
         matches!(self, Self::Cursor | Self::Grok)
     }
 
-    /// Capabilities for board / MCP gating (#26). Per-turn manifests advertise send/resume only (#73).
-    #[allow(dead_code)] // Wired for #26; not yet published on job snapshots.
+    /// Per-turn manifest capabilities when this runtime is Cursor/Grok (#73).
     pub fn per_turn_capabilities(self) -> Option<super::per_turn::PerTurnCapabilities> {
         match self {
             Self::Cursor => Some(super::per_turn::CURSOR.capabilities),
@@ -74,13 +117,61 @@ impl WorkerRuntime {
         }
     }
 
+    /// Runtime-level capabilities, before job state narrows send/resume/steer/answer (#26).
+    pub fn capabilities(self) -> JobCapabilities {
+        if let Some(per_turn) = self.per_turn_capabilities() {
+            return JobCapabilities {
+                send: per_turn.send,
+                resume: per_turn.resume,
+                steer: per_turn.steer,
+                answer: per_turn.answer,
+                read_only: true,
+                ask_for_approval: false,
+                isolate: true,
+            };
+        }
+        match self {
+            Self::Codex => JobCapabilities {
+                send: true,
+                resume: true,
+                steer: true,
+                answer: true,
+                read_only: true,
+                ask_for_approval: true,
+                isolate: true,
+            },
+            Self::Claude => JobCapabilities {
+                send: true,
+                resume: true,
+                steer: true,
+                answer: false,
+                read_only: false,
+                ask_for_approval: false,
+                isolate: true,
+            },
+            #[cfg(test)]
+            Self::Fixture => JobCapabilities {
+                send: true,
+                resume: true,
+                steer: false,
+                answer: false,
+                read_only: true,
+                ask_for_approval: false,
+                isolate: true,
+            },
+            Self::Cursor | Self::Grok => JobCapabilities::NONE,
+        }
+    }
+
     /// Kept for call sites that still use the older name.
+    #[allow(dead_code)]
     pub fn is_read_only_shell_worker(self) -> bool {
         self.is_one_process_shell_worker()
     }
 
+    #[allow(dead_code)]
     pub fn accepts_approvals(self) -> bool {
-        self == Self::Codex
+        self.capabilities().ask_for_approval
     }
 
     /// Flags the runtime sets itself. A role that passed one could change the output format, the
@@ -316,17 +407,8 @@ impl WorkerRuntime {
             .jobs
             .get_mut(job_id)
             .ok_or_else(|| format!("unknown job {job_id}"))?;
-        if self == Self::Cursor {
-            return Err(
-                "Cursor workers cannot be steered mid-turn. Use oc_send to queue a follow-up."
-                    .into(),
-            );
-        }
-        if self == Self::Grok {
-            return Err(
-                "Grok workers cannot be steered mid-turn. Use oc_send to queue a follow-up."
-                    .into(),
-            );
+        if matches!(self, Self::Cursor | Self::Grok) {
+            return Err(unsupported_capability("steer", job.agent.as_str(), None));
         }
         let thread_id = job
             .thread_id
@@ -364,7 +446,7 @@ impl WorkerRuntime {
                 }
             }
             #[cfg(test)]
-            Self::Fixture => Err("fixture workers cannot be steered".into()),
+            Self::Fixture => Err(unsupported_capability("steer", "fixture", None)),
             Self::Cursor | Self::Grok => unreachable!("checked above"),
         }
     }

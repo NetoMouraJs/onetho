@@ -12,6 +12,11 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Per-job capabilities on the board and MCP.** Every job snapshot includes a `capabilities`
+  object (`send`, `resume`, `steer`, `answer`, `readOnly`, `askForApproval`, `isolate`) derived from
+  the worker runtime and current state. Unsupported `oc_send` / `oc_steer` / `oc_answer` calls and
+  `oc_delegate` flags fail with a uniform message before any process write; the board and Agents
+  panel hide approval actions when `answer` is false.
 - **Per-role worker MCP access (first slice).** Preferences → Orchestration → More options can allow
   MCP tools on a Cursor or Claude role. Cursor then omits the `Mcp(*:*)` deny and launches with
   `--approve-mcps`; Claude roles without the toggle get `--disallowedTools mcp__*`. Enabling MCP on

@@ -2809,6 +2809,12 @@ export const en = {
   'orchestrator.answerAbort': 'Abort',
   'orchestrator.answerAbortTitle': 'Ends this worker turn instead of answering the question',
   'orchestrator.answerFailed': 'The worker did not take the answer',
+  'orchestrator.capabilityAnswerUnavailable':
+    'This worker cannot take approval answers (not supported for its agent or state).',
+  'orchestrator.capabilitySteerUnavailable':
+    'Steering is not supported for this worker. Send a follow-up instead.',
+  'orchestrator.capabilitySendUnavailable':
+    'Sending more work is not available for this worker right now.',
   'orchestrator.reportTab': 'Report',
   'orchestrator.oal.title': 'OpenAgentLink',
   'orchestrator.oal.refresh': 'Refresh',

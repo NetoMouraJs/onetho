@@ -131,6 +131,15 @@ describe('AgentsPanel', () => {
           id: 'job-2',
           spec: 'Write the tests',
           status: 'blocked',
+          capabilities: {
+            send: true,
+            resume: true,
+            steer: true,
+            answer: true,
+            readOnly: true,
+            askForApproval: true,
+            isolate: true,
+          },
           pendingApproval: {
             rpcId: 'rpc-1',
             kind: 'command',
@@ -154,6 +163,42 @@ describe('AgentsPanel', () => {
     fireEvent.click(within(runningCard!).getByRole('button', { name: 'Stop' }))
     await act(async () => {})
     expect(orchestratorCancelJob).toHaveBeenCalledWith('job-1')
+  })
+
+  it('hides approval buttons when capabilities.answer is false', async () => {
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([
+        job({
+          agent: 'cursor',
+          status: 'blocked',
+          capabilities: {
+            send: true,
+            resume: true,
+            steer: false,
+            answer: false,
+            readOnly: true,
+            askForApproval: false,
+            isolate: true,
+          },
+          pendingApproval: {
+            rpcId: 'rpc-1',
+            kind: 'command',
+            command: 'npm test',
+            cwd: null,
+            reason: null,
+            askedAtMs: Date.now(),
+          },
+        }),
+      ]),
+    )
+    render(<AgentsPanel />)
+    await screen.findByText('Refactor the parser')
+    expect(screen.queryByRole('button', { name: 'Approve once' })).toBeNull()
+    expect(
+      screen.getByText(
+        'This worker cannot take approval answers (not supported for its agent or state).',
+      ),
+    ).toBeTruthy()
   })
 
   it('scopes the list to the focused planner when one is in focus mode', async () => {

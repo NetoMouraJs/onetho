@@ -372,7 +372,7 @@ mod tests {
             ),
             (
                 json!({ "tasks": ["test"], "agent": "grok", "readOnly": true, "askForApproval": true }),
-                "interactive approvals",
+                "askForApproval is not supported for grok jobs",
             ),
             (
                 json!({ "tasks": ["test"], "agent": "grok", "readOnly": true, "effort": "low" }),
