@@ -10,6 +10,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Per-turn worker runtime manifests (#73): Cursor and Grok workers run on a shared headless transport
+  described by built-in manifests (structured argv, output parse, auth stderr mapping, send/resume
+  only). No OpenCode/Gemini builtin in this cut — add when those CLIs are low-risk to prove further.
 - Writable Cursor and Grok workers as an explicit role option (#85): Preferences can unlock
   read-only for those roles; launches map to Cursor `--force` / Grok `--permission-mode
   bypassPermissions` (never `--yolo` by default). Writable still requires a named role; a redirected

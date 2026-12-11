@@ -62,6 +62,16 @@ impl WorkerRuntime {
         matches!(self, Self::Cursor | Self::Grok)
     }
 
+    /// Capabilities for board / MCP gating (#26). Per-turn manifests advertise send/resume only (#73).
+    #[allow(dead_code)] // Wired for #26; not yet published on job snapshots.
+    pub fn per_turn_capabilities(self) -> Option<super::per_turn::PerTurnCapabilities> {
+        match self {
+            Self::Cursor => Some(super::per_turn::CURSOR.capabilities),
+            Self::Grok => Some(super::per_turn::GROK.capabilities),
+            _ => None,
+        }
+    }
+
     /// Kept for call sites that still use the older name.
     pub fn is_read_only_shell_worker(self) -> bool {
         self.is_one_process_shell_worker()
