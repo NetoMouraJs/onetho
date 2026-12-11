@@ -10,6 +10,7 @@ its own file here and a line in this index.
 
 - [`CHANGELOG.md`](CHANGELOG.md) — Onetho's releases, each with the upstream code it is built on.
 - [`RELEASES.md`](RELEASES.md) — milestones, release candidates, final versions and the local build.
+- [`BRANCHES.md`](BRANCHES.md) — `dev` vs `main`, feature vs bugfix PRs, and branch naming.
 - [Orchestration board interactions](ORCHESTRATION_BOARD.md) — card controls, terminal navigation and preview updates.
 - [OpenAgentLink integration pilot](OPENAGENTLINK_PILOT.md) — design, implementation phases and acceptance checks.
 - [`brand/`](brand/README.md) — the Onetho mark and icons, and how every bitmap is generated.

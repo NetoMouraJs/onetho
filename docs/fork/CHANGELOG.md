@@ -10,6 +10,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Fork branch guide ([`BRANCHES.md`](BRANCHES.md)): features PR to `dev`, bugfixes to `main` with
+  merge-back into `dev`, and naming for branches/worktrees.
 - Cursor and Grok Build planner panes attach the Onetho orchestration MCP (same `onetho` / `oc_*`
   tools as Claude and Codex) when orchestration is enabled, with per-planner identity for the board.
 - Grok Build usage card on the home usage strip and in the AI usage modal, reading the same
