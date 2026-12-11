@@ -44,8 +44,11 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   adds extra command-line arguments, environment variables and instructions for the workers it
   starts, on Codex, Claude, Cursor and Grok. Flags and variables Onetho sets itself cannot be overridden,
   and environment values never appear on the board or in status responses.
-- **OpenAgentLink pilot.** Link a managed job to a local OAL room from its report, follow the
-  question and replies, and record a validation decision with an evidence reference.
+- **OpenAgentLink pilot (phases 2–3).** Link one managed job to an existing local OAL room from its
+  report, follow the question, the linked reply and receipt acknowledgements, and record a
+  validation decision with an evidence reference
+  ([#82](https://github.com/NetoMouraJs/onetho/issues/82)). The Windows pilot and forwarding a reply
+  to a reviewer are still to come.
 - **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
   keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks
@@ -61,7 +64,8 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 ### Changed
 
 - **Onetho orchestration MCP.** Agent sessions register the server as `onetho` and discover tools with
-  the `oc_` prefix, such as `onetho.oc_shell_output` in Codex. Existing `alethe_*` calls still work.
+  the `oc_` prefix, such as `onetho.oc_shell_output` in Codex. Existing `alethe_*` calls still work
+  ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
 - **ai-memory for orchestrator workers.** Workers no longer read or leave the handoff meant for your
   next session, and start with nothing from ai-memory injected, not even another session's recovery
   snapshot. Builders query memory on demand; reviewer/QA workers get no ai-memory at all. Capture
