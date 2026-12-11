@@ -975,7 +975,10 @@ export const ptBR: Record<MessageKey, string> = {
     'Não foi possível listar os modelos do Codex ({error}). Você ainda pode digitar o nome de um modelo.',
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
   'prefs.orchestrationCodexOnly': 'Só para workers Codex',
-  'prefs.orchestrationCursorReadOnly': 'Workers Cursor sempre executam em modo somente leitura',
+  'prefs.orchestrationCursorReadOnly':
+    'Ligado por padrão: o modo Ask bloqueia gravações e shell. Desligue para um worker Cursor gravável explícito (--force; nunca --yolo por padrão).',
+  'prefs.orchestrationGrokReadOnly':
+    'Ligado por padrão: o modo plan bloqueia gravações e shell. Desligue para um worker Grok gravável explícito (permission-mode bypassPermissions; nunca --yolo por padrão).',
   'prefs.orchestrationRoleMore': 'Mais opções',
   'prefs.orchestrationRoleLess': 'Menos opções',
   'prefs.orchestrationExtraArgs': 'Argumentos extras',
@@ -989,6 +992,16 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationInstructions': 'Instruções',
   'prefs.orchestrationInstructionsFor': 'Instruções de {name}',
   'prefs.orchestrationInstructionsHint': 'Colocadas antes de cada tarefa que este papel executa.',
+  'prefs.orchestrationAllowMcp': 'Permitir ferramentas MCP',
+  'prefs.orchestrationAllowMcpFor': 'Permitir ferramentas MCP para {name}',
+  'prefs.orchestrationAllowMcpHint':
+    'Desligado por padrão. No Cursor, ligado adiciona --approve-mcps e remove a negação de Mcp; no Claude, mantém as ferramentas MCP disponíveis. Listas por servidor nomeado vêm depois.',
+  'prefs.orchestrationAllowMcpCursor':
+    'Ligado: workers Cursor omitem a negação Mcp(*:*) e lançam com --approve-mcps. Desligado: MCP continua negado mesmo em papéis graváveis.',
+  'prefs.orchestrationAllowMcpClaude':
+    'Desligado: workers Claude recebem --disallowedTools mcp__*. Ligado: as ferramentas MCP da configuração do utilizador ficam disponíveis (exceto ai-memory para reviewer/qa).',
+  'prefs.orchestrationAllowMcpUnsupported':
+    'Workers {agent} ainda não podem ativar acesso MCP a partir de um papel. Deixe desligado; a allowlist por servidor nomeado está adiada.',
   'prefs.orchestrationOwnedFlag':
     'O Onetho define {flag} para workers {agent}, então um papel não pode passá-lo.',
   'prefs.orchestrationReservedEnv':
@@ -1691,7 +1704,7 @@ export const ptBR: Record<MessageKey, string> = {
   'whatsNew.fork.v010.note10':
     'Traz o trabalho do Alethe original desde a 1.7.0: configurações de voz, editor de playbooks, minimizar um terminal, fechar abas com o botão do meio do mouse e o sino de notificações.',
   'whatsNew.fork.v010.note11':
-    'Traz o Alethe original 1.7.5: cada worker delegado pode abrir num painel próprio ao lado do planner, os planners aplicam os playbooks das Preferências pelas ferramentas de orquestração, e correções na orquestração, no editor de playbooks e na verificação de saúde do MCP.',
+    'Traz o Alethe original 1.7.7: os terminais desenham na GPU, a janela redesenha menos enquanto os agentes trabalham, o Windows arranca e fecha mais depressa, o painel de Agentes fica mais fácil de ler, e o alívio de memória baixa volta a funcionar.',
   'whatsNew.fork.v010.note12':
     'Nas Preferências dá para iniciar e parar o serviço AI Memory e ver se está a correr.',
   'whatsNew.fork.v010.note13':
@@ -1700,6 +1713,22 @@ export const ptBR: Record<MessageKey, string> = {
     'O Codex respeita o CODEX_HOME, mantém os títulos de sessão alinhados e faz cache das leituras para os painéis abrirem mais depressa.',
   'whatsNew.fork.v010.note15':
     'Nos cartões do orquestrador dá para selecionar e copiar texto, e o uso do Codex recua de forma limpa quando há rate limit.',
+  'whatsNew.fork.v010.note16':
+    'Os planners podem delegar revisões só de leitura ao Cursor e segui-las no quadro, com continuações na mesma conversa.',
+  'whatsNew.fork.v010.note17':
+    'Um runtime de worker que o Onetho não conhece falha ao delegar, em vez de arrancar como Codex.',
+  'whatsNew.fork.v010.note18':
+    'Um servidor de ai-memory que já esteja a correr fica como está, e o Codex e o OpenCode mantêm a configuração global.',
+  'whatsNew.fork.v010.note19':
+    'Os scripts do planner Codex ficam nos dados da aplicação, não na pasta temporária, e deixam de incluir o token do orquestrador.',
+  'whatsNew.fork.v010.note20':
+    'Os workers do orquestrador arrancam sem texto de ai-memory injetado, incluindo o instantâneo de recuperação de outra sessão.',
+  'whatsNew.fork.v010.note21':
+    'Uma shell aberta no inspetor de orquestração continua a mostrar o que se escreve quando não tem separador no espaço de trabalho.',
+  'whatsNew.fork.v010.note22':
+    'Um papel de orquestração pode definir argumentos extra, variáveis de ambiente e instruções para os workers.',
+  'whatsNew.fork.v010.note23':
+    'No Windows, o resultado de um worker concluído mantém-se quando outro processo segura por instantes o ficheiro de histórico.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',
@@ -1855,6 +1884,7 @@ export const ptBR: Record<MessageKey, string> = {
   'widget.resetIn': 'reset em {time}',
   'widget.resetsIn': 'reseta em {time}',
   'widget.week': 'semana',
+  'widget.month': 'mês',
   'widget.tokensToday': 'tokens hoje',
   'widget.today': 'hoje',
   'widget.reset0000': 'reset 00:00',
@@ -1946,6 +1976,8 @@ export const ptBR: Record<MessageKey, string> = {
   'widget.fromSession': 'sessão · {when}',
   'widget.fromApi': 'API · {when}',
   'widget.kimiUsageHint': 'Faça login com kimi login e atualize para ver suas quotas ao vivo.',
+  'widget.grokUsageHint': 'Faça login com grok login e atualize para ver suas quotas ao vivo.',
+  'widget.grokNotSignedIn': 'Grok Build não conectado',
   'widget.kimiNotSignedIn': 'sem login no Kimi',
   'widget.kimiMonthlyCode': 'código mensal',
   'widget.kimiMonthlyTotal': 'total mensal',
@@ -2321,6 +2353,7 @@ export const ptBR: Record<MessageKey, string> = {
   'ui.titlebar.itemAntigravity': 'Status do Antigravity',
   'ui.titlebar.itemKimi': 'Uso do Kimi',
   'ui.titlebar.itemOpenRouter': 'Saldo do OpenRouter',
+  'ui.titlebar.itemGrok': 'Uso do Grok',
   'ui.titlebar.itemSync': 'Sincronização na nuvem',
   'ui.titlebar.itemProfile': 'Perfil local',
   'ui.titlebar.itemMemory': 'Uso de memória',
@@ -2716,6 +2749,9 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.readOnly': 'somente leitura',
   'orchestrator.readOnlyTitle':
     'Iniciado em sandbox somente leitura: lê arquivos e roda comandos, mas não escreve',
+  'orchestrator.writable': 'gravável',
+  'orchestrator.writableTitle':
+    'Este job pode gravar arquivos e executar comandos de shell no diretório de trabalho',
   'orchestrator.status.queued': 'esperando vaga',
   'orchestrator.status.running': 'rodando',
   'orchestrator.status.done': 'concluído',
@@ -2834,7 +2870,46 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.answerAbort': 'Abortar',
   'orchestrator.answerAbortTitle': 'Encerra o turno deste worker em vez de responder à pergunta',
   'orchestrator.answerFailed': 'O worker não aceitou a resposta',
+  'orchestrator.capabilityAnswerUnavailable':
+    'Este worker não aceita respostas de aprovação (não suportado para o agente ou estado).',
+  'orchestrator.capabilitySteerUnavailable':
+    'Direcionar no meio do turno não é suportado para este worker. Envie um follow-up.',
+  'orchestrator.capabilitySendUnavailable':
+    'Enviar mais trabalho não está disponível para este worker agora.',
   'orchestrator.reportTab': 'Relatório',
+  'orchestrator.oal.title': 'OpenAgentLink',
+  'orchestrator.oal.refresh': 'Atualizar',
+  'orchestrator.oal.loading': 'Carregando OpenAgentLink…',
+  'orchestrator.oal.stale':
+    'Exibindo a última leitura bem-sucedida. Atualize para verificar mudanças.',
+  'orchestrator.oal.error.read': 'Não foi possível ler a linha do tempo do OpenAgentLink.',
+  'orchestrator.oal.error.link':
+    'Não foi possível vincular a sala. Verifique a configuração local do OpenAgentLink e os IDs da sala, da pergunta e dos participantes.',
+  'orchestrator.oal.error.validate':
+    'Não foi possível salvar a decisão. Atualize a linha do tempo e tente novamente.',
+  'orchestrator.oal.linkHelp': 'Use os IDs de uma sala e de uma pergunta existentes.',
+  'orchestrator.oal.link': 'Vincular sala',
+  'orchestrator.oal.room': 'ID da sala',
+  'orchestrator.oal.questionId': 'ID da pergunta',
+  'orchestrator.oal.architect': 'ID do participante Arquiteto',
+  'orchestrator.oal.developer': 'ID do participante Desenvolvedor',
+  'orchestrator.oal.question': 'Pergunta',
+  'orchestrator.oal.sender': 'De',
+  'orchestrator.oal.replies': 'Respostas',
+  'orchestrator.oal.received': 'Recebido por',
+  'orchestrator.oal.awaitingReceipt': 'Aguardando confirmação de recebimento',
+  'orchestrator.oal.awaitingReply': 'Aguardando resposta.',
+  'orchestrator.oal.pending': 'Validação pendente',
+  'orchestrator.oal.cancelled':
+    'Este job foi cancelado. A conversa continua disponível para consulta.',
+  'orchestrator.oal.selectReply': 'Resposta a validar',
+  'orchestrator.oal.selectPrompt': 'Selecione uma resposta',
+  'orchestrator.oal.evidence': 'Referência da evidência',
+  'orchestrator.oal.decision': 'Decisão',
+  'orchestrator.oal.decisionPrompt': 'Selecione uma decisão',
+  'orchestrator.oal.decision.accepted': 'Aceita',
+  'orchestrator.oal.decision.rejected': 'Rejeitada',
+  'orchestrator.oal.save': 'Salvar decisão',
   'orchestrator.diffTab': 'Diff',
   'orchestrator.stopWorker': 'Parar este worker',
   'orchestrator.stopFailed': 'O worker não parou',

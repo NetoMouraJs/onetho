@@ -2,7 +2,7 @@ import type { TFunction } from './i18n'
 import type { OrchestratorJob } from './tauri/orchestrator'
 import type { OrchestratorShortcut } from './types'
 
-/** The branch `alethe_delegate` gives an isolated worker, which the planner merges to apply it. */
+/** The branch `oc_delegate` gives an isolated worker, which the planner merges to apply it. */
 export function workerBranch(jobId: string): string {
   return `alethe/agent-${jobId}`
 }

@@ -47,8 +47,15 @@ fullscreen; flat mode mixes panes from several projects.
 - The **orchestration board** sits next to the planner. It shows each planner as a tab, every run
   and worker as a card, and Claude's own subagents and any shell the planner leaves running in
   the background.
+- Each job snapshot (board, `oc_status`, `oc_check`) includes a `capabilities` object:
+  `send`, `resume`, `steer`, `answer`, `readOnly`, `askForApproval`, `isolate`. Values follow the
+  runtime and the job's current state (for example Cursor/Grok never steer or answer; a settled
+  Codex job cannot steer until a turn is live again). `oc_send` / `oc_steer` / `oc_answer` and
+  `oc_delegate` flags that the runtime cannot enforce fail up front with
+  `"<operation> is not supported for <agent> jobs"` (or `"... in state <status>"`). The board hides
+  approval actions when `answer` is false.
 - A worker that needs permission shows **Waiting on you** and leads the board. Its card offers
-  approve once, approve for the session, decline or abort.
+  approve once, approve for the session, decline or abort when the job can take answers.
 - A worker card can show the diff it produced. Applying an isolated worker's work - one that used
   its own worktree - is not a button on the card: the person asks the lead agent to do it, and the
   board offers a shortcut that writes that instruction into the lead's terminal, ready to edit and
@@ -93,7 +100,7 @@ from the catalogue. A pane whose plugin is disabled says so instead of opening.
 **Multi-Agent & Telemetry** is also where the rule sets live — the engineering rules Alethe prefixes
 to a worker's first message. General always applies; the person edits it, adds sets of their own, and
 restores Alethe's with a button. You name the set a task needs in `rules` when you delegate, and read
-one with alethe_rules before writing code yourself.
+one with oc_rules before writing code yourself.
 
 **9router** (Integrations) is a local proxy that spreads Claude Code, Codex and OpenCode traffic
 across providers with fallback. The page installs or detects it, starts and stops it, opens its

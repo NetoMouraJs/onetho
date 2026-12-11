@@ -290,6 +290,9 @@ export function normalizePreferences(raw: LegacyPreferences | undefined): Prefer
     terminalFontFamily:
       normalizeNonEmptyString(raw?.terminalFontFamily) ?? DEFAULT_TERMINAL_FONT_FAMILY,
     claudeFullscreen: Boolean(raw?.claudeFullscreen),
+    // Grok topbar pill arrived after other usage pills: existing profiles without the key keep it on.
+    topbarShowGrokUsage:
+      typeof raw?.topbarShowGrokUsage === 'boolean' ? raw.topbarShowGrokUsage : true,
   }
 }
 

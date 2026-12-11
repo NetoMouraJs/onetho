@@ -320,7 +320,7 @@ describe('preference normalization', () => {
           { ...writer, name: 'reader', readOnly: true },
           { ...reviewer, model: null },
           { ...reviewer, name: '-flag' },
-          { ...reviewer, name: 'odd', agent: 'grok' as 'codex' },
+          { ...reviewer, name: 'odd', agent: 'gemini' as 'codex' },
           { ...reviewer, name: 'spaced', model: 'gpt 6' },
           // Past what the orchestrator can hold, so the whole settings would be refused.
           { ...reviewer, name: 'endless', timeoutSeconds: 1e20 },
@@ -551,12 +551,28 @@ describe('projects file migration', () => {
     expect(migrated.projects[0].terminals[0].remoteShared).toBe(true)
   })
 
+  it('enables the Grok topbar pill when the saved file predates the preference', () => {
+    expect(
+      normalizePreferences({
+        ...DEFAULT_PREFERENCES,
+        topbarShowGrokUsage: undefined as unknown as boolean,
+      }).topbarShowGrokUsage,
+    ).toBe(true)
+    expect(
+      normalizePreferences({
+        ...DEFAULT_PREFERENCES,
+        topbarShowGrokUsage: false,
+      }).topbarShowGrokUsage,
+    ).toBe(false)
+  })
+
   it('starts a profile with no saved file with every usage provider off', () => {
     const off = {
       claude: false,
       codex: false,
       antigravity: false,
       kimi: false,
+      grok: false,
       openrouter: false,
     }
     expect(EMPTY_PROJECTS_FILE.preferences.usageAccess).toEqual(off)
@@ -565,7 +581,14 @@ describe('projects file migration', () => {
 
   it('keeps every usage provider on for a file saved before the usage consent existed', () => {
     const { usageAccess: _usageAccess, ...savedBeforeConsent } = DEFAULT_PREFERENCES
-    const on = { claude: true, codex: true, antigravity: true, kimi: true, openrouter: false }
+    const on = {
+      claude: true,
+      codex: true,
+      antigravity: true,
+      kimi: true,
+      grok: true,
+      openrouter: false,
+    }
 
     for (const version of [6, 8, 9]) {
       const migrated = migrate({ ...EMPTY_PROJECTS_FILE, version, preferences: savedBeforeConsent })
@@ -587,6 +610,7 @@ describe('projects file migration', () => {
       codex: false,
       antigravity: false,
       kimi: false,
+      grok: false,
       openrouter: false,
     })
     expect(saved({ claude: true, codex: false, antigravity: true })).toEqual({
@@ -594,6 +618,7 @@ describe('projects file migration', () => {
       codex: false,
       antigravity: true,
       kimi: false,
+      grok: false,
       openrouter: false,
     })
     expect(saved({ codex: true })).toEqual({
@@ -601,6 +626,7 @@ describe('projects file migration', () => {
       codex: true,
       antigravity: false,
       kimi: false,
+      grok: false,
       openrouter: false,
     })
   })
@@ -622,6 +648,7 @@ describe('projects file migration', () => {
       codex: false,
       antigravity: true,
       kimi: true,
+      grok: true,
       openrouter: false,
     })
   })

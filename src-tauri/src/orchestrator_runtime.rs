@@ -15,8 +15,53 @@ pub(super) enum WorkerRuntime {
     Codex,
     Claude,
     Cursor,
+    Grok,
     #[cfg(test)]
     Fixture,
+}
+
+/// What a job (or its runtime) can do from the board / MCP tools (#26).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JobCapabilities {
+    pub send: bool,
+    pub resume: bool,
+    pub steer: bool,
+    pub answer: bool,
+    pub read_only: bool,
+    pub ask_for_approval: bool,
+    pub isolate: bool,
+}
+
+impl JobCapabilities {
+    pub const NONE: Self = Self {
+        send: false,
+        resume: false,
+        steer: false,
+        answer: false,
+        read_only: false,
+        ask_for_approval: false,
+        isolate: false,
+    };
+
+    pub fn to_json(self) -> Value {
+        json!({
+            "send": self.send,
+            "resume": self.resume,
+            "steer": self.steer,
+            "answer": self.answer,
+            "readOnly": self.read_only,
+            "askForApproval": self.ask_for_approval,
+            "isolate": self.isolate,
+        })
+    }
+}
+
+/// Uniform capability refusal for MCP tools (#26).
+pub fn unsupported_capability(operation: &str, agent: &str, status: Option<&str>) -> String {
+    match status {
+        Some(status) => format!("{operation} is not supported for {agent} jobs in state {status}"),
+        None => format!("{operation} is not supported for {agent} jobs"),
+    }
 }
 
 pub(super) struct WorkerOpening<'a> {
@@ -32,6 +77,8 @@ pub(super) struct WorkerOpening<'a> {
     pub extra_args: &'a [String],
     /// The role's environment variables, set on the worker process only.
     pub env: &'a [(String, String)],
+    /// Whether the worker may use MCP tools (#74). Cursor/Claude enforce; others reject enable.
+    pub allow_mcp: bool,
 }
 
 type WorkerRequest = (Arc<Mutex<ChildStdin>>, Value);
@@ -48,14 +95,83 @@ impl WorkerRuntime {
             "codex" => Ok(Self::Codex),
             "claude" => Ok(Self::Claude),
             "cursor" => Ok(Self::Cursor),
+            "grok" => Ok(Self::Grok),
             #[cfg(test)]
             "fixture" => Ok(Self::Fixture),
             _ => Err(format!("unsupported worker runtime: {agent}")),
         }
     }
 
+    /// Cursor and Grok Build workers are one process per turn (no mid-run steer / approvals).
+    /// Read-only is the default; writable is an explicit role toggle (#85).
+    pub fn is_one_process_shell_worker(self) -> bool {
+        matches!(self, Self::Cursor | Self::Grok)
+    }
+
+    /// Per-turn manifest capabilities when this runtime is Cursor/Grok (#73).
+    pub fn per_turn_capabilities(self) -> Option<super::per_turn::PerTurnCapabilities> {
+        match self {
+            Self::Cursor => Some(super::per_turn::CURSOR.capabilities),
+            Self::Grok => Some(super::per_turn::GROK.capabilities),
+            _ => None,
+        }
+    }
+
+    /// Runtime-level capabilities, before job state narrows send/resume/steer/answer (#26).
+    pub fn capabilities(self) -> JobCapabilities {
+        if let Some(per_turn) = self.per_turn_capabilities() {
+            return JobCapabilities {
+                send: per_turn.send,
+                resume: per_turn.resume,
+                steer: per_turn.steer,
+                answer: per_turn.answer,
+                read_only: true,
+                ask_for_approval: false,
+                isolate: true,
+            };
+        }
+        match self {
+            Self::Codex => JobCapabilities {
+                send: true,
+                resume: true,
+                steer: true,
+                answer: true,
+                read_only: true,
+                ask_for_approval: true,
+                isolate: true,
+            },
+            Self::Claude => JobCapabilities {
+                send: true,
+                resume: true,
+                steer: true,
+                answer: false,
+                read_only: false,
+                ask_for_approval: false,
+                isolate: true,
+            },
+            #[cfg(test)]
+            Self::Fixture => JobCapabilities {
+                send: true,
+                resume: true,
+                steer: false,
+                answer: false,
+                read_only: true,
+                ask_for_approval: false,
+                isolate: true,
+            },
+            Self::Cursor | Self::Grok => JobCapabilities::NONE,
+        }
+    }
+
+    /// Kept for call sites that still use the older name.
+    #[allow(dead_code)]
+    pub fn is_read_only_shell_worker(self) -> bool {
+        self.is_one_process_shell_worker()
+    }
+
+    #[allow(dead_code)]
     pub fn accepts_approvals(self) -> bool {
-        self == Self::Codex
+        self.capabilities().ask_for_approval
     }
 
     /// Flags the runtime sets itself. A role that passed one could change the output format, the
@@ -95,6 +211,33 @@ impl WorkerRuntime {
                 "--sandbox",
                 "--approve-mcps",
             ],
+            Self::Grok => &[
+                "-p",
+                "--single",
+                "--output-format",
+                "--prompt-file",
+                "--prompt-json",
+                "-r",
+                "--resume",
+                "-c",
+                "--continue",
+                "-s",
+                "--session-id",
+                "-m",
+                "--model",
+                "--permission-mode",
+                "--always-approve",
+                "--yolo",
+                "--cwd",
+                "--sandbox",
+                "--disallowed-tools",
+                "--deny",
+                "--allow",
+                "--tools",
+                "--max-turns",
+                "--reasoning-effort",
+                "--effort",
+            ],
             #[cfg(test)]
             Self::Fixture => &[],
         }
@@ -102,7 +245,7 @@ impl WorkerRuntime {
 
     pub fn configure_command(self, command: &mut Command, opening: &WorkerOpening<'_>) {
         match self {
-            Self::Codex | Self::Cursor => {}
+            Self::Codex | Self::Cursor | Self::Grok => {}
             #[cfg(test)]
             Self::Fixture => {}
             Self::Claude => {
@@ -119,7 +262,7 @@ impl WorkerRuntime {
         match self {
             #[cfg(test)]
             Self::Fixture => {}
-            Self::Cursor => {}
+            Self::Cursor | Self::Grok => {}
             Self::Claude => {
                 let _ = send_rpc(stdin, &claude_turn(opening.prompt));
             }
@@ -182,7 +325,7 @@ impl WorkerRuntime {
         match self {
             Self::Codex => core.on_codex_message(job_id, stdin, prompt, message),
             Self::Claude => core.on_claude_message(job_id, message),
-            Self::Cursor => {}
+            Self::Cursor | Self::Grok => {}
             #[cfg(test)]
             Self::Fixture => {
                 if let Some(result) = message.get("fixtureResult").and_then(Value::as_str) {
@@ -209,6 +352,7 @@ impl WorkerRuntime {
             #[cfg(test)]
             Self::Fixture => Err("fixture workers do not accept follow-ups".into()),
             Self::Cursor => Err("Cursor follow-ups run in a new shell".into()),
+            Self::Grok => Err("Grok follow-ups run in a new shell".into()),
             Self::Codex => stage_turn_start(inner, job_id, thread_id, &message),
             Self::Claude => {
                 let stdin = inner
@@ -247,7 +391,7 @@ impl WorkerRuntime {
                 job.awaiting_steer = false;
                 claude_interrupt(job, true)
             }
-            Self::Claude | Self::Cursor => None,
+            Self::Claude | Self::Cursor | Self::Grok => None,
             #[cfg(test)]
             Self::Fixture => None,
         }
@@ -263,11 +407,8 @@ impl WorkerRuntime {
             .jobs
             .get_mut(job_id)
             .ok_or_else(|| format!("unknown job {job_id}"))?;
-        if self == Self::Cursor {
-            return Err(
-                "Cursor workers cannot be steered mid-turn. Use alethe_send to queue a follow-up."
-                    .into(),
-            );
+        if matches!(self, Self::Cursor | Self::Grok) {
+            return Err(unsupported_capability("steer", job.agent.as_str(), None));
         }
         let thread_id = job
             .thread_id
@@ -305,8 +446,8 @@ impl WorkerRuntime {
                 }
             }
             #[cfg(test)]
-            Self::Fixture => Err("fixture workers cannot be steered".into()),
-            Self::Cursor => unreachable!("checked above"),
+            Self::Fixture => Err(unsupported_capability("steer", "fixture", None)),
+            Self::Cursor | Self::Grok => unreachable!("checked above"),
         }
     }
 }

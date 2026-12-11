@@ -1,0 +1,831 @@
+//! Read-only OpenAgentLink v0.2.0 timeline integration for managed jobs.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+const CONFIG_FILE: &str = "openagentlink.json";
+const LINKS_FILE: &str = "openagentlink-links.json";
+const PAGE_SIZE: usize = 100;
+const MAX_PAGES: usize = 10;
+const TIMEOUT: Duration = Duration::from_secs(30);
+const ACCESS_ERROR: &str =
+    "OpenAgentLink timeline unavailable. Check the local Hub, credential and room membership.";
+const INVALID_PAGE: &str = "OpenAgentLink returned an invalid timeline page.";
+
+static LINKS_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Link {
+    room_id: String,
+    question_id: String,
+    architect_id: String,
+    developer_id: String,
+}
+
+impl Link {
+    fn validate(&self) -> Result<(), String> {
+        if self.architect_id == self.developer_id
+            || ![
+                &self.room_id,
+                &self.question_id,
+                &self.architect_id,
+                &self.developer_id,
+            ]
+            .into_iter()
+            .all(|id| valid_id(id))
+        {
+            return Err(
+                "OpenAgentLink requires valid room, question and distinct participant IDs.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+// OAL's UUID contract is case-insensitive, but its stored identifiers are lowercase.
+fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    b.len() == 36
+        && matches!(b[14], b'1'..=b'8')
+        && matches!(b[19], b'8' | b'9' | b'a' | b'b')
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => matches!(c, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Config {
+    launcher_path: PathBuf,
+    state_root: PathBuf,
+}
+
+impl Config {
+    fn read(profile: &Path) -> Result<Self, String> {
+        let config: Self = read_json(&profile.join(CONFIG_FILE))?
+            .ok_or("OpenAgentLink is not configured for this Onetho profile.")?;
+        if !config.launcher_path.is_absolute()
+            || !config.state_root.is_absolute()
+            || !config
+                .launcher_path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("OpenAgentLink.ps1"))
+        {
+            return Err(
+                "OpenAgentLink configuration requires absolute launcher and state root paths."
+                    .into(),
+            );
+        }
+        Ok(config)
+    }
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| {
+            format!(
+                "Invalid OpenAgentLink file: {}.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        }),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(format!(
+            "Could not read OpenAgentLink file: {}.",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredLink {
+    link: Link,
+    state_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    validation: Option<Validation>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Decision {
+    Accepted,
+    Rejected,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ValidationInput {
+    reply_id: String,
+    decision: Decision,
+    evidence: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Validation {
+    reply_id: String,
+    decision: Decision,
+    evidence: String,
+    decided_at_ms: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Links {
+    version: u8,
+    jobs: BTreeMap<String, StoredLink>,
+}
+
+impl Links {
+    fn read(profile: &Path) -> Result<Self, String> {
+        let links = read_json::<Self>(&profile.join(LINKS_FILE))?.unwrap_or_else(|| Self {
+            version: 1,
+            jobs: BTreeMap::new(),
+        });
+        if links.version != 1 {
+            return Err("Unsupported OpenAgentLink link store version.".into());
+        }
+        Ok(links)
+    }
+
+    fn save(&self, profile: &Path) -> Result<(), String> {
+        let path = profile.join(LINKS_FILE);
+        let tmp = path.with_extension("json.tmp");
+        let write = || -> std::io::Result<()> {
+            let mut file = File::create(&tmp)?;
+            let bytes = serde_json::to_vec_pretty(self)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &path)
+        };
+        write().map_err(|_| {
+            let _ = fs::remove_file(&tmp);
+            "Could not save the OpenAgentLink job record.".into()
+        })
+    }
+}
+
+fn save_link(
+    profile: &Path,
+    job_id: String,
+    entry: StoredLink,
+) -> Result<Option<Validation>, String> {
+    let _guard = LINKS_LOCK
+        .lock()
+        .map_err(|_| "OpenAgentLink link store unavailable.")?;
+    let mut links = Links::read(profile)?;
+    if let Some(saved) = links.jobs.get(&job_id) {
+        return if saved.link == entry.link && saved.state_root == entry.state_root {
+            Ok(saved.validation.clone())
+        } else {
+            Err("This job already has a different OpenAgentLink link.".into())
+        };
+    }
+    links.jobs.insert(job_id, entry);
+    links.save(profile)?;
+    Ok(None)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Page {
+    items: Vec<Event>,
+    next_after: usize,
+    has_more: bool,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    id: String,
+    timestamp: String,
+    #[serde(flatten)]
+    data: EventData,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+enum EventData {
+    #[serde(rename = "room.joined")]
+    Join {
+        participant_id: String,
+        role: String,
+    },
+    #[serde(rename = "message.sent")]
+    Send {
+        message_id: String,
+        kind: String,
+        sender_id: String,
+        recipient_id: Option<String>,
+        recipient_role: Option<String>,
+        in_reply_to: Option<String>,
+        sequence: u64,
+    },
+    #[serde(rename = "message.acknowledged")]
+    Ack {
+        message_id: String,
+        participant_id: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Receipt {
+    event_id: String,
+    participant_id: String,
+    timestamp: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Message {
+    event_id: String,
+    message_id: String,
+    sender_id: String,
+    recipient_id: Option<String>,
+    recipient_role: Option<String>,
+    timestamp: String,
+    sequence: u64,
+    receipt: Option<Receipt>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Timeline {
+    link: Link,
+    question: Message,
+    replies: Vec<Message>,
+    validation: Option<Validation>,
+}
+
+async fn collect_pages<F, Fut>(mut read: F) -> Result<Vec<Event>, String>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<Page, String>>,
+{
+    let mut events = Vec::new();
+    let mut seen = HashSet::new();
+    let mut after = 0;
+    for _ in 0..MAX_PAGES {
+        let page = read(after).await?;
+        let len = page.items.len();
+        if len > PAGE_SIZE || page.next_after != after + len || (page.has_more && len == 0) {
+            return Err(INVALID_PAGE.into());
+        }
+        events.extend(
+            page.items
+                .into_iter()
+                .filter(|event| seen.insert(event.id.clone())),
+        );
+        if !page.has_more {
+            return Ok(events);
+        }
+        after = page.next_after;
+    }
+    Err("OpenAgentLink pilot timeline exceeded its page limit.".into())
+}
+
+fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
+    let mut architect_joined = false;
+    let mut developer_joined = false;
+    let mut receipts = HashMap::new();
+    let mut question = None;
+    let mut replies = Vec::new();
+    let mut reply_ids = HashSet::new();
+    for Event {
+        id,
+        timestamp,
+        data,
+    } in events
+    {
+        match data {
+            EventData::Join {
+                participant_id,
+                role,
+            } => {
+                architect_joined |= participant_id == link.architect_id && role == "architect";
+                developer_joined |= participant_id == link.developer_id && role == "developer";
+            }
+            EventData::Send {
+                message_id,
+                kind,
+                sender_id,
+                recipient_id,
+                recipient_role,
+                in_reply_to,
+                sequence,
+            } => {
+                let addresses_developer = match recipient_id.as_deref() {
+                    Some(id) => id == link.developer_id,
+                    None => recipient_role.as_deref() == Some("developer"),
+                };
+                let is_question = kind == "question"
+                    && message_id == link.question_id
+                    && sender_id == link.architect_id
+                    && addresses_developer;
+                let is_reply = kind == "reply"
+                    && in_reply_to.as_deref() == Some(link.question_id.as_str())
+                    && sender_id == link.developer_id
+                    && recipient_id.as_deref() == Some(link.architect_id.as_str())
+                    && valid_id(&message_id);
+                let message = Message {
+                    event_id: id,
+                    message_id,
+                    sender_id,
+                    recipient_id,
+                    recipient_role,
+                    timestamp,
+                    sequence,
+                    receipt: None,
+                };
+                if is_question && question.is_none() {
+                    question = Some(message);
+                } else if is_reply && reply_ids.insert(message.message_id.clone()) {
+                    replies.push(message);
+                }
+            }
+            EventData::Ack {
+                message_id,
+                participant_id,
+            } => {
+                receipts
+                    .entry((message_id, participant_id.clone()))
+                    .or_insert(Receipt {
+                        event_id: id,
+                        participant_id,
+                        timestamp,
+                    });
+            }
+            _ => {}
+        }
+    }
+    let mut question = question
+        .filter(|_| architect_joined && developer_joined)
+        .ok_or("The linked OpenAgentLink question or participants were not found in this room.")?;
+    question.receipt = receipts.remove(&(question.message_id.clone(), link.developer_id.clone()));
+    for reply in &mut replies {
+        reply.receipt = receipts.remove(&(reply.message_id.clone(), link.architect_id.clone()));
+    }
+    Ok(Timeline {
+        link,
+        question,
+        replies,
+        validation: None,
+    })
+}
+
+#[cfg(windows)]
+async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const MAX_OUTPUT: u64 = 256 * 1024;
+    let powershell = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .ok_or("Windows PowerShell is unavailable.")?
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut child = tokio::process::Command::new(powershell)
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(&config.launcher_path)
+        .args(["-Mode", "Timeline", "-Topology", "Local", "-StateRoot"])
+        .arg(&config.state_root)
+        .args(["-Role", "architect", "-RoomId", room_id, "-After"])
+        .arg(after.to_string())
+        .arg("-Limit")
+        .arg(PAGE_SIZE.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| "Could not launch the OpenAgentLink timeline command.")?;
+    let mut bytes = Vec::new();
+    child
+        .stdout
+        .take()
+        .ok_or(ACCESS_ERROR)?
+        .take(MAX_OUTPUT + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| ACCESS_ERROR)?;
+    if bytes.len() as u64 > MAX_OUTPUT {
+        return Err(INVALID_PAGE.into());
+    }
+    if !child.wait().await.map_err(|_| ACCESS_ERROR)?.success() {
+        return Err(ACCESS_ERROR.into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| INVALID_PAGE.into())
+}
+
+#[cfg(not(windows))]
+async fn read_page(_: &Config, _: &str, _: usize) -> Result<Page, String> {
+    Err("The OpenAgentLink local pilot requires Windows.".into())
+}
+
+async fn load_timeline(config: &Config, link: Link) -> Result<Timeline, String> {
+    link.validate()?;
+    let events = tokio::time::timeout(
+        TIMEOUT,
+        collect_pages(|after| read_page(config, &link.room_id, after)),
+    )
+    .await
+    .map_err(|_| "OpenAgentLink timeline request timed out.")??;
+    correlate(link, events)
+}
+
+pub(crate) async fn validate_link(profile: &Path, link: Link) -> Result<ValidatedLink, String> {
+    let config = Config::read(profile)?;
+    let timeline = load_timeline(&config, link).await?;
+    Ok(ValidatedLink {
+        timeline,
+        state_root: config.state_root,
+    })
+}
+
+pub(crate) struct ValidatedLink {
+    timeline: Timeline,
+    state_root: PathBuf,
+}
+
+impl ValidatedLink {
+    pub(crate) fn save(mut self, profile: &Path, job_id: String) -> Result<Timeline, String> {
+        if Config::read(profile)?.state_root != self.state_root {
+            return Err("OpenAgentLink configuration changed during the request.".into());
+        }
+        self.timeline.validation = save_link(
+            profile,
+            job_id,
+            StoredLink {
+                link: self.timeline.link.clone(),
+                state_root: self.state_root,
+                validation: None,
+            },
+        )?;
+        Ok(self.timeline)
+    }
+}
+
+async fn linked_timeline(profile: &Path, job_id: &str) -> Result<Option<ValidatedLink>, String> {
+    let Some(stored) = Links::read(profile)?.jobs.remove(job_id) else {
+        return Ok(None);
+    };
+    let config = Config::read(profile)?;
+    if stored.state_root != config.state_root {
+        return Err("This job is linked to a different OpenAgentLink state root.".into());
+    }
+    let mut timeline = load_timeline(&config, stored.link).await?;
+    timeline.validation = stored.validation;
+    Ok(Some(ValidatedLink {
+        timeline,
+        state_root: stored.state_root,
+    }))
+}
+
+pub(crate) async fn timeline(profile: &Path, job_id: &str) -> Result<Option<Timeline>, String> {
+    Ok(linked_timeline(profile, job_id)
+        .await?
+        .map(|linked| linked.timeline))
+}
+
+pub(crate) async fn prepare_validation(
+    profile: &Path,
+    job_id: &str,
+    input: ValidationInput,
+) -> Result<PendingValidation, String> {
+    let evidence = input.evidence.trim();
+    if evidence.is_empty() || evidence.chars().count() > 1000 || !valid_id(&input.reply_id) {
+        return Err("OpenAgentLink validation requires a reply and an evidence reference.".into());
+    }
+    let linked = linked_timeline(profile, job_id)
+        .await?
+        .ok_or("This job does not have an OpenAgentLink link.")?;
+    if !linked
+        .timeline
+        .replies
+        .iter()
+        .any(|reply| reply.message_id == input.reply_id)
+    {
+        return Err("The selected reply is no longer available for validation.".into());
+    }
+    Ok(PendingValidation {
+        linked,
+        reply_id: input.reply_id,
+        decision: input.decision,
+        evidence: evidence.to_owned(),
+    })
+}
+
+pub(crate) struct PendingValidation {
+    linked: ValidatedLink,
+    reply_id: String,
+    decision: Decision,
+    evidence: String,
+}
+
+impl PendingValidation {
+    pub(crate) fn save(
+        mut self,
+        profile: &Path,
+        job_id: &str,
+        now_ms: u64,
+    ) -> Result<Timeline, String> {
+        if Config::read(profile)?.state_root != self.linked.state_root {
+            return Err("OpenAgentLink configuration changed during the request.".into());
+        }
+        let _guard = LINKS_LOCK
+            .lock()
+            .map_err(|_| "OpenAgentLink link store unavailable.")?;
+        let mut links = Links::read(profile)?;
+        let stored = links
+            .jobs
+            .get_mut(job_id)
+            .ok_or("This job does not have an OpenAgentLink link.")?;
+        if stored.link != self.linked.timeline.link || stored.state_root != self.linked.state_root {
+            return Err("The OpenAgentLink job link changed during the request.".into());
+        }
+        let validation = Validation {
+            reply_id: self.reply_id,
+            decision: self.decision,
+            evidence: self.evidence,
+            decided_at_ms: now_ms,
+        };
+        stored.validation = Some(validation.clone());
+        links.save(profile)?;
+        self.linked.timeline.validation = Some(validation);
+        Ok(self.linked.timeline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::future::ready;
+
+    fn uuid(number: u32) -> String {
+        format!("12345678-0000-4000-8000-{number:012}")
+    }
+
+    fn link() -> Link {
+        Link {
+            room_id: uuid(1),
+            question_id: uuid(2),
+            architect_id: uuid(3),
+            developer_id: uuid(4),
+        }
+    }
+
+    fn item(id: u32, kind: &str, data: serde_json::Value) -> serde_json::Value {
+        let mut item =
+            json!({"id": uuid(id), "type": kind, "timestamp": "2026-12-10T12:00:00.000Z"});
+        item.as_object_mut()
+            .unwrap()
+            .extend(data.as_object().unwrap().clone());
+        item
+    }
+
+    fn send(
+        id: u32,
+        message: u32,
+        sender: u32,
+        recipient: u32,
+        reply_to: u32,
+    ) -> serde_json::Value {
+        item(
+            id,
+            "message.sent",
+            json!({
+                "messageId": uuid(message), "kind": "reply", "senderId": uuid(sender),
+                "recipientId": uuid(recipient), "inReplyTo": uuid(reply_to), "sequence": message,
+                "text": "should never be projected",
+            }),
+        )
+    }
+
+    fn ack(id: u32, message: u32, participant: u32) -> serde_json::Value {
+        item(
+            id,
+            "message.acknowledged",
+            json!({"messageId": uuid(message), "participantId": uuid(participant)}),
+        )
+    }
+
+    fn question_items() -> Vec<serde_json::Value> {
+        vec![
+            item(100, "room.created", json!({})),
+            item(
+                101,
+                "room.joined",
+                json!({"participantId": uuid(3), "role": "architect"}),
+            ),
+            item(
+                102,
+                "message.sent",
+                json!({
+                    "messageId": uuid(2), "kind": "question", "senderId": uuid(3),
+                    "recipientId": null, "recipientRole": "developer", "sequence": 1,
+                }),
+            ),
+            item(
+                103,
+                "room.joined",
+                json!({"participantId": uuid(4), "role": "developer"}),
+            ),
+        ]
+    }
+
+    fn page(after: usize, items: Vec<serde_json::Value>, has_more: bool) -> Page {
+        serde_json::from_value(json!({
+            "nextAfter": after + items.len(), "items": items, "hasMore": has_more,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn projects_only_correlated_messages_and_recipient_receipts_across_replayed_pages() {
+        let mut pages = [
+            (0, page(0, question_items(), true)),
+            (4, page(4, question_items(), true)),
+            (
+                8,
+                page(
+                    8,
+                    vec![
+                        send(104, 5, 4, 3, 2),
+                        send(104, 5, 4, 3, 2),
+                        send(105, 5, 4, 3, 2),
+                        send(106, 6, 9, 3, 2),
+                        send(107, 7, 4, 3, 8),
+                        send(108, 8, 4, 9, 2),
+                        send(109, 9, 4, 3, 2),
+                        ack(110, 5, 4),
+                        ack(111, 2, 4),
+                        ack(112, 5, 3),
+                    ],
+                    false,
+                ),
+            ),
+        ]
+        .into_iter();
+        let events = collect_pages(|after| {
+            let (expected, page) = pages.next().unwrap();
+            assert_eq!(after, expected);
+            ready(Ok(page))
+        })
+        .await
+        .unwrap();
+        let mut result = correlate(link(), events).unwrap();
+        assert_eq!(result.question.receipt.take().unwrap().event_id, uuid(111));
+        assert_eq!(result.replies.len(), 2);
+        assert_eq!(result.replies[0].event_id, uuid(104));
+        assert_eq!(
+            result.replies[0].receipt.as_ref().unwrap().event_id,
+            uuid(112)
+        );
+        assert!(result.replies[1].receipt.is_none());
+        assert!(!serde_json::to_string(&result)
+            .unwrap()
+            .contains("should never be projected"));
+    }
+
+    #[tokio::test]
+    async fn denied_and_malformed_pages_do_not_return_partial_results() {
+        let error = collect_pages(|after| {
+            ready(if after == 0 {
+                Ok(page(0, question_items(), true))
+            } else {
+                Err(ACCESS_ERROR.into())
+            })
+        })
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error, ACCESS_ERROR);
+        let invalid = collect_pages(|_| ready(Ok(page(0, vec![], true)))).await;
+        assert!(matches!(invalid, Err(error) if error == INVALID_PAGE));
+    }
+
+    #[test]
+    fn requires_both_participants_and_the_right_question() {
+        let events = page(0, question_items(), false).items;
+        let mut unrelated = link();
+        unrelated.developer_id = uuid(9);
+        assert!(correlate(unrelated, events).is_err());
+        let events = page(0, question_items(), false).items;
+        let mut unrelated = link();
+        unrelated.question_id = uuid(9);
+        assert!(correlate(unrelated, events).is_err());
+    }
+
+    #[test]
+    fn persists_only_the_link_and_refuses_conflicting_or_failed_writes() {
+        let profile = std::env::temp_dir().join(format!(
+            "onetho-oal-links-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id(),
+        ));
+        fs::create_dir(&profile).unwrap();
+        let path = profile.join(LINKS_FILE);
+        let entry = || StoredLink {
+            link: link(),
+            state_root: profile.join("oal"),
+            validation: None,
+        };
+        fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        assert!(save_link(&profile, "job-1".into(), entry()).is_err());
+        assert!(!path.exists());
+        fs::remove_dir(path.with_extension("json.tmp")).unwrap();
+        save_link(&profile, "job-1".into(), entry()).unwrap();
+        save_link(&profile, "job-1".into(), entry()).unwrap();
+        assert_eq!(Links::read(&profile).unwrap().jobs["job-1"], entry());
+        let mut other = entry();
+        other.link.room_id = uuid(10);
+        assert!(save_link(&profile, "job-1".into(), other).is_err());
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("replies") && !raw.contains("timestamp") && !raw.contains("receipt"));
+        assert_eq!(Links::read(&profile).unwrap().jobs["job-1"], entry());
+        fs::write(&path, "broken JSON").unwrap();
+        assert!(save_link(&profile, "job-2".into(), entry()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "broken JSON");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(profile).unwrap();
+    }
+
+    #[test]
+    fn saves_a_decision_with_evidence_and_recovers_it_when_relinking() {
+        let profile = std::env::temp_dir().join(format!(
+            "onetho-oal-validation-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id(),
+        ));
+        fs::create_dir(&profile).unwrap();
+        let state_root = profile.join("oal");
+        fs::write(
+            profile.join(CONFIG_FILE),
+            serde_json::to_vec(&json!({
+                "launcherPath": profile.join("OpenAgentLink.ps1"),
+                "stateRoot": state_root,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut events = question_items();
+        events.push(send(104, 5, 4, 3, 2));
+        events.push(ack(105, 5, 3));
+        let timeline = correlate(link(), page(0, events, false).items).unwrap();
+        assert!(timeline.validation.is_none());
+        let linked = ValidatedLink {
+            timeline,
+            state_root: state_root.clone(),
+        };
+        save_link(
+            &profile,
+            "job-1".into(),
+            StoredLink {
+                link: link(),
+                state_root: state_root.clone(),
+                validation: None,
+            },
+        )
+        .unwrap();
+        let pending = PendingValidation {
+            linked,
+            reply_id: uuid(5),
+            decision: Decision::Accepted,
+            evidence: "npm test".into(),
+        };
+        let saved = pending.save(&profile, "job-1", 42).unwrap();
+        let relinked = ValidatedLink {
+            timeline: saved,
+            state_root,
+        }
+        .save(&profile, "job-1".into())
+        .unwrap();
+        let decision = relinked.validation.unwrap();
+        assert_eq!(decision.reply_id, uuid(5));
+        assert_eq!(decision.decision, Decision::Accepted);
+        assert_eq!(decision.evidence, "npm test");
+        assert_eq!(decision.decided_at_ms, 42);
+        assert_eq!(
+            Links::read(&profile).unwrap().jobs["job-1"].validation,
+            Some(decision)
+        );
+
+        fs::remove_file(profile.join(CONFIG_FILE)).unwrap();
+        fs::remove_file(profile.join(LINKS_FILE)).unwrap();
+        fs::remove_dir(profile).unwrap();
+    }
+}

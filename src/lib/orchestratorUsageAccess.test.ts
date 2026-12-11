@@ -15,7 +15,7 @@ beforeEach(() => {
 })
 
 describe('enableOrchestratorFeature', () => {
-  it('turns Claude and Codex usage reading on with the feature and says so', () => {
+  it('turns Claude, Codex, and Grok usage reading on with the feature and says so', () => {
     enableOrchestratorFeature()
 
     expect(preferences().enabledFeatures.orchestrator).toBe(true)
@@ -24,17 +24,27 @@ describe('enableOrchestratorFeature', () => {
       codex: true,
       antigravity: false,
       kimi: false,
+      grok: true,
       openrouter: false,
     })
     const [toast] = useUiStore.getState().toasts
-    expect(toast.body).toContain('Claude Code, Codex')
+    expect(toast.body).toContain('Grok Build')
+    expect(toast.body).toContain('Claude Code')
+    expect(toast.body).toContain('Codex')
   })
 
   it('names only the provider it had to turn on', () => {
     useProjectsStore.setState({
       preferences: {
         ...DEFAULT_PREFERENCES,
-        usageAccess: { claude: true, codex: false, antigravity: false, kimi: false },
+        usageAccess: {
+          claude: true,
+          codex: false,
+          antigravity: false,
+          kimi: false,
+          grok: false,
+          openrouter: false,
+        },
       },
     })
     enableOrchestratorFeature()
@@ -47,7 +57,14 @@ describe('enableOrchestratorFeature', () => {
   it('respects a reading turned off again while the feature stays on', () => {
     enableOrchestratorFeature()
     useProjectsStore.getState().setPreferences({
-      usageAccess: { claude: false, codex: false, antigravity: false, kimi: false },
+      usageAccess: {
+        claude: false,
+        codex: false,
+        antigravity: false,
+        kimi: false,
+        grok: false,
+        openrouter: false,
+      },
     })
     useUiStore.setState({ toasts: [] })
 
@@ -58,15 +75,24 @@ describe('enableOrchestratorFeature', () => {
       codex: false,
       antigravity: false,
       kimi: false,
+      grok: false,
+      openrouter: false,
     })
     expect(useUiStore.getState().toasts).toEqual([])
   })
 
-  it('says nothing when both were already on', () => {
+  it('says nothing when every orchestrator provider was already on', () => {
     useProjectsStore.setState({
       preferences: {
         ...DEFAULT_PREFERENCES,
-        usageAccess: { claude: true, codex: true, antigravity: false, kimi: false },
+        usageAccess: {
+          claude: true,
+          codex: true,
+          antigravity: false,
+          kimi: false,
+          grok: true,
+          openrouter: false,
+        },
       },
     })
     enableOrchestratorFeature()

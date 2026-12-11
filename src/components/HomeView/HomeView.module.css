@@ -1167,6 +1167,10 @@
   color: var(--accent);
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+.badgeGrok {
+  color: var(--agent-grok);
+  background: var(--agent-grok-soft);
+  border-color: color-mix(in srgb, var(--agent-grok) 28%, transparent);
 }
 .badgeActivity {
   color: var(--status-working);

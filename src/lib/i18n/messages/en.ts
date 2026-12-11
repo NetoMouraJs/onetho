@@ -956,7 +956,10 @@ export const en = {
     'Could not list the Codex models ({error}). You can still type a model name.',
   'prefs.orchestrationCustomModel': 'Use "{value}"',
   'prefs.orchestrationCodexOnly': 'Codex workers only',
-  'prefs.orchestrationCursorReadOnly': 'Cursor workers are always read-only',
+  'prefs.orchestrationCursorReadOnly':
+    'On by default: Ask mode blocks writes and shell. Turn off for an explicit writable Cursor worker (--force; never --yolo by default).',
+  'prefs.orchestrationGrokReadOnly':
+    'On by default: plan mode blocks writes and shell. Turn off for an explicit writable Grok worker (permission-mode bypassPermissions; never --yolo by default).',
   'prefs.orchestrationRoleMore': 'More options',
   'prefs.orchestrationRoleLess': 'Fewer options',
   'prefs.orchestrationExtraArgs': 'Extra arguments',
@@ -969,6 +972,16 @@ export const en = {
   'prefs.orchestrationInstructions': 'Instructions',
   'prefs.orchestrationInstructionsFor': 'Instructions for {name}',
   'prefs.orchestrationInstructionsHint': 'Put ahead of every task this role runs.',
+  'prefs.orchestrationAllowMcp': 'Allow MCP tools',
+  'prefs.orchestrationAllowMcpFor': 'Allow MCP tools for {name}',
+  'prefs.orchestrationAllowMcpHint':
+    'Off by default. On for Cursor adds --approve-mcps and drops the Mcp deny rule; on for Claude keeps MCP tools available. Named server allowlists come later.',
+  'prefs.orchestrationAllowMcpCursor':
+    'When on, Cursor workers omit the Mcp(*:*) deny and launch with --approve-mcps. When off, MCP stays denied even for writable roles.',
+  'prefs.orchestrationAllowMcpClaude':
+    'When off, Claude workers get --disallowedTools mcp__*. When on, MCP tools from the user config stay available (except ai-memory for reviewer/qa).',
+  'prefs.orchestrationAllowMcpUnsupported':
+    '{agent} workers cannot enable MCP access from a role yet. Leave this off; named MCP allowlisting is deferred.',
   'prefs.orchestrationOwnedFlag':
     'Onetho sets {flag} for {agent} workers, so a role cannot pass it.',
   'prefs.orchestrationReservedEnv': 'Onetho sets {name} for workers, so a role cannot change it.',
@@ -1655,7 +1668,7 @@ export const en = {
   'whatsNew.fork.v010.note10':
     'Brings upstream Alethe work since 1.7.0: voice settings, the playbooks editor, minimizing a terminal, closing tabs with the middle mouse button and the notification bell.',
   'whatsNew.fork.v010.note11':
-    'Brings upstream Alethe 1.7.5: each delegated worker can open as its own live pane next to its planner, planners apply the Preferences playbooks through the orchestration tools, and fixes to orchestration, the playbooks editor and the MCP health check.',
+    'Brings upstream Alethe 1.7.7: terminals render on the GPU, the window re-renders less while agents work, Windows starts and closes faster, the Agents panel is easier to scan, and low-memory relief works again.',
   'whatsNew.fork.v010.note12':
     'Preferences can start and stop the AI Memory service and shows whether it is running.',
   'whatsNew.fork.v010.note13': 'Open a project folder in VS Code or Cursor from Onetho.',
@@ -1663,6 +1676,22 @@ export const en = {
     'Codex respects CODEX_HOME, keeps session titles in sync, and caches session reads so panes open faster.',
   'whatsNew.fork.v010.note15':
     'Orchestrator cards let you select and copy text, and Codex usage backs off cleanly when rate limited.',
+  'whatsNew.fork.v010.note16':
+    'Planners can delegate read-only reviews to Cursor and follow them on the board, with follow-ups in the same conversation.',
+  'whatsNew.fork.v010.note17':
+    'A worker runtime Onetho does not know fails when the job is delegated, instead of being launched as Codex.',
+  'whatsNew.fork.v010.note18':
+    'An ai-memory server you already run is left alone, and Codex and OpenCode keep your global configuration.',
+  'whatsNew.fork.v010.note19':
+    'Codex planner scripts live in app data, not the temp folder, and no longer contain the orchestrator token.',
+  'whatsNew.fork.v010.note20':
+    'Orchestrator workers start with no ai-memory text injected, including a recovery snapshot from another session.',
+  'whatsNew.fork.v010.note21':
+    'A shell open in the orchestration inspector keeps showing what you type when it has no workspace tab.',
+  'whatsNew.fork.v010.note22':
+    'An orchestration role can set extra arguments, environment variables and instructions for its workers.',
+  'whatsNew.fork.v010.note23':
+    'On Windows, a completed worker result is kept when another process briefly holds the history file open.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',
@@ -1818,6 +1847,7 @@ export const en = {
   'widget.resetIn': 'reset in {time}',
   'widget.resetsIn': 'resets in {time}',
   'widget.week': 'week',
+  'widget.month': 'month',
   'widget.tokensToday': 'tokens today',
   'widget.today': 'today',
   'widget.reset0000': 'reset 00:00',
@@ -1909,6 +1939,8 @@ export const en = {
   'widget.fromSession': 'session · {when}',
   'widget.fromApi': 'API · {when}',
   'widget.kimiUsageHint': 'Sign in with kimi login, then refresh to see your live quotas.',
+  'widget.grokUsageHint': 'Sign in with grok login, then refresh to see your live quotas.',
+  'widget.grokNotSignedIn': 'not signed in to Grok Build',
   'widget.kimiNotSignedIn': 'not signed in to Kimi',
   'widget.kimiMonthlyCode': 'monthly code',
   'widget.kimiMonthlyTotal': 'monthly total',
@@ -2279,6 +2311,7 @@ export const en = {
   'ui.titlebar.itemAntigravity': 'Antigravity status',
   'ui.titlebar.itemKimi': 'Kimi usage',
   'ui.titlebar.itemOpenRouter': 'OpenRouter balance',
+  'ui.titlebar.itemGrok': 'Grok usage',
   'ui.titlebar.itemSync': 'Cloud sync',
   'ui.titlebar.itemProfile': 'Local profile',
   'ui.titlebar.itemMemory': 'Memory usage',
@@ -2671,6 +2704,9 @@ export const en = {
   'orchestrator.readOnly': 'read-only',
   'orchestrator.readOnlyTitle':
     'Started in a read-only sandbox: it reads files and runs commands but cannot write',
+  'orchestrator.writable': 'writable',
+  'orchestrator.writableTitle':
+    'This job can write files and run shell commands in its working directory',
   'orchestrator.status.queued': 'waiting for a slot',
   'orchestrator.status.running': 'running',
   'orchestrator.status.done': 'done',
@@ -2789,7 +2825,45 @@ export const en = {
   'orchestrator.answerAbort': 'Abort',
   'orchestrator.answerAbortTitle': 'Ends this worker turn instead of answering the question',
   'orchestrator.answerFailed': 'The worker did not take the answer',
+  'orchestrator.capabilityAnswerUnavailable':
+    'This worker cannot take approval answers (not supported for its agent or state).',
+  'orchestrator.capabilitySteerUnavailable':
+    'Steering is not supported for this worker. Send a follow-up instead.',
+  'orchestrator.capabilitySendUnavailable':
+    'Sending more work is not available for this worker right now.',
   'orchestrator.reportTab': 'Report',
+  'orchestrator.oal.title': 'OpenAgentLink',
+  'orchestrator.oal.refresh': 'Refresh',
+  'orchestrator.oal.loading': 'Loading OpenAgentLink…',
+  'orchestrator.oal.stale': 'Showing the last successful read. Refresh to check for updates.',
+  'orchestrator.oal.error.read': 'Could not read the OpenAgentLink timeline.',
+  'orchestrator.oal.error.link':
+    'Could not link the room. Check the local OpenAgentLink setup and the room, question and participant IDs.',
+  'orchestrator.oal.error.validate':
+    'Could not save the decision. Refresh the timeline and try again.',
+  'orchestrator.oal.linkHelp': 'Use the IDs from an existing room and question.',
+  'orchestrator.oal.link': 'Link room',
+  'orchestrator.oal.room': 'Room ID',
+  'orchestrator.oal.questionId': 'Question ID',
+  'orchestrator.oal.architect': 'Architect participant ID',
+  'orchestrator.oal.developer': 'Developer participant ID',
+  'orchestrator.oal.question': 'Question',
+  'orchestrator.oal.sender': 'From',
+  'orchestrator.oal.replies': 'Replies',
+  'orchestrator.oal.received': 'Received by',
+  'orchestrator.oal.awaitingReceipt': 'Awaiting receipt',
+  'orchestrator.oal.awaitingReply': 'Awaiting a reply.',
+  'orchestrator.oal.pending': 'Validation pending',
+  'orchestrator.oal.cancelled':
+    'This job was cancelled. The exchange remains available for reference.',
+  'orchestrator.oal.selectReply': 'Reply to validate',
+  'orchestrator.oal.selectPrompt': 'Select a reply',
+  'orchestrator.oal.evidence': 'Evidence reference',
+  'orchestrator.oal.decision': 'Decision',
+  'orchestrator.oal.decisionPrompt': 'Select a decision',
+  'orchestrator.oal.decision.accepted': 'Accepted',
+  'orchestrator.oal.decision.rejected': 'Rejected',
+  'orchestrator.oal.save': 'Save decision',
   'orchestrator.diffTab': 'Diff',
   'orchestrator.stopWorker': 'Stop this worker',
   'orchestrator.stopFailed': 'The worker did not stop',

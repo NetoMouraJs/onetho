@@ -2,10 +2,15 @@ import { useProjectsStore } from '../stores/projectsStore'
 import { useTerminalsStore } from '../stores/terminalsStore'
 import { preparePtyRuntimeLaunch } from './agentRuntimeAdapter'
 import { aiMemoryTerminalArgs } from './aiMemoryLaunch'
-import { claudeLaunchExtras, recordClaudeLaunch } from './claudeMcpConfigs'
+import { claudeLaunchExtras, plannerLabelFor, recordClaudeLaunch } from './claudeMcpConfigs'
 import { ptyLaunchTarget } from './ptyLaunchTarget'
 import { type AgentLaunch, buildAgentLaunch } from './sessionLaunch'
-import { restartPty } from './tauri'
+import {
+  codexMcpConfigWrite,
+  cursorMcpConfigWrite,
+  grokMcpConfigWrite,
+  restartPty,
+} from './tauri'
 import type { AgentRuntimeProfile, AgentType } from './types'
 
 /**
@@ -38,9 +43,28 @@ export async function relaunchAgentPty({
   const extras =
     agent === 'claude' ? await claudeLaunchExtras({ ptyId, cwd, graphifyRepo }) : undefined
   const memoryArgs = await aiMemoryTerminalArgs(agent, cwd)
+
+  const orchestratorEnabled =
+    useProjectsStore.getState().preferences.enabledFeatures.orchestrator
+  if (orchestratorEnabled && cwd) {
+    const label = plannerLabelFor(ptyId, agent)
+    if (agent === 'codex') {
+      await codexMcpConfigWrite(cwd, ptyId, label, agent).catch(() => undefined)
+    } else if (agent === 'cursor') {
+      await cursorMcpConfigWrite(cwd, ptyId, label, agent).catch(() => undefined)
+    } else if (agent === 'grok') {
+      await grokMcpConfigWrite(cwd, ptyId, label, agent).catch(() => undefined)
+    }
+  }
+
+  const launchArgs =
+    agent === 'cursor' && orchestratorEnabled && !prepared.args.includes('--approve-mcps')
+      ? [...prepared.args, '--approve-mcps']
+      : prepared.args
+
   const launch = buildAgentLaunch(
     agent,
-    prepared.args,
+    launchArgs,
     sessionId,
     undefined,
     extras?.mcpConfigPaths,

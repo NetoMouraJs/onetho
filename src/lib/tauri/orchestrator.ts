@@ -20,6 +20,55 @@ export type OrchestratorJobStatus =
 
 export type OrchestratorApprovalKind = 'command' | 'fileChange'
 
+export type OrchestratorOalLink = {
+  roomId: string
+  questionId: string
+  architectId: string
+  developerId: string
+}
+
+export type OrchestratorOalMessage = {
+  eventId: string
+  messageId: string
+  senderId: string
+  recipientId: string | null
+  recipientRole: string | null
+  timestamp: string
+  sequence: number
+  receipt: { eventId: string; participantId: string; timestamp: string } | null
+}
+
+export type OrchestratorOalTimeline = {
+  link: OrchestratorOalLink
+  question: OrchestratorOalMessage
+  replies: OrchestratorOalMessage[]
+  validation: (OrchestratorOalValidationInput & { decidedAtMs: number }) | null
+}
+
+export type OrchestratorOalValidationInput = {
+  replyId: string
+  decision: 'accepted' | 'rejected'
+  evidence: string
+}
+
+export function orchestratorOalLink(
+  jobId: string,
+  link: OrchestratorOalLink,
+): Promise<OrchestratorOalTimeline> {
+  return invoke('orchestrator_oal_link', { jobId, link })
+}
+
+export function orchestratorOalTimeline(jobId: string): Promise<OrchestratorOalTimeline | null> {
+  return invoke('orchestrator_oal_timeline', { jobId })
+}
+
+export function orchestratorOalValidate(
+  jobId: string,
+  input: OrchestratorOalValidationInput,
+): Promise<OrchestratorOalTimeline> {
+  return invoke('orchestrator_oal_validate', { jobId, input })
+}
+
 /** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
 export type OrchestratorPendingApproval = {
   rpcId: string | number
@@ -84,6 +133,27 @@ export type OrchestratorRouting =
       role: string
     }
 
+/** What the board / MCP tools can do with this job right now (#26). */
+export type OrchestratorJobCapabilities = {
+  send: boolean
+  resume: boolean
+  steer: boolean
+  answer: boolean
+  readOnly: boolean
+  askForApproval: boolean
+  isolate: boolean
+}
+
+export const NO_JOB_CAPABILITIES: OrchestratorJobCapabilities = {
+  send: false,
+  resume: false,
+  steer: false,
+  answer: false,
+  readOnly: false,
+  askForApproval: false,
+  isolate: false,
+}
+
 export type OrchestratorJob = {
   id: string
   /** The terminal whose agent asked for this work; null for calls made outside a terminal. */
@@ -124,6 +194,8 @@ export type OrchestratorJob = {
   hasDiff: boolean
   summary: string
   playbook?: OrchestratorJobPlaybook | null
+  /** Board / MCP actions this job supports in its current state (#26). Older snapshots may omit it. */
+  capabilities?: OrchestratorJobCapabilities
   /** Set only on the frontend, for a Claude/Codex native subagent reshaped into this type — it never
    * had a real backend job, so steering/resuming/messaging it has nothing to reach. */
   native?: boolean
@@ -281,7 +353,7 @@ export async function orchestratorDefaultRuleSets(): Promise<RuleSet[]> {
   return invoke<RuleSet[]>('orchestrator_default_rule_sets')
 }
 
-/** The unified diff a worker has produced so far — the same text `alethe_diff` hands the planner. */
+/** The unified diff a worker has produced so far — the same text `oc_diff` hands the planner. */
 export async function orchestratorJobDiff(jobId: string): Promise<string> {
   return invoke<string>('orchestrator_job_diff', { jobId })
 }
@@ -303,7 +375,7 @@ export async function orchestratorMessage(
   return invoke<unknown>('orchestrator_message', { jobId, message, steer })
 }
 
-/** Interrupts a running worker and settles it as cancelled — the same path `alethe_cancel` takes. */
+/** Interrupts a running worker and settles it as cancelled — the same path `oc_cancel` takes. */
 export async function orchestratorCancelJob(jobId: string): Promise<unknown> {
   return invoke<unknown>('orchestrator_cancel_job', { jobId })
 }

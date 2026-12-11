@@ -41,6 +41,7 @@ mod handoff;
 mod health_probe;
 mod jev;
 mod kimi_usage;
+mod grok_usage;
 mod leftover_processes;
 mod logging;
 mod mcp_agents;
@@ -54,6 +55,7 @@ mod opencode_bridge;
 mod opencode_gsd_plugin;
 mod opencode_sessions;
 mod openrouter_usage;
+mod openagentlink;
 pub mod orchestrator;
 pub mod orchestrator_core;
 mod orchestrator_shell_host;
@@ -343,6 +345,8 @@ pub fn run() {
             agent_events::agent_hooks_settings_path,
             agent_events::codex_hooks_config_write,
             agent_events::codex_mcp_config_write,
+            agent_events::cursor_mcp_config_write,
+            agent_events::grok_mcp_config_write,
             agent_events::agent_hooks_endpoint,
             agent_events::agent_hooks_token,
             agent_events::set_agent_canvas_mirror,
@@ -359,6 +363,9 @@ pub fn run() {
             voice_hud::voice_shortcut_set,
             orchestrator::orchestrator_mcp_config_path,
             orchestrator::orchestrator_jobs,
+            orchestrator::orchestrator_oal_link,
+            orchestrator::orchestrator_oal_timeline,
+            orchestrator::orchestrator_oal_validate,
             orchestrator::orchestrator_set_concurrency,
             orchestrator::orchestrator_apply_settings,
             orchestrator::orchestrator_codex_models,
@@ -587,6 +594,7 @@ pub fn run() {
             codex_usage::consume_codex_reset_credit,
             antigravity_usage::get_antigravity_usage,
             kimi_usage::get_kimi_usage,
+            grok_usage::get_grok_usage,
             openrouter_usage::get_openrouter_usage,
             openrouter_usage::openrouter_set_management_key,
             openrouter_usage::openrouter_delete_management_key,

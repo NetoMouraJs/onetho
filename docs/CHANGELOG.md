@@ -12,14 +12,48 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Per-job capabilities on the board and MCP.** Every job snapshot includes a `capabilities`
+  object (`send`, `resume`, `steer`, `answer`, `readOnly`, `askForApproval`, `isolate`) derived from
+  the worker runtime and current state. Unsupported `oc_send` / `oc_steer` / `oc_answer` calls and
+  `oc_delegate` flags fail with a uniform message before any process write; the board and Agents
+  panel hide approval actions when `answer` is false.
+- **Per-role worker MCP access (first slice).** Preferences → Orchestration → More options can allow
+  MCP tools on a Cursor or Claude role. Cursor then omits the `Mcp(*:*)` deny and launches with
+  `--approve-mcps`; Claude roles without the toggle get `--disallowedTools mcp__*`. Enabling MCP on
+  Grok or Codex roles is refused for now. Named MCP server allowlists and a full permissions editor
+  are follow-ups.
+- **Per-turn worker runtime manifests.** Cursor and Grok orchestration workers share one headless
+  transport driven by built-in manifests (argument templates, JSON/JSONL parse, stderr auth mapping,
+  send/resume capabilities). Prompts stay structured argv end to end; OpenCode/Gemini builtins remain
+  a follow-up once those CLIs are verified.
+- **Writable Cursor and Grok orchestration workers.** Preferences → Orchestration can turn off
+  read-only on a Cursor or Grok role (still defaults on). Writable Cursor launches with `--force`
+  (never `--yolo` by default); writable Grok uses `--permission-mode bypassPermissions`. Bare
+  `oc_delegate` without a role still cannot start a writable Cursor/Grok worker, and
+  `askForApproval` stays unsupported for those runtimes. The board labels those jobs as writable.
+- **Grok Build orchestration workers.** Planners can delegate read-only reviews to Grok Build
+  (`agent: "grok"` or a Grok role), follow them on the board, and send follow-ups that continue the
+  same Grok session. Grok workers run with `--permission-mode plan` (and without Write/StrReplace/Shell),
+  cannot ask for approval or be steered mid-turn, and surface clear errors when the CLI or login is missing.
+- **Cursor and Grok Build as orchestration planners.** With orchestration enabled, Cursor and Grok
+  panes register the same `onetho` MCP bridge Claude and Codex already use, so they can call
+  `oc_*` / `alethe_*` tools (`delegate`, status, shells, and the rest) with the correct
+  `X-Alethe-Planner` identity. Cursor merges a managed entry into the project's `.cursor/mcp.json`
+  (with `--approve-mcps` on launch); Grok merges into `.grok/config.toml` (kept out of git via
+  `info/exclude`). Concurrent panes use per-planner wrappers so jobs stay attributed correctly.
 - **Cursor orchestration workers.** Planners can delegate read-only reviews to Cursor CLI
   (`agent: "cursor"` or a Cursor role), follow them on the board, and send follow-ups that continue
   the same Cursor conversation. Cursor workers cannot write files, run commands, ask for approval
   or be steered mid-turn. The folder the planner delegates to is trusted for Cursor CLI on its behalf.
 - **Customizable orchestration roles.** In Preferences → Orchestration, **More options** on a role
   adds extra command-line arguments, environment variables and instructions for the workers it
-  starts, on Codex, Claude and Cursor. Flags and variables Onetho sets itself cannot be overridden,
+  starts, on Codex, Claude, Cursor and Grok. Flags and variables Onetho sets itself cannot be overridden,
   and environment values never appear on the board or in status responses.
+- **OpenAgentLink pilot (phases 2–3).** Link one managed job to an existing local OAL room from its
+  report, follow the question, the linked reply and receipt acknowledgements, and record a
+  validation decision with an evidence reference
+  ([#82](https://github.com/NetoMouraJs/onetho/issues/82)). The Windows pilot and forwarding a reply
+  to a reviewer are still to come.
 - **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
   keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks
@@ -34,6 +68,9 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Changed
 
+- **Onetho orchestration MCP.** Agent sessions register the server as `onetho` and discover tools with
+  the `oc_` prefix, such as `onetho.oc_shell_output` in Codex. Existing `alethe_*` calls still work
+  ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
 - **ai-memory for orchestrator workers.** Workers no longer read or leave the handoff meant for your
   next session, and start with nothing from ai-memory injected, not even another session's recovery
   snapshot. Builders query memory on demand; reviewer/QA workers get no ai-memory at all. Capture

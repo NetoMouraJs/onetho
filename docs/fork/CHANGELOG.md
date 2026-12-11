@@ -8,16 +8,52 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- Per-job capabilities on board and MCP snapshots (#26): each job advertises
+  send/resume/steer/answer/readOnly/askForApproval/isolate; unsupported tools and board approval
+  actions are refused or hidden with clear messaging.
+- Per-role worker MCP access (#74, first slice): Preferences → Orchestration → More options can allow
+  MCP tools on a Cursor or Claude role (`allowMcp`). Cursor launches then drop the `Mcp(*:*)` deny and
+  pass `--approve-mcps`; Claude without the toggle gets `--disallowedTools mcp__*`. Enabling MCP on
+  Grok or Codex roles is refused until those runtimes grow a verified path. Named MCP server
+  allowlists and a full allow/deny editor remain follow-ups.
+- Per-turn worker runtime manifests (#73): Cursor and Grok workers run on a shared headless transport
+  described by built-in manifests (structured argv, output parse, auth stderr mapping, send/resume
+  only). No OpenCode/Gemini builtin in this cut — add when those CLIs are low-risk to prove further.
+- Writable Cursor and Grok workers as an explicit role option (#85): Preferences can unlock
+  read-only for those roles; launches map to Cursor `--force` / Grok `--permission-mode
+  bypassPermissions` (never `--yolo` by default). Writable still requires a named role; a redirected
+  Cursor→Grok launcher fails with a clear error.
+- Grok Build as an orchestration worker runtime (`agent: "grok"`): planners can `oc_delegate` /
+  `alethe_delegate` to a Grok role, follow jobs on the board, and resume with `oc_send`. Workers are
+  read-only (`--permission-mode plan`); missing CLI/auth fails clearly without exposing credentials.
+- Fork branch guide ([`BRANCHES.md`](BRANCHES.md)): features PR to `dev`, bugfixes to `main` with
+  merge-back into `dev`, and naming for branches/worktrees.
+- Cursor and Grok Build planner panes attach the Onetho orchestration MCP (same `onetho` / `oc_*`
+  tools as Claude and Codex) when orchestration is enabled, with per-planner identity for the board.
+- Grok Build usage card on the home usage strip and in the AI usage modal, reading the same
+  `cli-chat-proxy.grok.com` billing endpoint the official Grok CLI uses (`grok login` credentials in
+  `~/.grok/auth.json`). Shows weekly or monthly pool usage, handles sign-in missing, rate limits, and
+  manual refresh with throttling like Claude. OIDC access tokens are refreshed through
+  `auth.x.ai/oauth2/token` and written back to `auth.json` atomically (same shape as the CLI).
+  Orchestrator setup turns Grok usage consent on with Claude and Codex; the Grok topbar pill defaults
+  on for new and migrated profiles.
+- OpenAgentLink pilot, phases 2 and 3 ([#82](https://github.com/NetoMouraJs/onetho/issues/82)):
+  link one managed job to an existing local OAL room, follow the question, the linked reply and
+  receipt acknowledgements in the worker inspector, and record a validation decision with an
+  evidence reference. The Windows pilot (phase 4) and forwarding a reply to a reviewer (phase 5)
+  are not in this cut.
+
 ### Changed
 
-- Synced with upstream Alethe `v1.7.7-1-g836e8f5` (WebGL terminals, leaner re-renders, Windows
-  startup/close fixes, Agents panel upgrades, memory-pressure deadlock fix, dead Agent Canvas and
-  macOS tree removed from this repo). Fork identity, usage/Codex fixes, external editor preference
-  and Dev diagnostics are kept on top. Details: [`UPSTREAM_EVAL_1.7.7.md`](UPSTREAM_EVAL_1.7.7.md).
+- The orchestration MCP server is registered as `onetho`, and its tools use the `oc_` prefix (for
+  example `onetho.oc_shell_output`). Calls that still use the `alethe_*` names keep working
+  ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
 
-## [0.1.0] - 2026-10-19
+## [0.1.0] - 2026-12-11
 
-Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960ae96c`).
+Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
 
 ### Added
 
@@ -40,19 +76,44 @@ Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960
 - Preferences can start and stop the AI Memory service and show whether it is running.
 - Open a project folder in VS Code or Cursor from Onetho.
 - Smoke-test guide in `docs/TESTING.md` (with a pt-BR companion) for mock IPC and PTY checks.
+- Planners can delegate read-only reviews to Cursor CLI (`agent: "cursor"` or a Cursor role), follow
+  them on the board, and send follow-ups that continue the same Cursor conversation. Cursor workers
+  cannot write files, run commands, ask for approval or be steered mid-turn. The folder the planner
+  delegates to is trusted for Cursor CLI on its behalf
+  ([#11](https://github.com/NetoMouraJs/onetho/issues/11)).
+- In Preferences → Orchestration, More options on a role adds extra command-line arguments,
+  environment variables and instructions for the workers it starts, on Codex, Claude and Cursor.
+  Flags and variables Onetho sets itself cannot be overridden, and environment values never appear
+  on the board or in status responses
+  ([#72](https://github.com/NetoMouraJs/onetho/issues/72)).
 
 ### Changed
 
-- Synced with upstream Alethe `v1.7.5-1-g960ae96c`; what changed there is in
-  [`docs/CHANGELOG.md`](../CHANGELOG.md). Preferences → About names the fork author, with a link to
-  their GitHub profile, and hides the older-version installer, which would install upstream Alethe
-  builds over Onetho.
+- Synced with upstream Alethe `v1.7.7-1-g836e8f5` (WebGL terminals, leaner re-renders, Windows
+  startup/close fixes, Agents panel upgrades, memory-pressure deadlock fix, dead Agent Canvas and
+  macOS tree removed from this repo). Fork identity, usage/Codex fixes, external editor preference
+  and Dev diagnostics are kept on top. What changed upstream is in
+  [`docs/CHANGELOG.md`](../CHANGELOG.md). Details:
+  [`UPSTREAM_EVAL_1.7.7.md`](UPSTREAM_EVAL_1.7.7.md).
+- Preferences → About names the fork author, with a link to their GitHub profile, and hides the
+  older-version installer, which would install upstream Alethe builds over Onetho.
 - Show Onetho, not Alethe, in the text hard-coded outside the translations: the orchestration
   window title, Remote Control errors, the Spotify sign-in page, the Agent Sandbox thread title and
   the cloud sync gist description. Repositories cloned in the app go to `~/Onetho/<repo>` by default.
 - Claude and Codex usage is asked from their APIs every 10 minutes instead of every 5, since the
   sessions push every change in between. Kimi is polled every 5 minutes instead of every minute,
   like Antigravity. A manual refresh still asks right away.
+- Worker runtimes share one adapter, so a runtime Onetho does not know fails when the job is
+  delegated instead of being launched as Codex
+  ([#25](https://github.com/NetoMouraJs/onetho/issues/25)).
+- An ai-memory server you already run is left alone. Codex and OpenCode keep your global
+  configuration instead of an in-repo block that overrides it, files Onetho still writes into a
+  repository stay out of `git status`, and a copy you installed is used before the one Preferences
+  installs ([#49](https://github.com/NetoMouraJs/onetho/issues/49)).
+- Orchestrator workers start with no ai-memory text injected, including another session's recovery
+  snapshot. Builders can still query memory on demand; reviewer and QA workers still have no
+  ai-memory tools. Capture still records every worker, with its role and job label
+  ([#54](https://github.com/NetoMouraJs/onetho/issues/54)).
 
 ### Fixed
 
@@ -81,3 +142,11 @@ Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960
 - The Claude usage card shows your real plan instead of always `max · 5x`. It reads the plan and its
   usage multiplier from the Claude Code sign-in on this machine (`pro`, `max · 5x`, `max · 20x`) and
   shows no plan when the sign-in does not say.
+- The Codex hook and MCP scripts Onetho writes for a planner live in app data, not the temp folder,
+  and the orchestrator token is read when they run instead of being written into the scripts
+  ([#50](https://github.com/NetoMouraJs/onetho/issues/50)).
+- A shell open in the orchestration inspector keeps showing what you type when that shell has no
+  workspace tab ([#66](https://github.com/NetoMouraJs/onetho/issues/66)).
+- On Windows, a completed worker's result is kept when another process briefly holds the history
+  file open, so the next launch does not restore that worker as interrupted
+  ([#78](https://github.com/NetoMouraJs/onetho/pull/78)).

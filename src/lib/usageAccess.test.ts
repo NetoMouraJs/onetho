@@ -24,6 +24,7 @@ const USAGE_COMMANDS = [
   'get_codex_usage',
   'consume_codex_reset_credit',
   'get_antigravity_usage',
+  'get_grok_usage',
 ]
 
 const codexReading = {

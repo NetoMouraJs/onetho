@@ -81,7 +81,7 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     expect(screen.getByText('9router')).toBeTruthy()
   })
 
-  it('creates a read-only Cursor role and loads its available models', async () => {
+  it('creates a read-only Cursor role by default and allows an explicit writable toggle', async () => {
     withRoles([reviewer])
     render(<OrchestrationPage />)
 
@@ -92,8 +92,12 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
       effort: null,
       readOnly: true,
     })
-    expect(screen.getByRole('switch', { name: /read.only.*reviewer/i })).toBeDisabled()
+    const readOnly = screen.getByRole('switch', { name: /read.only.*reviewer/i })
+    expect(readOnly).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Effort for reviewer' })).toBeDisabled()
+
+    fireEvent.click(readOnly)
+    expect(orchestration().roles[0].readOnly).toBe(false)
 
     await act(async () => {})
     choose('Model for reviewer', 'Cursor Test Model')

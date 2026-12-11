@@ -32,6 +32,7 @@ import { getCachedAntigravityUsage } from '../../lib/antigravityUsageCache'
 import { BRAND_NAME } from '../../lib/brand'
 import { loadClaudeUsage } from '../../lib/claudeUsageCache'
 import { getCachedCodexUsage } from '../../lib/codexUsageCache'
+import { loadGrokUsage } from '../../lib/grokUsageCache'
 import { useT } from '../../lib/i18n'
 import { getCachedKimiUsage } from '../../lib/kimiUsageCache'
 import { observeClaudeReset, observeCodexReset } from '../../lib/limitResetWatch'
@@ -41,7 +42,13 @@ import { useSidebarViews } from '../../lib/viewPlacement'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import { AntigravityIcon, ClaudeIcon, CodexIcon, KimiIcon } from '../icons/AgentIcons'
+import {
+  AntigravityIcon,
+  ClaudeIcon,
+  CodexIcon,
+  GrokIcon,
+  KimiIcon,
+} from '../icons/AgentIcons'
 import { ContextMenu, type MenuItem } from '../ProjectSidebar/ContextMenu'
 import { NotificationHistory } from './NotificationHistory'
 import styles from './TitleBar.module.css'
@@ -283,6 +290,7 @@ export function TitleBar() {
   const setAntigravityUsage = useUiStore((s) => s.setAntigravityUsage)
   const kimiUsage = useUiStore((s) => s.kimiUsage)
   const setKimiUsage = useUiStore((s) => s.setKimiUsage)
+  const grokUsage = useUiStore((s) => s.grokUsage)
   const openModal = useUiStore((s) => s.openModal_)
   const workspaceTabs = useProjectsStore((s) => s.workspace.tabs)
   const activeWorkspaceTabId = useProjectsStore((s) => s.workspace.activeTabId)
@@ -415,6 +423,22 @@ export function TitleBar() {
     AUTO_SYNC_INTERVAL_MS,
     usageAccess.kimi,
   )
+
+  useEffect(() => {
+    if (!usageAccess.grok) return
+    let cancelled = false
+    const tick = async () => {
+      if (!activeRef.current) return
+      await loadGrokUsage()
+      if (cancelled) return
+    }
+    void tick()
+    const interval = window.setInterval(tick, AUTO_SYNC_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(interval)
+    }
+  }, [usageAccess.grok])
 
   const win = getCurrentWindow()
 
@@ -822,6 +846,53 @@ export function TitleBar() {
                   <div className={styles.usagePopoverFooter}>
                     {t('widget.creditsLabel')} · {codexUsage.reset_credits}
                   </div>
+                </div>
+              </div>
+            ) : null}
+            {preferences.topbarShowGrokUsage && usageAccess.grok ? (
+              <div className={styles.usageWidget}>
+                <button
+                  type="button"
+                  className={`${styles.usagePill} ${styles.grokUsage}`}
+                  style={
+                    {
+                      '--pill-color':
+                        grokUsage?.status === 'ready' && grokUsage.windows.length
+                          ? usagePillColor(grokUsage.windows[0].used_percent)
+                          : 'var(--fg-muted)',
+                    } as React.CSSProperties
+                  }
+                  onClick={() => openModal('aiUsage')}
+                  title={t('ui.titlebar.itemGrok')}
+                  aria-label={t('ui.titlebar.itemGrok')}
+                >
+                  <GrokIcon size={13} />
+                  <span>
+                    {grokUsage?.status === 'ready' && grokUsage.windows.length
+                      ? formatPct(grokUsage.windows[0].used_percent)
+                      : '—'}
+                  </span>
+                </button>
+                <div className={styles.usagePopover} role="tooltip">
+                  <div className={styles.usagePopoverTitle}>{t('ui.titlebar.itemGrok')}</div>
+                  {grokUsage?.status === 'ready' && grokUsage.windows.length ? (
+                    grokUsage.windows.map((window) => (
+                      <div className={styles.usagePopoverLine} key={window.label}>
+                        <span>
+                          {window.label === 'week'
+                            ? t('widget.week')
+                            : window.label === 'month'
+                              ? t('widget.month')
+                              : window.label}
+                        </span>
+                        <strong>
+                          {formatPct(window.used_percent)} · {formatResetTime(window.resets_at)}
+                        </strong>
+                      </div>
+                    ))
+                  ) : (
+                    <div className={styles.usagePopoverMain}>{t('widget.grokUsageHint')}</div>
+                  )}
                 </div>
               </div>
             ) : null}
