@@ -3659,6 +3659,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.shell.openTerminal': '打开终端',
   'orchestrator.shell.remove': '移除',
   'orchestrator.shell.failed': 'Shell 没有响应',
+  'orchestrator.shellLiveActive': '此卡片上的实时终端',
+  'orchestrator.shellLiveClose': '关闭实时终端',
   'orchestrator.shell.viewGone': '此 shell 未在运行。请从编排面板重新启动它。',
   'orchestrator.shortcut.applyName': '应用',
   'orchestrator.shortcut.applyText':

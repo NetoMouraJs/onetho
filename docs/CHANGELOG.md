@@ -12,6 +12,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Interactive shell terminal on the orchestration card.** Clicking a shell card opens a live xterm
+  preview aligned to the card but rendered outside the scaled canvas, so TUI menus, selection and
+  typing stay correct at any zoom. Escape or the close control returns to the text preview; Open
+  terminal still moves the same PTY into the workspace.
 - **Focus in orchestrator from an agent terminal.** A Claude or Codex tab can jump to this project's
   existing orchestration board and select that session's planner by its `ptyId` (not the tab title).
   When no board exists yet, Link to orchestrator creates or attaches one — reusing a board already in

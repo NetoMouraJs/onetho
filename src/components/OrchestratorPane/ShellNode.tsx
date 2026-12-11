@@ -40,6 +40,8 @@ type ShellNodeProps = {
   shell: BoardShell
   node: GraphNode
   selected: boolean
+  /** Live xterm overlay is covering this card (#38). */
+  live?: boolean
   /** A control is on its way; opening the terminal stays available meanwhile. */
   busy: boolean
   onOpen: (shell: OrchestratorShell) => void
@@ -53,6 +55,7 @@ export function ShellNode({
   shell,
   node,
   selected,
+  live = false,
   busy,
   onOpen,
   onControl,
@@ -93,6 +96,7 @@ export function ShellNode({
       style={{ left: node.x, top: node.y, width: node.width }}
       data-status={shell.status}
       data-selected={selected ? 'true' : undefined}
+      data-live={live ? 'true' : undefined}
     >
       <div className={styles.controls}>
         {shellControls(shell.status).map((control) => {
@@ -136,7 +140,11 @@ export function ShellNode({
           <span className={styles.status}>{status}</span>
         </span>
         <code className={styles.command}>{shell.command}</code>
-        {output ? <span className={styles.output}>{output}</span> : null}
+        {live ? (
+          <span className={styles.output}>{t('orchestrator.shellLiveActive')}</span>
+        ) : output ? (
+          <span className={styles.output}>{output}</span>
+        ) : null}
       </div>
     </article>
   )

@@ -118,6 +118,7 @@ import {
 } from './nodeFormat'
 import { type InspectorTarget, OrchestratorInspector } from './OrchestratorInspector'
 import styles from './OrchestratorPane.module.css'
+import { ShellLivePreview } from './ShellLivePreview'
 import { ShellNode } from './ShellNode'
 import { WorkerContextMenu } from './WorkerContextMenu'
 
@@ -866,6 +867,8 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   const [inspecting, setInspecting] = useState<{ kind: 'worker' | 'shell'; id: string } | null>(
     null,
   )
+  /** Shell with a live xterm overlay on the card (outside `.world`) — #38. */
+  const [liveShellId, setLiveShellId] = useState<string | null>(null)
   const [workerMenu, setWorkerMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [openRuns, setOpenRuns] = useState<Record<string, boolean>>({})
   const [summaryOpen, setSummaryOpen] = useState(true)
@@ -1344,6 +1347,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   // terminal tab always closes the panel first — one process, one view.
   const openShellTerminal = (shell: OrchestratorShell) => {
     setInspecting(null)
+    setLiveShellId(null)
     const { plan, ownerProjectId } = planShellTerminal(shell)
     let terminalId: string
     if (plan.action === 'reuse') {
@@ -1376,8 +1380,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     setShellBusy((prev) => new Set(prev).add(shell.id))
     try {
       if (control === 'stop') await orchestratorShellStop(shell.id)
-      else if (control === 'remove') await orchestratorShellRemove(shell.id)
-      else await orchestratorShellRestart(shell.id)
+      else if (control === 'remove') {
+        if (liveShellId === shell.id) {
+          setLiveShellId(null)
+          setInspectorPty(null)
+        }
+        await orchestratorShellRemove(shell.id)
+      } else await orchestratorShellRestart(shell.id)
     } catch (error) {
       pushToast({
         title: t('orchestrator.shell.failed'),
@@ -1395,18 +1404,32 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   // Respects the one-process-one-view rule: a shell already attached to a live terminal in any
   // project activates that tab instead of opening the panel, so a detached shell whose view sits
   // outside the project on screen is still found instead of getting a second, duplicate view.
+  // Otherwise prefer the in-card live preview (#38) over the inspector overlay so TUI menus stay
+  // on the canvas without putting xterm inside the scaled `.world`.
   const openShellInspector = (shell: OrchestratorShell) => {
     const { plan } = planShellTerminal(shell)
     if (plan.action === 'reuse') {
       openShellTerminal(shell)
       return
     }
-    // Claimed here rather than in the panel: a child's effect runs before its parent's, so the
-    // terminal inside the panel would ask whether it is on screen before the panel could answer —
-    // and open without the shell's scrollback. The panel re-asserts it and clears it on close.
+    setInspecting(null)
     setInspectorPty(shell.ptyId)
-    setInspecting({ kind: 'shell', id: shell.id })
+    setLiveShellId(shell.id)
   }
+
+  const closeShellLive = useCallback(() => {
+    setLiveShellId(null)
+    setInspectorPty(null)
+  }, [setInspectorPty])
+
+  const liveShell = liveShellId ? (shellById.get(liveShellId) ?? null) : null
+  const liveShellNode = liveShell
+    ? (graph.shells.find((entry) => entry.id === liveShell.id) ?? null)
+    : null
+
+  useEffect(() => {
+    if (liveShellId && !shellById.has(liveShellId)) setLiveShellId(null)
+  }, [liveShellId, shellById])
 
   return (
     <section className={styles.pane}>
@@ -1770,7 +1793,11 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                           key={node.id}
                           shell={shell}
                           node={node}
-                          selected={inspecting?.kind === 'shell' && inspecting.id === shell.id}
+                          selected={
+                            liveShellId === shell.id ||
+                            (inspecting?.kind === 'shell' && inspecting.id === shell.id)
+                          }
+                          live={liveShellId === shell.id}
                           busy={shellBusy.has(shell.id)}
                           onOpen={openShellInspector}
                           onControl={(target, control) => void controlShell(target, control)}
@@ -1781,6 +1808,18 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                     })}
                   </div>
                 )}
+
+                {liveShell && liveShellNode ? (
+                  <ShellLivePreview
+                    shell={liveShell}
+                    node={liveShellNode}
+                    view={view}
+                    projectId={projectId}
+                    terminalTheme={terminalTheme}
+                    onClose={closeShellLive}
+                    t={t}
+                  />
+                ) : null}
 
                 <div className={styles.hint}>
                   <span>{t('orchestrator.canvasHint')}</span>
