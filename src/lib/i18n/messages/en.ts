@@ -1668,7 +1668,7 @@ export const en = {
   'whatsNew.fork.v010.note10':
     'Brings upstream Alethe work since 1.7.0: voice settings, the playbooks editor, minimizing a terminal, closing tabs with the middle mouse button and the notification bell.',
   'whatsNew.fork.v010.note11':
-    'Brings upstream Alethe 1.7.5: each delegated worker can open as its own live pane next to its planner, planners apply the Preferences playbooks through the orchestration tools, and fixes to orchestration, the playbooks editor and the MCP health check.',
+    'Brings upstream Alethe 1.7.7: terminals render on the GPU, the window re-renders less while agents work, Windows starts and closes faster, the Agents panel is easier to scan, and low-memory relief works again.',
   'whatsNew.fork.v010.note12':
     'Preferences can start and stop the AI Memory service and shows whether it is running.',
   'whatsNew.fork.v010.note13': 'Open a project folder in VS Code or Cursor from Onetho.',
@@ -1676,6 +1676,22 @@ export const en = {
     'Codex respects CODEX_HOME, keeps session titles in sync, and caches session reads so panes open faster.',
   'whatsNew.fork.v010.note15':
     'Orchestrator cards let you select and copy text, and Codex usage backs off cleanly when rate limited.',
+  'whatsNew.fork.v010.note16':
+    'Planners can delegate read-only reviews to Cursor and follow them on the board, with follow-ups in the same conversation.',
+  'whatsNew.fork.v010.note17':
+    'A worker runtime Onetho does not know fails when the job is delegated, instead of being launched as Codex.',
+  'whatsNew.fork.v010.note18':
+    'An ai-memory server you already run is left alone, and Codex and OpenCode keep your global configuration.',
+  'whatsNew.fork.v010.note19':
+    'Codex planner scripts live in app data, not the temp folder, and no longer contain the orchestrator token.',
+  'whatsNew.fork.v010.note20':
+    'Orchestrator workers start with no ai-memory text injected, including a recovery snapshot from another session.',
+  'whatsNew.fork.v010.note21':
+    'A shell open in the orchestration inspector keeps showing what you type when it has no workspace tab.',
+  'whatsNew.fork.v010.note22':
+    'An orchestration role can set extra arguments, environment variables and instructions for its workers.',
+  'whatsNew.fork.v010.note23':
+    'On Windows, a completed worker result is kept when another process briefly holds the history file open.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',

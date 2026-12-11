@@ -1704,7 +1704,7 @@ export const ptBR: Record<MessageKey, string> = {
   'whatsNew.fork.v010.note10':
     'Traz o trabalho do Alethe original desde a 1.7.0: configurações de voz, editor de playbooks, minimizar um terminal, fechar abas com o botão do meio do mouse e o sino de notificações.',
   'whatsNew.fork.v010.note11':
-    'Traz o Alethe original 1.7.5: cada worker delegado pode abrir num painel próprio ao lado do planner, os planners aplicam os playbooks das Preferências pelas ferramentas de orquestração, e correções na orquestração, no editor de playbooks e na verificação de saúde do MCP.',
+    'Traz o Alethe original 1.7.7: os terminais desenham na GPU, a janela redesenha menos enquanto os agentes trabalham, o Windows arranca e fecha mais depressa, o painel de Agentes fica mais fácil de ler, e o alívio de memória baixa volta a funcionar.',
   'whatsNew.fork.v010.note12':
     'Nas Preferências dá para iniciar e parar o serviço AI Memory e ver se está a correr.',
   'whatsNew.fork.v010.note13':
@@ -1713,6 +1713,22 @@ export const ptBR: Record<MessageKey, string> = {
     'O Codex respeita o CODEX_HOME, mantém os títulos de sessão alinhados e faz cache das leituras para os painéis abrirem mais depressa.',
   'whatsNew.fork.v010.note15':
     'Nos cartões do orquestrador dá para selecionar e copiar texto, e o uso do Codex recua de forma limpa quando há rate limit.',
+  'whatsNew.fork.v010.note16':
+    'Os planners podem delegar revisões só de leitura ao Cursor e segui-las no quadro, com continuações na mesma conversa.',
+  'whatsNew.fork.v010.note17':
+    'Um runtime de worker que o Onetho não conhece falha ao delegar, em vez de arrancar como Codex.',
+  'whatsNew.fork.v010.note18':
+    'Um servidor de ai-memory que já esteja a correr fica como está, e o Codex e o OpenCode mantêm a configuração global.',
+  'whatsNew.fork.v010.note19':
+    'Os scripts do planner Codex ficam nos dados da aplicação, não na pasta temporária, e deixam de incluir o token do orquestrador.',
+  'whatsNew.fork.v010.note20':
+    'Os workers do orquestrador arrancam sem texto de ai-memory injetado, incluindo o instantâneo de recuperação de outra sessão.',
+  'whatsNew.fork.v010.note21':
+    'Uma shell aberta no inspetor de orquestração continua a mostrar o que se escreve quando não tem separador no espaço de trabalho.',
+  'whatsNew.fork.v010.note22':
+    'Um papel de orquestração pode definir argumentos extra, variáveis de ambiente e instruções para os workers.',
+  'whatsNew.fork.v010.note23':
+    'No Windows, o resultado de um worker concluído mantém-se quando outro processo segura por instantes o ficheiro de histórico.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',
