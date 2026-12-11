@@ -18,10 +18,11 @@ coverage/
 Thumbs.db
 
 # Tauri
+# Normal build cache (shared): src-tauri/target — see docs/fork/BUILD_CACHE.md
 src-tauri/target/
-# npm run test:e2e:build sets CARGO_TARGET_DIR=target-e2e (multi-GB).
+# Legacy isolated dirs (folded into .ai/.local/build/buildTest). Keep ignored
+# so leftover folders on older checkouts never get committed.
 src-tauri/target-e2e/
-# Tests run here while `tauri dev` holds a lock on target/'s alethe.exe.
 src-tauri/target-test/
 src-tauri/gen/
 src-tauri/target-*/
