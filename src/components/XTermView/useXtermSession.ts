@@ -12,17 +12,24 @@ import { cliPathMatchesAgent } from '../../lib/agentCliPath'
 import { AgentCompletionMonitor } from '../../lib/agentCompletionMonitor'
 import { registerAgentInput } from '../../lib/agentInputRegistry'
 import {
+  beginCodexInitialPrompt,
+  claudeDialogOpen,
   deliverCodexPrompt,
   deliverOpenCodePrompt,
+  finishCodexInitialPrompt,
   looksLikeChoicePrompt,
+  markCodexInitialPromptPasted,
   PaneHiddenError,
   pasteAndSubmit,
+  pendingCodexInitialPrompt,
   readLiveScreen,
   readRecentLines,
   TerminalPromptOpenError,
+  waitForClaudeDialogsToClose,
 } from '../../lib/agentPromptDelivery'
 import { resolveAgentCliCommand, resolveCustomAgentArgs } from '../../lib/agentProviders'
 import { preparePtyRuntimeLaunch } from '../../lib/agentRuntimeAdapter'
+import { aiMemoryTerminalArgs } from '../../lib/aiMemoryLaunch'
 import {
   type ClaudeLaunchExtras,
   claudeLaunchExtras,
@@ -57,9 +64,6 @@ import {
 } from '../../lib/sessionResume'
 import { acquireSpawnSlot, releaseSpawnSlot } from '../../lib/spawnQueue'
 import {
-  aiMemoryCodexConfigWrite,
-  aiMemoryDetect,
-  aiMemoryOpenCodeConfigWrite,
   attachPty,
   claudeSessionExists,
   clearPtyScrollback,
@@ -130,6 +134,7 @@ import {
   restoreViewportAnchor,
   viewportDistanceFromBottom,
 } from './terminalViewport'
+import { createTerminalWebglRenderer, type TerminalWebglRenderer } from './terminalWebgl'
 import {
   TERMINAL_WRITE_FALLBACK_MS,
   TERMINAL_WRITE_FRAME_BUDGET,
@@ -273,6 +278,7 @@ export function useXtermSession(params: {
     catchUp: () => Promise<boolean>
     resync: () => Promise<void>
   } | null>(null)
+  const webglRendererRef = useRef<TerminalWebglRenderer | null>(null)
 
   useEffect(() => {
     const container = containerRef.current
@@ -440,6 +446,9 @@ export function useXtermSession(params: {
     terminal.loadAddon(new Unicode11Addon())
     terminal.unicode.activeVersion = '11'
     terminal.open(container)
+    const webglRenderer = createTerminalWebglRenderer(terminal)
+    webglRenderer.setActive(isPanelVisibleRef.current)
+    webglRendererRef.current = webglRenderer
     const releaseTextareaClean = terminal.textarea
       ? keepTerminalTextareaClean(terminal.textarea)
       : () => {}
@@ -708,6 +717,7 @@ export function useXtermSession(params: {
       // adding a line. ESC+CR is what Claude Code's /terminal-setup binds: both
       // Claude Code and Codex read it as a newline, and line editors ignore it.
       if (
+        (command === 'claude' || command === 'codex') &&
         event.key === 'Enter' &&
         event.shiftKey &&
         !event.ctrlKey &&
@@ -888,7 +898,16 @@ export function useXtermSession(params: {
     }
 
     let settlingSize: string | null = null
-    const isDividerDragging = () => document.querySelector('[data-resize-handle-active]') !== null
+    const isDividerDragging = () => {
+      for (
+        let group = container.closest('[data-group]');
+        group;
+        group = group.parentElement?.closest('[data-group]') ?? null
+      ) {
+        if (group.querySelector(':scope > [data-separator="active"]')) return true
+      }
+      return false
+    }
     const runResize = () => {
       resizeTimer = null
       const id = ptyIdRef.current
@@ -896,19 +915,32 @@ export function useXtermSession(params: {
 
       const rect = container.getBoundingClientRect()
       if (rect.width < 50 || rect.height < 30) return
-      const distanceFromBottom = viewportDistanceFromBottom(terminal)
+      let proposed: ReturnType<FitAddon['proposeDimensions']>
       try {
-        fitAddon.fit()
+        proposed = fitAddon.proposeDimensions()
       } catch (error) {
         if (import.meta.env.DEV) console.error('[Alethe][xterm] fit failed', error)
 
         return
       }
-      restoreViewport(terminal, distanceFromBottom)
-      try {
-        terminal.refresh(0, Math.max(0, terminal.rows - 1))
-      } catch (error) {
-        if (import.meta.env.DEV) console.error('[Alethe][xterm] refresh failed', error)
+      const gridChanged =
+        proposed !== undefined &&
+        (proposed.cols !== terminal.cols || proposed.rows !== terminal.rows)
+      if (gridChanged || forceNextResize) {
+        const distanceFromBottom = viewportDistanceFromBottom(terminal)
+        try {
+          fitAddon.fit()
+        } catch (error) {
+          if (import.meta.env.DEV) console.error('[Alethe][xterm] fit failed', error)
+
+          return
+        }
+        restoreViewport(terminal, distanceFromBottom)
+        try {
+          terminal.refresh(0, Math.max(0, terminal.rows - 1))
+        } catch (error) {
+          if (import.meta.env.DEV) console.error('[Alethe][xterm] refresh failed', error)
+        }
       }
       clampHorizontalScroll()
       const force = forceNextResize
@@ -1058,6 +1090,55 @@ export function useXtermSession(params: {
       return true
     }
 
+    const readVisibleScreenText = (rows = 200): string => {
+      const buffer = terminal.buffer.active
+      const start = Math.max(0, buffer.length - rows)
+      const lines: string[] = []
+      for (let y = start; y < buffer.length; y++) {
+        const line = buffer.getLine(y)
+        if (line) lines.push(line.translateToString(true))
+      }
+      return lines.join('\n')
+    }
+
+    const deliverCodexInitialPrompt = async (id: string, prompt: string): Promise<boolean> => {
+      // A startup dialog waits on the person, so give them longer than the launch deadline.
+      const delivered = await deliverCodexPrompt(
+        prompt,
+        Date.now() + 10 * 60_000,
+        {
+          readScreenText: () => readVisibleScreenText(terminal.rows),
+          paste: (text) => writePtyChunked(id, text, terminal.modes.bracketedPasteMode),
+          submit: () => {
+            noteCodexPaneInput(id)
+            return writePty(id, '\r')
+          },
+          sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+          isCancelled: () => disposed,
+        },
+        {
+          alreadyPasted: () => pendingCodexInitialPrompt(id)?.pasted === true,
+          onPasted: () => markCodexInitialPromptPasted(id),
+        },
+      )
+      if (delivered) finishCodexInitialPrompt(id)
+      return delivered
+    }
+
+    const resumeCodexInitialPrompt = (id: string) => {
+      const prompt = initialInput?.trim()
+      if (command !== 'codex' || readOnly || !prompt || !pendingCodexInitialPrompt(id)) return
+      initialInputInFlight = true
+      void deliverCodexInitialPrompt(id, prompt)
+        .then((delivered) => {
+          if (delivered && !disposed) onInitialInputSentRef.current?.()
+        })
+        .catch((error) => console.warn('[pty-launch] could not resume the initial prompt:', error))
+        .finally(() => {
+          initialInputInFlight = false
+        })
+    }
+
     const attachExistingPty = async (existingId: string) => {
       setBootPhase('attaching')
       attachedPtyId = existingId
@@ -1127,6 +1208,8 @@ export function useXtermSession(params: {
         return
       }
       unlistenExit = exitUnlisten
+
+      resumeCodexInitialPrompt(existingId)
 
       scheduleResize()
       if (!disposed) {
@@ -1428,25 +1511,12 @@ export function useXtermSession(params: {
           if (disposed) return
         }
 
-        const aiMemoryEnabled = useProjectsStore.getState().preferences.enabledFeatures.aiMemory
-        if (
-          aiMemoryEnabled &&
-          cwd &&
-          !wslTarget &&
-          (command === 'codex' || command === 'opencode')
-        ) {
-          const status = await aiMemoryDetect().catch(() => undefined)
-          if (status?.installed) {
-            if (command === 'opencode') {
-              await aiMemoryOpenCodeConfigWrite(cwd).catch(() => {})
-            } else {
-              await aiMemoryCodexConfigWrite(cwd).catch(() => {})
-            }
-          } else {
-            warnAiMemoryMissing()
-          }
-          if (disposed) return
-        }
+        // A global ai-memory setup wins; otherwise Codex gets it as launch overrides. Runs whatever
+        // the feature toggle says, so in-repo entries earlier versions wrote are cleared either way.
+        const aiMemoryArgs = wslTarget
+          ? []
+          : await aiMemoryTerminalArgs(command, cwd ?? undefined, warnAiMemoryMissing)
+        if (disposed) return
 
         const orchestratorEnabled =
           useProjectsStore.getState().preferences.enabledFeatures.orchestrator
@@ -1490,7 +1560,8 @@ export function useXtermSession(params: {
               hooksSettingsPath,
             )
           : { args: preparedRuntime.args, sessionId: undefined, createdSession: false }
-        const launchArgs = [...launch.args, ...router9Args]
+        // Codex's `-c` overrides are root options, so they go before any subcommand (`resume`).
+        const launchArgs = [...aiMemoryArgs, ...launch.args, ...router9Args]
         const spawnArgs = launchArgs.length > 0 ? launchArgs : undefined
         attachedSessionId = launch.sessionId
         if (command && command !== 'shell') {
@@ -1730,7 +1801,7 @@ export function useXtermSession(params: {
             removeSession(sessionPersistenceKey)
             emitSessionId?.(undefined)
             terminal.write(
-              '\r\n\x1b[33m[alethe] sessão anterior indisponível — reabrindo sessão nova…\x1b[0m\r\n',
+              `\r\n\x1b[33m[alethe] ${translate(getLocale(), 'xterm.previousSessionUnavailable')}\x1b[0m\r\n`,
             )
             setRetryKey((v) => v + 1)
             return
@@ -1741,8 +1812,8 @@ export function useXtermSession(params: {
               `[pty-launch] ${command} exited after ${elapsed}ms (code ${payload.code ?? '—'}) — no retry`,
             )
             terminal.write(
-              `\r\n\x1b[31m[alethe] ${command} encerrou imediatamente (code ${payload.code ?? '—'}).\x1b[0m\r\n` +
-                '\x1b[90mVerifique a instalação do CLI ou configure o caminho nas preferências.\x1b[0m\r\n',
+              `\r\n\x1b[31m[alethe] ${translate(getLocale(), 'xterm.exitedImmediately', { agent: command ?? 'shell', code: String(payload.code ?? '—') })}\x1b[0m\r\n` +
+                `\x1b[90m${translate(getLocale(), 'xterm.exitedImmediatelyHint')}\x1b[0m\r\n`,
             )
           }
           useTerminalsStore.getState().markExited(response.id)
@@ -1765,6 +1836,7 @@ export function useXtermSession(params: {
         unlistenExit = exitUnlisten
 
         const prompt = initialInput?.trim()
+        if (prompt && command === 'codex' && !readOnly) beginCodexInitialPrompt(response.id)
         if (prompt) {
           const sendInitialInput = async () => {
             // "Quiet output for 700ms" is the WRONG signal for OpenCode —
@@ -1804,16 +1876,6 @@ export function useXtermSession(params: {
               }
             }
             if (disposed || !readyToSend) return
-            const readVisibleScreenText = (rows = 200): string => {
-              const buffer = terminal.buffer.active
-              const start = Math.max(0, buffer.length - rows)
-              const lines: string[] = []
-              for (let y = start; y < buffer.length; y++) {
-                const line = buffer.getLine(y)
-                if (line) lines.push(line.translateToString(true))
-              }
-              return lines.join('\n')
-            }
             try {
               try {
                 terminal.focus()
@@ -1844,18 +1906,7 @@ export function useXtermSession(params: {
                   return
                 }
               } else if (command === 'codex') {
-                // A startup dialog waits on the person, so give them longer than the launch deadline.
-                const delivered = await deliverCodexPrompt(prompt, Date.now() + 10 * 60_000, {
-                  readScreenText: () => readVisibleScreenText(terminal.rows),
-                  paste: (text) =>
-                    writePtyChunked(response.id, text, terminal.modes.bracketedPasteMode),
-                  submit: () => {
-                    noteCodexPaneInput(response.id)
-                    return writePty(response.id, '\r')
-                  },
-                  sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
-                  isCancelled: () => disposed,
-                })
+                const delivered = await deliverCodexInitialPrompt(response.id, prompt)
                 if (!delivered) {
                   console.warn(
                     `[pty-launch] codex did not take the initial prompt before the deadline id=${response.id}`,
@@ -1863,13 +1914,26 @@ export function useXtermSession(params: {
                   return
                 }
               } else {
+                const isClaude = command === 'claude'
+                if (isClaude) {
+                  const ready = await waitForClaudeDialogsToClose(deadline, {
+                    readScreenText: () => readVisibleScreenText(terminal.rows),
+                    sleep: (ms) => new Promise((resolve) => window.setTimeout(resolve, ms)),
+                    isCancelled: () => disposed,
+                  })
+                  if (!ready) return
+                }
                 await writePtyChunked(response.id, prompt, terminal.modes.bracketedPasteMode)
                 await new Promise((resolve) => window.setTimeout(resolve, 150))
                 await writePty(response.id, '\r')
-                // A CLI still drawing its first screen, or sitting on a trust prompt, swallows the
-                // first returns, so the text stays typed but unsent. Extra ones only submit empty.
+                // A CLI still drawing its first screen swallows the first returns, so the text stays
+                // typed but unsent. Extra ones only submit empty, but never into a Claude dialog.
                 for (const delay of [1_200, 3_000, 6_000]) {
-                  window.setTimeout(() => void writePty(response.id, '\r').catch(() => {}), delay)
+                  window.setTimeout(() => {
+                    if (disposed) return
+                    if (isClaude && claudeDialogOpen(readVisibleScreenText(terminal.rows))) return
+                    void writePty(response.id, '\r').catch(() => {})
+                  }, delay)
                 }
               }
               onInitialInputSentRef.current?.()
@@ -1948,6 +2012,8 @@ export function useXtermSession(params: {
       if (terminalRef.current === terminal) terminalRef.current = null
       ptyIdRef.current = null
       if (panelSyncRef.current === panelSync) panelSyncRef.current = null
+      if (webglRendererRef.current === webglRenderer) webglRendererRef.current = null
+      webglRenderer.dispose()
       terminal.dispose()
     }
 
@@ -1958,6 +2024,7 @@ export function useXtermSession(params: {
     isPanelVisibleRef.current = isPanelVisible
     const wasVisible = wasPanelVisibleRef.current
     wasPanelVisibleRef.current = isPanelVisible
+    webglRendererRef.current?.setActive(isPanelVisible)
 
     if (isFirstVisibilityRunRef.current) {
       isFirstVisibilityRunRef.current = false

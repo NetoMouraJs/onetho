@@ -268,7 +268,10 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
                 actions.createGraphifyPane(project.id, repoPath)
                 setActiveView('workspace')
               } else {
-                alert('Adicione um terminal ao projeto primeiro para obter a raiz do repositório.')
+                useUiStore.getState().pushToast({
+                  title: t('graphify.startInProject'),
+                  body: t('graphify.needsTerminal'),
+                })
               }
             },
           },
@@ -561,11 +564,7 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
               kind: 'item' as const,
               label: t('ui.terminal.openInExternalEditor', { editor: externalEditorLabel }),
               icon:
-                externalEditor === 'cursor' ? (
-                  <CursorIcon size={14} />
-                ) : (
-                  <VSCodeIcon size={14} />
-                ),
+                externalEditor === 'cursor' ? <CursorIcon size={14} /> : <VSCodeIcon size={14} />,
               onClick: () =>
                 void openTerminalPath(
                   term,

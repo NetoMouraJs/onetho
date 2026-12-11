@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 
 import { useProjectsStore } from '../../stores/projectsStore'
 import { applyBrand } from '../brand'
@@ -123,10 +123,18 @@ export function getLocale(): Locale {
 
 export type TFunction = (key: MessageKey, params?: Params) => string
 
+function translatorFor(locale: Locale, _runtimeVersion: number): TFunction {
+  return (key, params) => translate(locale, key, params)
+}
+
+function dynamicTranslatorFor(locale: Locale, _runtimeVersion: number): TDynamicFunction {
+  return (key, params) => translateDynamic(locale, key, params)
+}
+
 export function useT(): TFunction {
   const locale = useProjectsStore((s) => s.preferences.language)
-  useRuntimeMessagesVersion()
-  return (key, params) => translate(locale, key, params)
+  const version = useRuntimeMessagesVersion()
+  return useMemo(() => translatorFor(locale, version), [locale, version])
 }
 
 function subscribeRuntimeMessages(listener: () => void): () => void {
@@ -148,6 +156,6 @@ export type TDynamicFunction = (key: string, params?: Params) => string
 /** `t()` for keys that are not in the compile-time `MessageKey` union. */
 export function useTDynamic(): TDynamicFunction {
   const locale = useProjectsStore((s) => s.preferences.language)
-  useRuntimeMessagesVersion()
-  return (key, params) => translateDynamic(locale, key, params)
+  const version = useRuntimeMessagesVersion()
+  return useMemo(() => dynamicTranslatorFor(locale, version), [locale, version])
 }

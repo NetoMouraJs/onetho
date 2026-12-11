@@ -8,6 +8,7 @@ import {
   Eye,
   FilePen,
   GitBranch,
+  LayoutGrid,
   Minus,
   Network,
   Plus,
@@ -27,8 +28,8 @@ import {
   useState,
 } from 'react'
 
+import { useLiveSeconds } from '../../hooks/useLiveSeconds'
 import { useOrchestratorQuotaWarnings } from '../../hooks/useOrchestratorQuotaWarnings'
-import { COST_POLL_MS } from '../../lib/agentCanvasConfig'
 import { startAgentCanvasMirror } from '../../lib/agentCanvasMirror'
 import { formatReset } from '../../lib/agentCanvasUtils'
 import { fmtUsd } from '../../lib/costFormat'
@@ -38,15 +39,15 @@ import {
   fitView,
   focusView,
   type GraphNode,
-  type LayoutShell,
   layoutPlannerBoard,
+  type LayoutShell,
   mediaNodeId,
   type NodeHeights,
   rootNodeId,
   type ViewTransform,
   zoomAt,
 } from '../../lib/orchestratorGraph'
-import { extractMediaItems, splitPromotedMedia, type MediaItem } from '../../lib/orchestratorMedia'
+import { extractMediaItems, type MediaItem, splitPromotedMedia } from '../../lib/orchestratorMedia'
 import {
   aggregateAgentSpend,
   type Attention,
@@ -54,6 +55,7 @@ import {
   attentionOf,
   boardPlannerIds,
   emptyCounts,
+  findPlannerTerminal,
   groupPlanners,
   LANE_OF,
   type OrchestratorRun,
@@ -61,28 +63,6 @@ import {
   RUN_LANE_ORDER,
   type RunLane,
 } from '../../lib/orchestratorRuns'
-import { resolveShortcuts, renderShortcut, shortcutsForJob } from '../../lib/orchestratorShortcuts'
-import { nativeSubagentJobs } from '../../lib/orchestratorSubagents'
-import { shouldAutoFit } from '../../lib/orchestratorViewPolicy'
-import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
-import { basename } from '../../lib/paths'
-import {
-  listenOrchestratorJobs,
-  openOrchestrationWindow,
-  orchestratorAnswer,
-  orchestratorCancelJob,
-  type OrchestratorDecision,
-  type OrchestratorJob,
-  orchestratorJobDiff,
-  orchestratorJobs,
-  type OrchestratorPendingApproval,
-  orchestratorShellRemove,
-  orchestratorShellRestart,
-  orchestratorShellStop,
-  type OrchestratorShell,
-  orchestratorRestart,
-  type OrchestratorSnapshot,
-} from '../../lib/tauri'
 import {
   plannerTabActivity,
   type ShellAttachment,
@@ -90,19 +70,53 @@ import {
   shellsForBoard,
   shellTerminalPlan,
 } from '../../lib/orchestratorShells'
-import type { OrchestratorShortcut, Project, Terminal, Theme } from '../../lib/types'
+import { renderShortcut, resolveShortcuts, shortcutsForJob } from '../../lib/orchestratorShortcuts'
+import { nativeSubagentJobs } from '../../lib/orchestratorSubagents'
+import { shouldAutoFit } from '../../lib/orchestratorViewPolicy'
+import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
+import { basename } from '../../lib/paths'
+import {
+  openOrchestrationWindow,
+  orchestratorAnswer,
+  orchestratorCancelJob,
+  type OrchestratorDecision,
+  type OrchestratorJob,
+  orchestratorJobDiff,
+  type OrchestratorPendingApproval,
+  orchestratorRestart,
+  type OrchestratorShell,
+  orchestratorShellRemove,
+  orchestratorShellRestart,
+  orchestratorShellStop,
+  type OrchestratorSnapshot,
+} from '../../lib/tauri'
+import type { OrchestratorShortcut, Terminal, Theme } from '../../lib/types'
 import { useAgentCanvasStore } from '../../stores/agentCanvasStore'
-import { useNodeCostStore } from '../../stores/nodeCostStore'
+import { useNodeCostPolling, useNodeCostStore } from '../../stores/nodeCostStore'
+import {
+  retainOrchestratorFeed,
+  useOrchestratorFeedStore,
+} from '../../stores/orchestratorFeedStore'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useTerminalsStore } from '../../stores/terminalsStore'
 import { useUiStore } from '../../stores/uiStore'
+import { ClaudeIcon, CodexIcon } from '../icons/AgentIcons'
 import { Modal } from '../modals/Modal'
+import titleBarStyles from '../TitleBar/TitleBar.module.css'
 import { Collapse } from '../ui/Collapse'
 import { writePtyChunked } from '../XTermView/terminalWrite'
-import { AgentGlyph, contextShare, formatElapsed, formatTokens, statusTitle } from './nodeFormat'
-import { OrchestratorInspector, type InspectorTarget } from './OrchestratorInspector'
-import { ShellNode } from './ShellNode'
+import { openCardUnlessTextSelected } from './cardOpenClick'
+import {
+  AgentGlyph,
+  contextShare,
+  formatElapsed,
+  formatTokens,
+  playbookChip,
+  statusTitle,
+} from './nodeFormat'
+import { type InspectorTarget, OrchestratorInspector } from './OrchestratorInspector'
 import styles from './OrchestratorPane.module.css'
+import { ShellNode } from './ShellNode'
 import { WorkerContextMenu } from './WorkerContextMenu'
 
 const EMPTY: OrchestratorSnapshot = {
@@ -115,7 +129,9 @@ const EMPTY: OrchestratorSnapshot = {
   roles: [],
 }
 
-const LIVE_TICK_MS = 1_000
+const CLOCK_STATUSES: ReadonlySet<OrchestratorJob['status']> = new Set(['running', 'blocked'])
+const QUOTA_PILL_LOW = 50
+const QUOTA_PILL_CRITICAL = 80
 
 const ZOOM_STEP = 1.2
 
@@ -202,25 +218,11 @@ function opensByDefault(run: OrchestratorRun): boolean {
   return run.state !== 'finished'
 }
 
-type PlannerTarget = { projectId: string; terminalId: string }
-
-// A planner id is the pty id of the terminal its agent runs in; that terminal is what to reveal.
-function findPlannerTerminal(projects: Project[], ptyId: string): PlannerTarget | null {
-  for (const project of projects) {
-    for (const terminal of project.terminals) {
-      if (terminal.tabs.some((tab) => tab.ptyId === ptyId)) {
-        return { projectId: project.id, terminalId: terminal.id }
-      }
-    }
-  }
-  return null
-}
-
 type BindNode = (id: string, element: HTMLElement | null) => void
 
 type AnswerFn = (id: string, decision: OrchestratorDecision) => void
 
-type ApprovalAskProps = {
+export type ApprovalAskProps = {
   job: OrchestratorJob
   ask: OrchestratorPendingApproval
   answering: boolean
@@ -229,7 +231,7 @@ type ApprovalAskProps = {
 }
 
 /** Everything here comes off `pendingApproval`; nothing is inferred when a field is missing. */
-function ApprovalAsk({ job, ask, answering, onAnswer, t }: ApprovalAskProps) {
+export function ApprovalAsk({ job, ask, answering, onAnswer, t }: ApprovalAskProps) {
   const elsewhere = ask.cwd && ask.cwd !== job.cwd ? ask.cwd : null
 
   return (
@@ -315,10 +317,11 @@ function WorkerNode({
   const tokens = formatTokens(job.tokens?.total?.totalTokens)
   const cost =
     job.costUsd !== null ? fmtUsd(job.costUsd) : tokens ? t('orchestrator.noPrice') : null
-  const elapsed = formatElapsed(job.seconds)
+  const elapsed = formatElapsed(useLiveSeconds(job.seconds, CLOCK_STATUSES.has(job.status)))
   const live = latestLine(job.summary) || latestLine(job.spec)
   const stoppable = canStop(job)
   const applicableShortcuts = shortcutsForJob(shortcuts, job)
+  const playbook = job.playbook ? playbookChip(job.playbook, t) : null
 
   return (
     <article
@@ -358,12 +361,19 @@ function WorkerNode({
         </div>
       )}
 
-      <button
-        type="button"
+      <div
+        role="button"
+        tabIndex={0}
         className={styles.workerCard}
         title={job.spec}
+        aria-label={job.spec}
         onPointerDown={(event) => event.stopPropagation()}
-        onClick={() => onSelect(job.id)}
+        onClick={() => openCardUnlessTextSelected(() => onSelect(job.id))}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          openCardUnlessTextSelected(() => onSelect(job.id))
+        }}
       >
         <span className={styles.workerHead}>
           <AgentGlyph
@@ -385,6 +395,11 @@ function WorkerNode({
           </span>
           {job.role && (
             <span title={t('orchestrator.roleTitle', { role: job.role })}>{job.role}</span>
+          )}
+          {playbook && (
+            <span className={styles.metaPlaybook} title={playbook.title}>
+              {playbook.label}
+            </span>
           )}
           {!job.native &&
             (() => {
@@ -443,7 +458,7 @@ function WorkerNode({
           )}
           {job.hasDiff && <span>{t('orchestrator.hasDiff')}</span>}
         </span>
-      </button>
+      </div>
 
       {job.status === 'blocked' && job.pendingApproval && (
         <ApprovalAsk
@@ -627,7 +642,7 @@ type RailRowProps = {
 }
 
 function RailRow({ job, depth, selected, theme, onSelect, onContextMenu, t }: RailRowProps) {
-  const elapsed = formatElapsed(job.seconds)
+  const elapsed = formatElapsed(useLiveSeconds(job.seconds, CLOCK_STATUSES.has(job.status)))
   const lane = LANE_OF[job.status]
   // A blocked worker's clock is still running, but the state is what the row has to report.
   const value = lane === 'blocked' ? t(LANE_LABEL.blocked) : (elapsed ?? t(LANE_LABEL[lane]))
@@ -817,6 +832,8 @@ export const OrchestratorPane = memo(function OrchestratorPane({
 }: OrchestratorPaneProps) {
   const t = useT()
   const theme = useProjectsStore((state) => state.preferences.uiTheme)
+  const workersOnScreen = useProjectsStore((state) => state.preferences.workersOnScreen)
+  const setPreferences = useProjectsStore((state) => state.setPreferences)
   const closePane = useProjectsStore((state) => state.closePane)
   const projects = useProjectsStore((state) => state.projects)
   const openTerminalWorkspace = useProjectsStore((state) => state.openTerminalWorkspace)
@@ -829,7 +846,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   const setActiveView = useUiStore((state) => state.setActiveView)
   const requestPaneFocus = useUiStore((state) => state.requestPaneFocus)
   const setInspectorPty = useUiStore((state) => state.setInspectorPty)
-  const [snapshot, setSnapshot] = useState<OrchestratorSnapshot>(EMPTY)
+  const snapshot = useOrchestratorFeedStore((state) => state.snapshot) ?? EMPTY
   const quotaWarnings = useOrchestratorQuotaWarnings()
   const [selectedPlanner, setSelectedPlanner] = useState<string | null>(null)
   const [inspecting, setInspecting] = useState<{ kind: 'worker' | 'shell'; id: string } | null>(
@@ -869,39 +886,8 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   const moved = useRef(false)
   const pointerOverBoard = useRef(false)
   const fitNextLayout = useRef(false)
-  // Elapsed time on a running job is derived from its start, so the pane has to re-render on its
-  // own between events: a worker that reports nothing for a minute would otherwise look frozen.
-  const [, setTick] = useState(0)
 
-  useEffect(() => {
-    let cancelled = false
-    let unlisten: (() => void) | undefined
-
-    void orchestratorJobs()
-      .then((initial) => {
-        if (!cancelled) setSnapshot(initial)
-      })
-      .catch(() => {})
-
-    void listenOrchestratorJobs((next) => {
-      if (!cancelled) setSnapshot(next)
-    }).then((off) => {
-      if (cancelled) off()
-      else unlisten = off
-    })
-
-    return () => {
-      cancelled = true
-      unlisten?.()
-    }
-  }, [])
-
-  const busy = snapshot.running > 0
-  useEffect(() => {
-    if (!busy) return
-    const timer = window.setInterval(() => setTick((value) => value + 1), LIVE_TICK_MS)
-    return () => window.clearInterval(timer)
-  }, [busy])
+  useEffect(() => retainOrchestratorFeed(), [])
 
   const subagentNodes = useAgentCanvasStore((s) => s.nodes)
   const nodeCosts = useNodeCostStore((s) => s.byNodeId)
@@ -926,13 +912,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     [subagentNodes, projectPtyIds],
   )
 
-  useEffect(() => {
-    if (!projectSubagentNodes.some((node) => node.transcriptPath)) return
-    const refresh = () => void useNodeCostStore.getState().refresh(projectSubagentNodes)
-    refresh()
-    const timer = window.setInterval(refresh, COST_POLL_MS)
-    return () => window.clearInterval(timer)
-  }, [projectSubagentNodes])
+  useNodeCostPolling(projectSubagentNodes)
 
   const jobs = useMemo(() => {
     const native = nativeSubagentJobs(subagentNodes, nodeCosts)
@@ -1423,26 +1403,40 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                 </span>
               )
             })}
-            {quotaWarnings.map((warning) => (
-              <span
-                key={warning.agent}
-                className={styles.countAlert}
-                title={t('orchestrator.quotaWarningTitle', {
-                  agent: warning.agent,
-                  pct: warning.pct,
-                  window: quotaWindowLabel(warning.window, t),
-                })}
-              >
-                {t('orchestrator.quotaWarning', {
-                  agent: warning.agent,
-                  pct: warning.pct,
-                  window: quotaWindowLabel(warning.window, t),
-                  resets: warning.resetsAt
-                    ? formatReset(warning.resetsAt, t('orchestrator.quotaResetsNow'))
-                    : '—',
-                })}
-              </span>
-            ))}
+            {quotaWarnings.map((warning) => {
+              const resets = warning.resetsAt
+                ? formatReset(warning.resetsAt, t('orchestrator.quotaResetsNow'))
+                : '—'
+              const window = quotaWindowLabel(warning.window, t)
+              const detail = t('orchestrator.quotaWarning', {
+                agent: warning.agent,
+                pct: warning.pct,
+                window,
+                resets,
+              })
+              return (
+                <span
+                  key={warning.agent}
+                  className={`${titleBarStyles.usagePill} ${warning.agent === 'claude' ? titleBarStyles.claudeUsage : titleBarStyles.codexUsage} ${styles.quotaPill}`}
+                  data-level={
+                    warning.pct >= QUOTA_PILL_CRITICAL
+                      ? 'critical'
+                      : warning.pct >= QUOTA_PILL_LOW
+                        ? 'low'
+                        : 'normal'
+                  }
+                  aria-label={detail}
+                  title={`${detail}\n${t('orchestrator.quotaWarningTitle', {
+                    agent: warning.agent,
+                    pct: warning.pct,
+                    window,
+                  })}`}
+                >
+                  {warning.agent === 'claude' ? <ClaudeIcon size={13} /> : <CodexIcon size={13} />}
+                  <span>{t('orchestrator.percent', { value: warning.pct })}</span>
+                </span>
+              )
+            })}
             {blockedAll > 0 && (
               <span
                 className={styles.countAlert}
@@ -1461,11 +1455,47 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                 {t('orchestrator.runInterrupted', { count: interruptedAll })}
               </span>
             )}
-            <span>{t('orchestrator.running', { count: String(snapshot.running) })}</span>
-            <span>{t('orchestrator.queued', { count: String(snapshot.queued) })}</span>
-            <span>{t('orchestrator.limit', { count: String(snapshot.concurrencyLimit) })}</span>
+            <span
+              className={styles.secondaryCount}
+              title={t('orchestrator.running', { count: String(snapshot.running) })}
+            >
+              {t('orchestrator.running', { count: String(snapshot.running) })}
+            </span>
+            <span
+              className={styles.secondaryCount}
+              title={t('orchestrator.queued', { count: String(snapshot.queued) })}
+            >
+              {t('orchestrator.queued', { count: String(snapshot.queued) })}
+            </span>
+            <span
+              className={styles.secondaryCount}
+              title={t('orchestrator.limit', { count: String(snapshot.concurrencyLimit) })}
+            >
+              {t('orchestrator.limit', { count: String(snapshot.concurrencyLimit) })}
+            </span>
           </div>
           <div className={styles.actions}>
+            {!detached && (
+              <button
+                type="button"
+                className={styles.action}
+                aria-pressed={workersOnScreen}
+                title={t(
+                  workersOnScreen
+                    ? 'orchestrator.workersOnScreenOn'
+                    : 'orchestrator.workersOnScreenOff',
+                )}
+                aria-label={t(
+                  workersOnScreen
+                    ? 'orchestrator.workersOnScreenOn'
+                    : 'orchestrator.workersOnScreenOff',
+                )}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => setPreferences({ workersOnScreen: !workersOnScreen })}
+              >
+                <LayoutGrid size={14} />
+              </button>
+            )}
             {!detached && (
               <button
                 type="button"

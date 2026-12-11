@@ -12,8 +12,8 @@ import { FORK_RELEASES } from '../../lib/forkChangelog'
 import { intlLocale, useT } from '../../lib/i18n'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import { Modal } from './Modal'
 import controls from './controls.module.css'
+import { Modal } from './Modal'
 import styles from './WhatsNewModal.module.css'
 
 export function WhatsNewModal() {
@@ -61,8 +61,8 @@ export function WhatsNewModal() {
             {hasUpdate ? t('whatsNew.pendingTitle', { version }) : t('whatsNew.subtitle')}
           </strong>
           <p>
-            {hasUpdate
-              ? t('whatsNew.pendingBody', { version: updateInfo!.version })
+            {hasUpdate && updateInfo
+              ? t('whatsNew.pendingBody', { version: updateInfo.version })
               : t('whatsNew.body')}
           </p>
         </div>

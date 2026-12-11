@@ -429,6 +429,10 @@ export const ptBR: Record<MessageKey, string> = {
   'agentInstall.method.choco': 'Chocolatey',
   'xterm.notFoundTitle': '{agent} não foi encontrado nesta máquina.',
   'xterm.configurePath': 'Configurar caminho…',
+  'xterm.previousSessionUnavailable': 'Sessão anterior indisponível — abrindo uma sessão nova…',
+  'xterm.exitedImmediately': '{agent} encerrou imediatamente (código {code}).',
+  'xterm.exitedImmediatelyHint':
+    'Verifique a instalação do CLI ou configure o caminho nas Preferências.',
   'recentChats.title': 'Chats recentes',
   'recentChats.unrestricted': 'Modo irrestrito',
   'recentChats.openInNewPane': 'Novo pane',
@@ -743,6 +747,14 @@ export const ptBR: Record<MessageKey, string> = {
   'aiMemory.stopped': 'Parado',
   'aiMemory.portBusy':
     'Algo já responde em {endpoint} e não foi o Alethe que iniciou — provavelmente a sua própria cópia. O Alethe não vai mexer nela.',
+  'aiMemory.buildOwnerCode': 'Build OwnerCode',
+  'aiMemory.buildUpstream': 'Build upstream',
+  'aiMemory.flagsLabel': 'O que esta build faz pelos workers do orquestrador',
+  'aiMemory.flag.handoff': 'Workers mantêm o seu handoff',
+  'aiMemory.flag.reviewers': 'Revisores iniciam sem memória',
+  'aiMemory.flag.sessions': 'Sessões dos workers com role e job',
+  'aiMemory.noWorkerContract':
+    'Esta versão do ai-memory não suporta os workers do orquestrador: um worker pode consumir o handoff deixado para a sua próxima sessão, e os workers revisores ainda recebem memória ao iniciar.',
   'aiMemory.counts': '{pages} páginas · {sessions} sessões · {observations} observações',
   'aiMemory.installError': 'Não foi possível instalar o ai-memory.',
   'aiMemory.startError': 'Não foi possível iniciar o ai-memory.',
@@ -751,6 +763,22 @@ export const ptBR: Record<MessageKey, string> = {
     'Outra coisa já está respondendo nessa porta — provavelmente a sua própria cópia do ai-memory. Deixe-a rodando e use essa em vez de iniciar outra.',
   'aiMemory.error.unsupportedPlatform':
     'O ai-memory não publica build para esta plataforma, então não há o que instalar aqui.',
+  'aiMemory.serviceRunning': 'Serviço do ai-memory rodando em {endpoint}',
+  'aiMemory.serviceStopped': 'Serviço do ai-memory parado',
+  'aiMemory.controlLabel': 'Controle de Iniciar e Parar',
+  'aiMemory.controlService': 'Serviço do ai-memory',
+  'aiMemory.controlOnetho': 'Servidor do próprio Alethe',
+  'aiMemory.controlServiceHint':
+    'O serviço que o ai-memory instala na sua conta. Continua rodando depois que o Alethe fecha e volta a iniciar quando você faz login.',
+  'aiMemory.controlOnethoHint':
+    'Um servidor que o próprio Alethe inicia. Ele para quando o Alethe fecha.',
+  'aiMemory.serviceStopConfirm':
+    'Parar o serviço desliga o ai-memory para todos os agentes deste computador, não só no Alethe, até você iniciá-lo de novo ou fazer login de novo.',
+  'aiMemory.serviceStopConfirmAction': 'Parar o serviço',
+  'aiMemory.serviceStopCancel': 'Cancelar',
+  'aiMemory.error.serviceFailed':
+    'O serviço do ai-memory não executou o comando. Rode ai-memory service status em um terminal para ver o motivo.',
+  'aiMemory.error.serviceTimeout': 'O serviço do ai-memory demorou demais para responder.',
   'aiMemory.error.binaryMissing':
     'O download terminou, mas nenhum binário do ai-memory estava nele. Tente instalar de novo.',
 
@@ -809,10 +837,6 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.terminalTheme': 'Tema do terminal',
   'prefs.terminalThemeDesc':
     'Use o tema da interface ou escolha uma paleta exclusiva para terminais.',
-  'prefs.nativeTerminalMacos': 'Terminal nativo (Ghostty)',
-  'prefs.nativeTerminalMacosDesc':
-    'Use o mecanismo Ghostty integrado (renderização por GPU) em vez do terminal interno. Experimental. Reabra os terminais após alterar esta opção.',
-  'prefs.nativeTerminalMacosEnable': 'Habilitar terminal nativo (macOS)',
   'prefs.resourcePolicy': 'Monitoramento de memória',
   'prefs.resourcePolicyDesc':
     'Mostra o consumo real do app e do Windows sem fechar nem estacionar runtimes automaticamente.',
@@ -895,6 +919,11 @@ export const ptBR: Record<MessageKey, string> = {
     'Prévia da política padrão. A estratégia automática escolhe a distribuição para cada tarefa; a skill mostra o plano resolvido antes de executá-lo.',
   'prefs.strategyDiagramNote':
     'Prévia da estratégia padrão. A skill mostra os provedores, modelos e agentes resolvidos antes de executar um plano.',
+  'prefs.orchestrationScreen': 'Na tela',
+  'prefs.orchestrationScreenDesc': 'O que o workspace mostra enquanto um planner delega.',
+  'prefs.orchestrationWorkersOnScreen': 'Workers na tela',
+  'prefs.orchestrationWorkersOnScreenHint':
+    'Cada novo worker abre como um painel ao vivo ao lado do planner, lado a lado para preencher o workspace, e fecha quando o planner o libera.',
   'prefs.orchestrationLimits': 'Limites dos workers',
   'prefs.orchestrationLimitsDesc': 'Valem para toda delegação, de qualquer planner.',
   'prefs.orchestrationConcurrency': 'Workers ao mesmo tempo',
@@ -946,6 +975,26 @@ export const ptBR: Record<MessageKey, string> = {
     'Não foi possível listar os modelos do Codex ({error}). Você ainda pode digitar o nome de um modelo.',
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
   'prefs.orchestrationCodexOnly': 'Só para workers Codex',
+  'prefs.orchestrationCursorReadOnly': 'Workers Cursor sempre executam em modo somente leitura',
+  'prefs.orchestrationRoleMore': 'Mais opções',
+  'prefs.orchestrationRoleLess': 'Menos opções',
+  'prefs.orchestrationExtraArgs': 'Argumentos extras',
+  'prefs.orchestrationExtraArgsFor': 'Argumentos extras de {name}',
+  'prefs.orchestrationExtraArgsHint':
+    'Um argumento por linha, adicionado depois dos que o Onetho define.',
+  'prefs.orchestrationEnv': 'Ambiente',
+  'prefs.orchestrationEnvFor': 'Ambiente de {name}',
+  'prefs.orchestrationEnvHint':
+    'NOME=valor por linha. Os valores ficam no arquivo de configurações do Onetho em texto simples.',
+  'prefs.orchestrationInstructions': 'Instruções',
+  'prefs.orchestrationInstructionsFor': 'Instruções de {name}',
+  'prefs.orchestrationInstructionsHint': 'Colocadas antes de cada tarefa que este papel executa.',
+  'prefs.orchestrationOwnedFlag':
+    'O Onetho define {flag} para workers {agent}, então um papel não pode passá-lo.',
+  'prefs.orchestrationReservedEnv':
+    'O Onetho define {name} para os workers, então um papel não pode alterá-lo.',
+  'prefs.orchestrationInvalidEnvName': '{name} não é um nome de variável válido.',
+  'prefs.orchestrationInvalidEnvLines': 'Linhas sem NOME=valor são ignoradas: {lines}',
   'prefs.orchestrationRouting': 'Roteamento',
   'prefs.orchestrationRoutingDesc':
     'Com qual papel uma chamada delegada roda quando o planner deixa a escolha para o Alethe.',
@@ -1340,6 +1389,8 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.cliUnsupported': 'O comando de terminal não está disponível nesta plataforma.',
   'prefs.spotify': 'Spotify',
   'prefs.spotifyDesc': 'Configure o aplicativo do Spotify usado no widget Now Playing.',
+  'prefs.spotifyClientId': 'Client ID',
+  'prefs.spotifyClientSecret': 'Client Secret',
   'prefs.discordPresence': 'Rich Presence do Discord',
   'prefs.discordPresenceEnabled': 'Ativado',
   'prefs.discordPresenceDisabled': 'Desativado',
@@ -1507,6 +1558,35 @@ export const ptBR: Record<MessageKey, string> = {
   'whatsNew.close': 'Entendi',
   'whatsNew.update': 'Ver atualização',
   'whatsNew.releaseHeading': 'v{version} — {date}',
+  'whatsNew.v177.note1':
+    'Mais fluido no Windows: os terminais renderizam pela GPU, a janela re-renderiza bem menos enquanto os agentes trabalham e o uso de CPU parado caiu cerca de um terço.',
+  'whatsNew.v177.note2':
+    'Inicialização mais rápida: a manutenção em segundo plano roda depois que a janela abre, e o renderizador de diagramas e os diálogos raros só carregam quando usados.',
+  'whatsNew.v177.note3':
+    'Fechar um terminal é quase instantâneo, e abrir PRs ou diffs não trava mais a janela.',
+  'whatsNew.v177.note4': 'O botão "Atualização disponível" volta a instalar as atualizações.',
+  'whatsNew.v177.note5': 'O login no Alethe Cloud com GitHub voltou a funcionar.',
+  'whatsNew.v177.note6':
+    'O alívio de pouca memória voltou a funcionar, e janelas de console não piscam mais no Windows.',
+  'whatsNew.v177.note7': 'O macOS agora tem um app nativo próprio: Alethe for macOS.',
+  'whatsNew.v176.note1':
+    'Barra de título no Windows e no Linux: minimizar, maximizar e fechar não são mais cortados com a janela estreita ou a barra lateral direita fechada; os indicadores que não cabem somem inteiros, em vez de aparecer pela metade.',
+  'whatsNew.v175.note1':
+    'Workers na tela: cada worker que o agente líder delega abre como um painel ao vivo ao lado dele, com plano, comandos, arquivos alterados e relatório.',
+  'whatsNew.v175.note2':
+    'Playbooks: um editor de blocos nas Preferências, e os planners os aplicam pelo MCP para escolher agente, modelo e sandbox de cada worker.',
+  'whatsNew.v175.note3':
+    'A orquestração amadureceu: shells no quadro, painel de detalhes, parar workers pelo quadro, papéis personalizados com fallback e orçamentos rígidos.',
+  'whatsNew.v175.note4':
+    'Voz: converse com uma aba de agente, ouça as respostas e responda pedidos de permissão por voz, com os novos plugins de voz e a API de plugins 3.',
+  'whatsNew.v175.note5':
+    'A sincronização do Alethe Cloud agora mescla em vez de sobrescrever, e leva servidores MCP, skills e configurações de projeto por conta, projeto e computador.',
+  'whatsNew.v175.note6':
+    'Novos agentes nativos: Kimi Code, Grok Build e Codewhale, além de agentes personalizados e projetos dentro do WSL.',
+  'whatsNew.v175.note7':
+    'Minimize um terminal em vez de apagá-lo, feche abas com o botão do meio do mouse e escolha o shell e a fonte do terminal.',
+  'whatsNew.v175.note8':
+    'Chinês simplificado agora está disponível, e o comando alethe ganhou --version, --help e update.',
   'whatsNew.v170.note1':
     'Recursos agora carregam como plugins: Git Control, Todo List e o Theme Pack viram plugins oficiais, e um plugin pode ser importado a partir da sua pasta.',
   'whatsNew.v170.note2':
@@ -1610,6 +1690,16 @@ export const ptBR: Record<MessageKey, string> = {
     'Tempos relativos de menos de uma hora agora aparecem corretos em chinês simplificado.',
   'whatsNew.fork.v010.note10':
     'Traz o trabalho do Alethe original desde a 1.7.0: configurações de voz, editor de playbooks, minimizar um terminal, fechar abas com o botão do meio do mouse e o sino de notificações.',
+  'whatsNew.fork.v010.note11':
+    'Traz o Alethe original 1.7.5: cada worker delegado pode abrir num painel próprio ao lado do planner, os planners aplicam os playbooks das Preferências pelas ferramentas de orquestração, e correções na orquestração, no editor de playbooks e na verificação de saúde do MCP.',
+  'whatsNew.fork.v010.note12':
+    'Nas Preferências dá para iniciar e parar o serviço AI Memory e ver se está a correr.',
+  'whatsNew.fork.v010.note13':
+    'Abrir a pasta de um projeto no VS Code ou no Cursor a partir do Onetho.',
+  'whatsNew.fork.v010.note14':
+    'O Codex respeita o CODEX_HOME, mantém os títulos de sessão alinhados e faz cache das leituras para os painéis abrirem mais depressa.',
+  'whatsNew.fork.v010.note15':
+    'Nos cartões do orquestrador dá para selecionar e copiar texto, e o uso do Codex recua de forma limpa quando há rate limit.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',
@@ -1647,6 +1737,18 @@ export const ptBR: Record<MessageKey, string> = {
   'agentsPanel.emptyBody':
     'Os workers que o planner delega, e seus subagentes, aparecem aqui enquanto rodam.',
   'agentsPanel.expand': 'Abrir o board de orquestração completo',
+  'agentsPanel.clearHistory': 'Limpar agentes finalizados',
+  'agentsPanel.cleared': '{count} agentes finalizados removidos',
+  'agentsPanel.nothingToClear': 'Nenhum agente finalizado para limpar',
+  'agentsPanel.clearFailed': 'Não foi possível limpar o histórico',
+  'agentsPanel.settings': 'Configurações dos agentes',
+  'agentsPanel.more': 'Mais ações',
+  'agentsPanel.openOnBoard': 'Abrir no board',
+  'agentsPanel.resume': 'Retomar',
+  'agentsPanel.copyPrompt': 'Copiar prompt',
+  'agentsPanel.copyId': 'Copiar id do worker',
+  'agentsPanel.copied': 'Copiado',
+  'agentsPanel.restartFailed': 'Não foi possível reiniciar o agente',
 
   /* ---- home ---- */
   'home.agentHeroTitle': 'iniciar sessão de agents',
@@ -1968,6 +2070,7 @@ export const ptBR: Record<MessageKey, string> = {
   'term.projectLabel': 'Projeto',
   'term.goalLabel': 'Objetivo',
   'term.goalPlaceholder': 'O que o planner precisa entregar?',
+  'term.workersOnScreenDesc': 'Abre cada worker como um painel ao vivo ao lado do planner.',
   'term.createMore': 'Criar mais',
   'term.createOrchestration': 'Criar orquestração',
   'term.wslBadgeLabel': 'Rodando dentro do WSL · {distro}',
@@ -2495,6 +2598,8 @@ export const ptBR: Record<MessageKey, string> = {
   'ui.sidebar.deleteTerminal': 'Apagar terminal',
   'ui.sidebar.confirmDeleteTerminal': 'Apagar terminal "{name}"?',
   'ui.sidebar.designWorkspaceLayout': 'Desenhar layout da workspace',
+  'ui.sidebar.layoutWorkspace': 'Workspace',
+  'ui.titlebar.agentPlanning': 'Planejamento de agentes',
   'ui.sidebar.designLayoutShort': 'Desenhar layout',
   'ui.sidebar.editGrid': 'editar grid',
   'ui.sidebar.scopeProject': 'Projeto',
@@ -2567,101 +2672,14 @@ export const ptBR: Record<MessageKey, string> = {
   'ws.dragEdgeHint': 'Arraste pra redimensionar · duplo clique preenche o espaço vazio',
   'ws.fillFreeSpace': 'Preencher o espaço vazio',
   'ws.addPaneHere': 'Novo terminal neste projeto',
-  'ws.turns': '{count} turno(s)',
-  'ws.task': 'tarefa',
-  'ws.feedToolCalls': 'feed · {count} tool call(s)',
-  'ws.noToolCallYet': 'nenhuma tool call ainda',
-  'ws.result': 'resultado',
-  'ws.external': 'externo',
-  'ws.installed': 'instalado',
-  'ws.installAgent': 'Instalar agent',
-  'ws.installAgentName': 'Instalar {name}',
-  'ws.confirmOverwriteForeignAgent':
-    'Já existe um agent "{name}" neste projeto que NÃO foi criado pelo Alethe. Sobrescrever?',
-  'ws.confirmRemoveAgent': 'Remover o agent "{name}" do projeto?',
-  'ws.confirmRemoveForeignAgent':
-    'O agent "{name}" NÃO foi criado pelo Alethe. Remover mesmo assim?',
-  'ws.moreToolCalls': '+{count} tool calls — clique pra ver tudo',
-  'ws.back': 'voltar',
-  'ws.agentCanvasPoc': 'agent canvas — poc',
   'ws.usagePillTitle':
     'uso 5h do Claude · reset em {reset}\nclique pra forçar o fallback codex (teste)',
-  'ws.now': 'agora',
   'ws.claude5h': 'claude 5h {pct}%',
   'ws.codex5h': 'codex 5h {pct}%',
-  'ws.codexWeek': 'codex semana {pct}%',
-  'ws.usagePanelOpen': 'Stats de uso (Claude / Codex)',
   'ws.usage5hLabel': '5h',
-  'ws.usageWeekLabel': '7 dias',
   'ws.usageOpusLabel': 'opus 7d',
   'ws.usageModelLabel': '{model} 7d',
-  'ws.usageStatus': 'status',
-  'ws.usageOk': 'ok',
-  'ws.usageLimited': 'limite atingido',
   'ws.usageCredits': 'créditos',
-  'ws.usageNoClaude': 'Sem uso do Claude — sem token?',
-  'ws.usageNoCodex': 'Codex não conectado',
-  'ws.forceCodexFallback': 'Forçar fallback codex',
-  'ws.runningDone': '{running} running · {done} done',
-  'ws.tokens': 'tok',
-  'ws.sessionCostTitle': 'Custo da sessão · lead + agents · {tokens} tokens',
-  'ws.tasksTitle': 'tasks',
-  'ws.taskPending': 'pendente',
-  'ws.taskInProgress': 'em progresso',
-  'ws.taskCompleted': 'concluída',
-  'ws.costBreakdown': 'custo · {usd} · {tokens} tokens',
-  'ws.savedRouting': 'economizou ~{usd}',
-  'ws.savingsTitle': 'Economia estimada por rotear trabalho pra modelos mais baratos que o lead',
-  'ws.budgetTitle':
-    'Teto de orçamento da sessão (USD). O lead é instruído a ficar abaixo e pausar antes de estourar.',
-  'ws.budgetPlaceholder': 'teto $',
-  'ws.budgetBanner': 'Orçamento: {spent} de {cap} ({pct}%) — o lead pausa antes de estourar o teto',
-  'ws.zoomIn': 'Mais zoom',
-  'ws.zoomOut': 'Menos zoom',
-  'ws.zoomFit': 'Encaixar a árvore na área',
-  'ws.workerCapTitle': 'Limite de workers atingido',
-  'ws.workerCapBody':
-    'Recusei um worker real novo — já tem {max} rodando. O lead deve usar subagents in-process.',
-  'ws.waitingHooks': 'aguardando hooks em {endpoint}',
-  'ws.workerManual': 'manual',
-  'ws.openNewCodexTerminal': 'Abrir um terminal codex novo (PTY real)',
-  'ws.clearCanvas': 'Limpar canvas',
-  'ws.library': 'biblioteca',
-  'ws.collapseLibrary': 'Recolher biblioteca',
-  'ws.libraryHint': 'arrasta pro control plane ou clica pra instalar',
-  'ws.openAgentLibrary': 'Abrir biblioteca de agents',
-  'ws.fallbackBanner': 'Claude {pct}% · reset {reset} — codex assumindo trabalho pesado',
-  'ws.workerFallbackManual': 'fallback manual',
-  'ws.leadTeam': 'lead · {team}',
-  'ws.controlPlane': 'control plane',
-  'ws.claudeMainSession': 'claude code · sessão principal',
-  'ws.removeFromProject': 'Remover do projeto',
-  'ws.removeAgent': 'Remover {name}',
-  'ws.openTerminal': 'abrir terminal',
-  'ws.noSubagentYet': 'nenhum subagent ainda — manda o prompt de teste no terminal abaixo:',
-  'ws.copied': 'copiado!',
-  'ws.copy': 'copiar',
-  'ws.agentsChangedRestart': 'agents mudaram — reinicia o claude ↻',
-  'ws.permissionsChangedRestart': 'modo de permissão mudou — reinicia o claude ↻',
-  'ws.permissionsAsk': 'permissões: perguntar',
-  'ws.permissionsBypass': 'permissões: ignorar',
-  'ws.permissionsAskTitle':
-    'Os agentes perguntam antes de executar comandos ou editar arquivos. Um worker em segundo plano não tem a quem perguntar, então o que precisa de aprovação é recusado. Clique para alterar.',
-  'ws.permissionsBypassTitle':
-    'Os agentes executam comandos e editam arquivos sem perguntar. Clique para alterar.',
-  'ws.workerAskRefused':
-    'Modo perguntar: ninguém podia aprovar este worker, então qualquer ação que precisava de aprovação foi recusada. Altere o modo em Preferências → Terminal e agentes.',
-  'ws.exitedCode': 'encerrado (code {code})',
-  'ws.economyModeTitle':
-    'Modo economia: escreve/remove agents Haiku e codex-executor em .claude/agents/ da pasta',
-  'ws.economy': 'economia',
-  'ws.on': 'on',
-  'ws.off': 'off',
-  'ws.restartClaudeTitle': 'Reinicia a sessão do claude (recarrega agents e hooks)',
-  'ws.generatingHooksSettings': 'gerando settings dos hooks…',
-  'ws.codexWorker': 'codex worker',
-  'ws.killCodexWorker': 'Matar este codex worker',
-  'ws.closeKeepCodexRunning': 'Fechar (mantém o codex rodando em background)',
 
   /* ---- diff pane ---- */
   'diff.loading': 'Carregando diff...',
@@ -2755,6 +2773,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.runFailed': '{count} falhou',
   'orchestrator.runInterrupted': '{count} interrompidos',
   'orchestrator.runBlocked': '{count} esperando você',
+  'orchestrator.quotaChip': '{agent} {pct}% · {resets}',
   'orchestrator.quotaWarning': '{agent} {window} em {pct}% (reseta {resets})',
   'orchestrator.quotaWarningTitle':
     '{agent} está em {pct}% da janela {window} de uso. Considere mandar trabalho novo pro outro agente.',
@@ -2829,6 +2848,34 @@ export const ptBR: Record<MessageKey, string> = {
     'O agente que iniciou este worker não está mais aberto, então não há para quem enviar uma instrução.',
   'addContent.orchestrator': 'Orquestração',
   'addContent.orchestratorDescription': 'Acompanhe os workers para quem os agentes delegam.',
+  'orchestrator.playbookChip': '{phase} · {name}',
+  'orchestrator.playbookTitle': 'Playbook {name}, fase {phase}',
+  'orchestrator.workersOnScreenOn':
+    'Workers na tela ativado: cada novo worker abre como um painel ao vivo ao lado do planner',
+  'orchestrator.workersOnScreenOff': 'Workers na tela desativado: novos workers ficam neste quadro',
+  'workerPane.name': 'Worker {id}',
+  'workerPane.task': 'tarefa',
+  'workerPane.planDone': '{done}/{total}',
+  'workerPane.planSteps': '{count} passos',
+  'workerPane.latest': 'último relato do worker',
+  'workerPane.waitingSlot': 'Aguardando uma vaga livre. Começa assim que uma abrir.',
+  'workerPane.noActivity': 'Trabalhando. Nada relatado ainda.',
+  'workerPane.jumpToLatest': 'Ir para o mais recente',
+  'workerPane.earlierHidden': '{count} atualizações anteriores não são exibidas',
+  'workerPane.reasoningTitle': 'Raciocínio',
+  'workerPane.exitCode': 'saída {code}',
+  'workerPane.showOutput': 'Mostrar saída',
+  'workerPane.hideOutput': 'Ocultar saída',
+  'workerPane.commandRunning': 'Rodando',
+  'workerPane.commandDone': 'Concluído',
+  'workerPane.commandFailed': 'Falhou',
+  'workerPane.viewDiff': 'Ver diff',
+  'workerPane.viewActivity': 'Voltar à atividade',
+  'workerPane.closeRunning': 'Fechar este painel. O worker continua rodando.',
+  'workerPane.notTracked': 'Este worker não é mais acompanhado.',
+  'workerPane.notTrackedBody':
+    'O orquestrador não o lista mais, normalmente porque ele foi liberado ou o Alethe reiniciou.',
+  'workerPane.connecting': 'Conectando ao orquestrador…',
   'diff.empty': 'Sem alterações para exibir.',
   'diff.staged': '(Staged)',
   'diff.unstaged': '(Alterações)',
@@ -2887,7 +2934,6 @@ export const ptBR: Record<MessageKey, string> = {
   'git.initOffer.failedTitle': 'Não foi possível inicializar o Git',
   'git.initOffer.failedBody': 'Erro: {error}',
   'ws.exitPaneFullscreen': 'Sair do fullscreen',
-  'ws.hooksSettingsFailed': 'Falha ao gerar settings dos hooks: {message}',
 
   /* ---- xterm link actions ---- */
   'xterm.linkMenu': 'Ações do link',
@@ -2971,14 +3017,7 @@ export const ptBR: Record<MessageKey, string> = {
   'notif.limitResetBody': '{agent} — limite {window} liberado',
 
   /* ---- token HUD ---- */
-  'hud.title': 'Gasto ao vivo',
-  'hud.total': 'Total',
-  'hud.tokens': 'tokens',
-  'hud.noCost': 'sem preço',
   'hud.empty': 'Nenhum agente rodando',
-  'hud.collapse': 'Recolher',
-  'hud.expand': 'Abrir painel de gasto',
-  'hud.agentsRunning': '{count} agentes',
 
   /* ---- crash watch ---- */
   'crash.uncleanTitle': 'O Alethe fechou sozinho',
@@ -3340,6 +3379,9 @@ export const ptBR: Record<MessageKey, string> = {
     'Gere um grafo do código deste repositório para explorar sua estrutura aqui.',
   'graphify.generate': 'Gerar grafo',
   'graphify.startInProject': 'Iniciar Graphify neste projeto',
+  'graphify.paneName': 'Visualização de Grafo (Graphify)',
+  'graphify.needsTerminal':
+    'Adicione um terminal ao projeto primeiro para obter a raiz do repositório.',
   'graphify.generating': 'Gerando…',
   'graphify.unavailableTitle': 'Graphify não está disponível',
   'graphify.unavailable': 'Instale ou configure o CLI do Graphify e tente novamente.',
@@ -3378,6 +3420,17 @@ export const ptBR: Record<MessageKey, string> = {
   'multiAgent.cleanOrphans': 'Limpar worktrees órfãs ({count})',
   'multiAgent.cleaningOrphans': 'Limpando…',
   'multiAgent.orphanCleanupTitle': 'Limpeza de worktrees órfãs',
+  'multiAgent.removeEnvConfirm': 'Excluir o ambiente do agente “{agentId}”?',
+  'multiAgent.removeEnvFailed': 'Não foi possível excluir o ambiente do agente',
+  'multiAgent.createEnvFailed': 'Não foi possível criar o ambiente do agente',
+  'imageInput.previewTitle': 'Prévia da foto/ícone',
+  'imageInput.previewAlt': 'Prévia do ícone',
+  'imageInput.defaultTitle': 'Foto padrão',
+  'projects.loadFailedTitle': 'Não foi possível carregar seus projetos',
+  'projects.loadFailedBody':
+    'Não foi possível ler o projects.json. O salvamento está pausado para não sobrescrever o arquivo; reinicie o Alethe depois de corrigi-lo.',
+  'projects.loadFailedBackupBody':
+    'Não foi possível ler o projects.json. Uma cópia foi salva em {path} e o salvamento está pausado para não sobrescrever o arquivo.',
   'multiAgent.orphanCleanupSummary':
     '{cleaned} totalmente limpos, {partial} parcialmente limpos, {waiting} aguardando unlock manual, {failed} falhas.',
   'multiAgent.orphanAdminLocked':
@@ -3644,6 +3697,26 @@ export const ptBR: Record<MessageKey, string> = {
   'mcp.errUnreadable': 'Não deu para ler o arquivo de config.',
   'mcp.errWrite': 'Não deu para escrever o arquivo de config.',
   'mcp.errGeneric': 'A operação falhou.',
+  'mcp.errAletheManaged':
+    'O Alethe gerencia este servidor sozinho, então ele não pode ser alterado aqui.',
+  'mcp.errNotInstalled': 'Este agente não está instalado.',
+  'mcp.errNotWritable': 'Este agente não tem config gravável neste escopo.',
+  'mcp.errWriteDetail': 'Não foi possível gravar um arquivo: {detail}',
+  'mcp.errRemoveDetail': 'Não foi possível remover um arquivo: {detail}',
+  'mcp.healthFailed': 'Não foi possível verificar a saúde',
+  'mcp.errCliNotFound': 'A CLI do {agent} não foi encontrada nesta máquina.',
+  'mcp.errCliTimeout':
+    'A CLI do {agent} não respondeu em 45 segundos, então a verificação foi interrompida.',
+  'mcp.errCliFailed': 'Não foi possível iniciar a CLI do {agent}.',
+  'mcp.managedByAlethe': 'Gerenciado pelo Alethe',
+  'mcp.managedByAletheHint':
+    'O Alethe grava e atualiza este servidor sozinho, então ele não é copiado, ativado/desativado nem removido daqui.',
+  'mcp.notInstalled': 'não instalado',
+  'mcp.sseCodexUnsupported':
+    'O Codex só se conecta a servidores HTTP streamable, então servidores SSE não podem ser copiados para ele.',
+  'mcp.requiredValue': 'Este servidor precisa de um valor aqui',
+  'skills.errConflict': 'Já existe outra coisa em {path}.',
+  'skills.errNotFound': 'Essa skill não está mais instalada.',
   'mcp.healthCheck': 'Testar',
   'mcp.healthChecking': 'Testando…',
   'mcp.healthCheckHint':
@@ -4113,7 +4186,8 @@ export const ptBR: Record<MessageKey, string> = {
   'playbooks.factThen': 'Depois',
   'playbooks.source': 'Fonte',
   'playbooks.kindTaskRouting': 'Roteamento de tarefas',
-  'playbooks.routingSameAsPrefs': 'Os mesmos presets de Preferências → Orquestração.',
+  'playbooks.routingSameAsPrefs':
+    'Este é o roteamento que o Alethe usa, lido de Preferências → Orquestração.',
   'playbooks.profileTitle': 'Perfil · {profile}',
   'playbooks.profileSwitchAt': 'Troca de provedor em {percent}%.',
   'playbooks.profileTries': 'Tenta {order}.',
@@ -4294,6 +4368,53 @@ export const ptBR: Record<MessageKey, string> = {
     'O “não” precisa levar ao mesmo lugar que este passo, para o passo ser pulado quando a condição falha.',
   'playbooks.problemBanner': 'Problemas para corrigir antes de salvar: {count}',
   'playbooks.saveBlocked': 'Corrija os problemas nos playbooks antes de salvar.',
+  'playbooks.profilesPreview': 'Pré-visualizar um perfil',
+  'playbooks.profileActiveTitle': 'Perfil ativo, salvo no arquivo. {summary}',
+  'playbooks.profileIsActive': 'Este é o perfil ativo com que a skill planeja.',
+  'playbooks.profilePreviewing': 'Só pré-visualização. A skill planeja com {active}.',
+  'playbooks.makeActiveProfile': 'Tornar {profile} o perfil ativo',
+  'playbooks.routingEmpty':
+    'Nenhuma regra de roteamento definida, então cada worker roda como a chamada o nomeia.',
+  'playbooks.routingReadOnly':
+    'Somente leitura aqui. Altere o roteamento em Preferências → Orquestração.',
+  'playbooks.openOrchestration': 'Abrir configurações de Orquestração',
+  'playbooks.modelInvalid':
+    '“{value}” não é um nome de modelo válido. Comece com letra ou dígito e use só letras, dígitos e . _ : / -',
+  'playbooks.hasProblems': 'Tem problemas para corrigir',
+  'playbooks.problemsIn': 'Problemas em:',
+  'playbooks.invalidTitle': 'A skill rejeitaria este arquivo ({count}):',
+  'playbooks.invalid.mapping': '{path} precisa ser um mapa',
+  'playbooks.invalid.unknownField': '{path} é um campo desconhecido',
+  'playbooks.invalid.stringList': '{path} precisa ser uma lista de textos não vazios',
+  'playbooks.invalid.safeName': '{path} precisa ser um nome de modelo ou esforço seguro',
+  'playbooks.invalid.notProvider': '{path} não está em providers',
+  'playbooks.invalid.oneOf': '{path} precisa ser um de {choices}',
+  'playbooks.invalid.intRange': '{path} precisa ser um número inteiro de 1 a {max}',
+  'playbooks.invalid.version': 'version precisa ser 1',
+  'playbooks.invalid.providersUnique':
+    'providers precisa listar cada provedor uma vez e não pode ficar vazio',
+  'playbooks.invalid.providerId': '{path} não é um id de provedor válido',
+  'playbooks.invalid.profileMissing': 'profile precisa nomear um perfil existente',
+  'playbooks.invalid.orderIds': '{path} precisa conter ids únicos de providers',
+  'playbooks.invalid.nonEmpty': '{path} não pode ficar vazio',
+  'playbooks.invalid.list': '{path} precisa ser uma lista',
+  'playbooks.invalid.phaseId': '{path} precisa ser um id de passo seguro',
+  'playbooks.invalid.duplicateId': '{path} está repetido',
+  'playbooks.invalid.bool': '{path} precisa ser ligado ou desligado',
+  'playbooks.invalid.phaseProvider': '{path} precisa ser auto ou um provedor listado',
+  'playbooks.invalid.pickPlaybook': 'pickOrder cita um playbook que não existe',
+  'playbooks.resetBundled': 'Restaurar playbooks padrão',
+  'playbooks.resetConfirm':
+    'Isso substitui seu arquivo de playbooks pelo padrão. O arquivo atual fica guardado ao lado como cópia .bak.',
+  'playbooks.resetConfirmButton': 'Substituir pelo padrão',
+  'playbooks.resetFailed': 'Não foi possível restaurar os playbooks: {error}',
+  'playbooks.copyCurrent': 'Copiar arquivo atual',
+  'playbooks.leaveTitle': 'Alterações de playbook não salvas',
+  'playbooks.leaveBody': 'Salve as alterações nos playbooks antes de sair, ou descarte-as.',
+  'playbooks.leaveBodyBlocked':
+    'Suas alterações têm problemas e ainda não podem ser salvas. Descarte-as, ou cancele para corrigir.',
+  'playbooks.leaveSave': 'Salvar e continuar',
+  'playbooks.leaveDiscard': 'Descartar alterações',
   'playbooks.newPlaybook': 'Novo playbook',
   'playbooks.newPlaybookName': 'Novo playbook',
   'playbooks.newCheck': 'A checagem passa',

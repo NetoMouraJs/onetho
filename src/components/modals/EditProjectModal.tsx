@@ -9,6 +9,7 @@ import {
   gitListBranches,
   startGsdWatcher,
   stopGsdWatcher,
+  type WorktreeInfo,
   worktreeList,
   worktreeProvision,
   worktreeRemove,
@@ -27,6 +28,10 @@ import styles from './EditProjectModal.module.css'
 import { ImageInput } from './ImageInput'
 import { LocalOverrideToggle } from './LocalOverrideToggle'
 import { Modal } from './Modal'
+
+function isGroupColor(value: string): value is (typeof GROUP_COLORS)[number] {
+  return (GROUP_COLORS as readonly string[]).includes(value)
+}
 
 export function EditProjectModal() {
   const t = useT()
@@ -64,7 +69,7 @@ export function EditProjectModal() {
   const [healthCheckCommand, setHealthCheckCommandState] = useState('')
   const [healthCheckPath, setHealthCheckPathState] = useState('')
   const [gsdWatcherEnabled, setGsdWatcherEnabledState] = useState(false)
-  const [worktrees, setWorktrees] = useState<any[]>([])
+  const [worktrees, setWorktrees] = useState<WorktreeInfo[]>([])
   const [loadingWorktrees, setLoadingWorktrees] = useState(false)
   const [conflictProvider, setConflictProviderState] = useState<AgentType>('claude')
   const [conflictModel, setConflictModelState] = useState('')
@@ -92,15 +97,11 @@ export function EditProjectModal() {
       const list = await worktreeList(repoPath)
       setWorktrees(list)
     } catch (err) {
-      console.error('Falha ao listar worktrees:', err)
+      console.error('Could not list worktrees:', err)
     } finally {
       setLoadingWorktrees(false)
     }
   }
-
-  // `project` vem de um seletor Zustand (`s.projects.find(...)`) — troca de
-
-  // resetado de volta ao valor antigo. `seededForRef` faz a semeadura valer
 
   const seedAgentFields = (source: Project) => {
     setWorktreeModeState(source.worktreeMode ?? 'gitWorktree')
@@ -176,14 +177,13 @@ export function EditProjectModal() {
   const handleRemoveWorktree = async (agentId: string) => {
     const repoPath = project.terminals[0]?.cwd
     if (!repoPath) return
-    if (confirm(`Tem certeza que deseja excluir o ambiente do agente "${agentId}"?`)) {
-      try {
-        await worktreeRemove(repoPath, agentId, true)
-        void loadWorktrees(repoPath)
-      } catch (err) {
-        console.error('Falha ao excluir worktree:', err)
-        alert('Erro ao excluir: ' + err)
-      }
+    if (!window.confirm(t('multiAgent.removeEnvConfirm', { agentId }))) return
+    try {
+      await worktreeRemove(repoPath, agentId, true)
+      void loadWorktrees(repoPath)
+    } catch (err) {
+      console.error('Could not delete the worktree:', err)
+      pushToast({ title: t('multiAgent.removeEnvFailed'), body: String(err) })
     }
   }
 
@@ -202,8 +202,8 @@ export function EditProjectModal() {
       setNewAgentName('')
       void loadWorktrees(repoPath)
     } catch (err) {
-      console.error('Falha ao criar ambiente de agente:', err)
-      alert(String(err))
+      console.error('Could not create the agent environment:', err)
+      pushToast({ title: t('multiAgent.createEnvFailed'), body: String(err) })
     } finally {
       setCreatingAgent(false)
     }
@@ -424,7 +424,7 @@ export function EditProjectModal() {
                   ))}
 
                   {/* Active custom color (if not in the GROUP_COLORS presets and not rainbow) */}
-                  {color && !GROUP_COLORS.includes(color as any) && color !== 'rgb-rainbow' && (
+                  {color && !isGroupColor(color) && color !== 'rgb-rainbow' && (
                     <button
                       type="button"
                       onClick={() => setIsColorPopoverOpen(true)}

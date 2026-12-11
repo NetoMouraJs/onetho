@@ -17,6 +17,10 @@ vi.mock('../../../lib/tauri/orchestrator', () => ({
   ]),
 }))
 
+vi.mock('../../../lib/tauri/agents', () => ({
+  discoverProviderModels: vi.fn(async () => [{ id: 'cursor-test', label: 'Cursor Test Model' }]),
+}))
+
 const reviewer: OrchestrationRole = {
   name: 'reviewer',
   agent: 'codex',
@@ -75,6 +79,56 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
       })
     })
     expect(screen.getByText('9router')).toBeTruthy()
+  })
+
+  it('creates a read-only Cursor role and loads its available models', async () => {
+    withRoles([reviewer])
+    render(<OrchestrationPage />)
+
+    choose('Agent for reviewer', 'Cursor')
+    expect(orchestration().roles[0]).toMatchObject({
+      agent: 'cursor',
+      model: null,
+      effort: null,
+      readOnly: true,
+    })
+    expect(screen.getByRole('switch', { name: /read.only.*reviewer/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Effort for reviewer' })).toBeDisabled()
+
+    await act(async () => {})
+    choose('Model for reviewer', 'Cursor Test Model')
+    expect(orchestration().roles[0].model).toBe('cursor-test')
+  })
+
+  it('saves extra arguments, environment and instructions when each field loses focus', () => {
+    withRoles([reviewer])
+    render(<OrchestrationPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }))
+    const args = screen.getByRole('textbox', { name: 'Extra arguments for reviewer' })
+    fireEvent.change(args, { target: { value: '-c\nmodel_verbosity=low\n' } })
+    expect(orchestration().roles[0].extraArgs).toBeUndefined()
+    fireEvent.blur(args)
+    const env = screen.getByRole('textbox', { name: 'Environment for reviewer' })
+    fireEvent.change(env, { target: { value: 'CODEX_HOME=C:\\codex-b\nbroken line' } })
+    fireEvent.blur(env)
+    const instructions = screen.getByRole('textbox', { name: 'Instructions for reviewer' })
+    fireEvent.change(instructions, { target: { value: '  Report in English.  ' } })
+    fireEvent.blur(instructions)
+
+    expect(orchestration().roles[0]).toMatchObject({
+      extraArgs: ['-c', 'model_verbosity=low'],
+      env: { CODEX_HOME: 'C:\\codex-b' },
+      instructions: 'Report in English.',
+    })
+  })
+
+  it('warns about a flag the runtime sets and opens a customized role', () => {
+    withRoles([{ ...reviewer, agent: 'claude', readOnly: false, extraArgs: ['--resume', 'x'] }])
+    render(<OrchestrationPage />)
+
+    expect(screen.getByRole('button', { name: 'Fewer options' })).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('--resume')
   })
 
   it('adds a role that the orchestrator can run as soon as it appears', () => {

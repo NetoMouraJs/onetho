@@ -227,7 +227,7 @@ export type SubTab = {
   completionUnread?: boolean
 
   sessionId?: string
-  /** Args extras passados pro launcher (ex: --dangerously-skip-permissions). */
+  /** Extra args passed to the launcher (e.g. --dangerously-skip-permissions). */
   extraArgs?: string[]
   /** Start a plain Windows shell with administrator privileges. */
   runAsAdmin?: boolean
@@ -294,6 +294,7 @@ export type PaneKind =
   | 'diff'
   | 'orchestrator'
   | 'plugin'
+  | 'worker'
 
 export type BrowserResourceMode = 'app-first' | 'balanced' | 'keep-alive'
 
@@ -356,6 +357,10 @@ export type Terminal = {
   /** The plugin this pane shows the profile of, on a `plugin` pane. */
   pluginId?: string
 
+  workerJobId?: string
+  // The planner terminal (not its pty) that delegated the job a `worker` pane follows.
+  workerPlannerId?: string
+
   worktreeAgentId?: string
 
   staged?: boolean
@@ -411,7 +416,7 @@ export type OrphanWorktree = {
   pruneOnly?: boolean
 
   cleanAttempts?: number
-  /** Motivo do lock administrativo (`git worktree lock`), se for esse o bloqueio atual. */
+  /** Reason of the administrative `git worktree lock`, when that is the current block. */
   adminLockReason?: string
 }
 
@@ -658,7 +663,7 @@ export const DEFAULT_ROUTER9_PREFERENCES: Router9Preferences = {
 /** A named preset for delegated workers. A delegate call that names it gets exactly these values. */
 export type OrchestrationRole = {
   name: string
-  agent: 'codex' | 'claude'
+  agent: 'codex' | 'claude' | 'cursor'
   /** null runs the CLI's default model. */
   model: string | null
   /** Reasoning effort, as the chosen CLI names it; null keeps the CLI's setting. */
@@ -677,6 +682,12 @@ export type OrchestrationRole = {
    * wins over the row for any with the same name.
    */
   orchestrator?: 'claude' | 'codex'
+  /** Arguments added to the worker's command line after the ones the runtime sets. */
+  extraArgs?: string[]
+  /** Variables set on the worker process only; kept in the settings file as plain text. */
+  env?: Record<string, string>
+  /** Text put ahead of every task the role runs. */
+  instructions?: string | null
 }
 
 export type OrchestrationStrategy =
@@ -775,6 +786,8 @@ export type VoiceProviderFlags = Partial<
   Record<CloudVoiceProviderId, { configured: boolean; invalid: boolean }>
 >
 
+/** What the AI Memory Start/Stop buttons control: Alethe's own server, or ai-memory's service. */
+export type AiMemoryServerControl = 'onetho' | 'service'
 export type ExternalEditorId = 'vscode' | 'cursor'
 
 export const EXTERNAL_EDITOR_IDS: ExternalEditorId[] = ['vscode', 'cursor']
@@ -807,7 +820,7 @@ export type Preferences = {
   firstLaunchAt: number | null
   /** Nome exibido no welcome modal. */
   displayName: string
-  /** URL da foto de perfil escolhida no cadastro local. */
+  /** Profile picture URL chosen at local sign-up. */
   profileImageUrl: string
 
   accountCreated: boolean
@@ -826,7 +839,7 @@ export type Preferences = {
   lastTerminalCreation: TerminalCreationPreset | null
 
   topbarStyle: 'classic' | 'three-areas'
-  /** Local do controle Git: sidebar esquerda ou direita. */
+  /** Git control placement: left or right sidebar. */
   /** @deprecated Migrated into `viewPlacements.git`. Read only by the migration. */
   gitControlPlacement?: 'left' | 'right'
   /** Sidebar a contributed view sits in, overriding the container its manifest declares. */
@@ -836,7 +849,7 @@ export type Preferences = {
   spotifyClientId: string
   /** Runtime-only input. Persistence strips it after the backend migrates legacy values. */
   spotifyClientSecret: string
-  /** Exibe a atividade atual do Alethe no perfil do Discord. */
+  /** Shows Alethe's current activity on the Discord profile. */
   discordRichPresenceEnabled: boolean
   /**
    * Consent to read each provider's usage: doing so uses the credentials of the installed CLI and
@@ -849,7 +862,7 @@ export type Preferences = {
   usageShowAntigravity: boolean
   usageShowKimi: boolean
   usageShowOpenRouter: boolean
-  /** Itens opcionais exibidos no canto direito da topbar. */
+  /** Optional items shown on the right side of the topbar. */
   topbarShowClaudeUsage: boolean
   topbarShowCodexUsage: boolean
   topbarShowAntigravityUsage: boolean
@@ -874,8 +887,12 @@ export type Preferences = {
   remoteUseTailscale: boolean
 
   enabledFeatures: Record<FeatureId, boolean>
+  /** Start/Stop act on ai-memory's background service when the build has one. Default 'service'. */
+  aiMemoryServerControl: AiMemoryServerControl
   /** Roles and limits for delegated workers, sent to the orchestrator. */
   orchestration: OrchestrationSettings
+  // UI-only, so it stays out of `orchestration`, which is sent to the Rust core as-is.
+  workersOnScreen: boolean
   /** Playwright MCP: attach to the shared/pane browser, or launch its own. */
   playwrightBrowserMode: 'shared' | 'dedicated'
   /** Only used when playwrightBrowserMode is 'dedicated'. */
@@ -906,8 +923,6 @@ export type Preferences = {
   workspaceGridLayout?: GridLayout
   /** Most recently saved custom layouts for the workspace. */
   workspaceGridLayoutHistory?: GridLayoutHistoryEntry[]
-
-  nativeTerminalMacos?: boolean
   /**
    * Absolute path to the binary plain shell tabs spawn. Null keeps the per-platform auto-detect
    * (`pwsh` → `powershell` on Windows, `$SHELL` elsewhere).
@@ -920,8 +935,8 @@ export type Preferences = {
   // Default false keeps scrolling and searching with the pane in the classic renderer.
   claudeFullscreen?: boolean
   /**
-   * v3 — perfil de heap do Node.js para agentes (Claude, Codex, OpenCode).
-   * Injeta --max-old-space-size e UV_THREADPOOL_SIZE no ambiente do PTY.
+   * v3: Node.js heap profile for agents (Claude, Codex, OpenCode).
+   * Injects --max-old-space-size and UV_THREADPOOL_SIZE into the PTY environment.
    */
   nodeHeapProfile?: 'conservative' | 'balanced' | 'performance'
 
@@ -1062,6 +1077,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   remoteReadOnly: true,
   remoteAllowShellInput: false,
   remoteUseTailscale: false,
+  aiMemoryServerControl: 'service',
   enabledFeatures: {
     browser: true,
     graphify: true,
@@ -1088,6 +1104,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
       preferredProvider: null,
     },
   },
+  workersOnScreen: false,
   playwrightBrowserMode: 'shared',
   playwrightDedicatedHeadless: false,
   todoStoragePath: '',
@@ -1162,15 +1179,15 @@ export const GROUP_COLORS = [
 
 export const PROVIDER_MODELS: Record<BuiltinAgentType, { id: string; label: string }[]> = {
   claude: [
-    { id: 'claude-3-7-sonnet', label: 'Claude 3.7 Sonnet (Padrão)' },
+    { id: 'claude-3-7-sonnet', label: 'Claude 3.7 Sonnet (Default)' },
     { id: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' },
     { id: 'claude-3-5-haiku', label: 'Claude 3.5 Haiku' },
     { id: 'claude-3-opus', label: 'Claude 3 Opus' },
   ],
   codex: [
-    { id: 'gpt-4o', label: 'GPT-4o (Padrão)' },
-    { id: 'o3-mini', label: 'o3-mini (Raciocínio)' },
-    { id: 'o1', label: 'o1 (Avançado)' },
+    { id: 'gpt-4o', label: 'GPT-4o (Default)' },
+    { id: 'o3-mini', label: 'o3-mini (Reasoning)' },
+    { id: 'o1', label: 'o1 (Advanced)' },
     { id: 'gpt-4o-mini', label: 'GPT-4o mini' },
   ],
   copilot: [],
@@ -1178,13 +1195,13 @@ export const PROVIDER_MODELS: Record<BuiltinAgentType, { id: string; label: stri
   // hardcoded here — discovery fills the picker.
   cursor: [],
   opencode: [
-    { id: 'deepseek/deepseek-r1', label: 'DeepSeek R1 (Raciocínio)' },
+    { id: 'deepseek/deepseek-r1', label: 'DeepSeek R1 (Reasoning)' },
     { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3' },
     { id: 'qwen/qwen-2.5-coder-32b', label: 'Qwen 2.5 Coder 32B' },
     { id: 'meta-llama/llama-3.3-70b', label: 'Llama 3.3 70B' },
   ],
   antigravity: [
-    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Padrão)' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro (Default)' },
     { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
     { id: 'claude-3.7-sonnet', label: 'Claude 3.7 Sonnet' },
   ],
@@ -1194,7 +1211,7 @@ export const PROVIDER_MODELS: Record<BuiltinAgentType, { id: string; label: stri
   ],
   freebuff: [{ id: 'freebuff-auto', label: 'Freebuff Auto' }],
   kiro: [
-    { id: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5 (Padrão)' },
+    { id: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5 (Default)' },
     { id: 'claude-haiku-4.5', label: 'Claude Haiku 4.5' },
   ],
   // Kimi Code uses the account default model established at login, so nothing is
@@ -1203,7 +1220,7 @@ export const PROVIDER_MODELS: Record<BuiltinAgentType, { id: string; label: stri
   // Grok Build and Codewhale expose live model lists via their CLIs; discovery fills the picker.
   grok: [],
   codewhale: [],
-  shell: [{ id: 'default', label: 'Shell Padrão' }],
+  shell: [{ id: 'default', label: 'Default shell' }],
   wsl: [{ id: 'default', label: 'WSL' }],
 }
 
@@ -1282,6 +1299,7 @@ export type McpServerRecord = {
   sourceKind: McpSourceKind
   sourcePath: string
   managedByImport: string | null
+  managedByAlethe: boolean
 }
 
 export type McpAgentSnapshot = {
@@ -1289,6 +1307,7 @@ export type McpAgentSnapshot = {
   scope: McpScope
   sources: McpSourceState[]
   servers: McpServerRecord[]
+  installed: boolean
 }
 
 export type ToolingEnvKey = {

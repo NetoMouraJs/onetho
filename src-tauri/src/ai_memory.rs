@@ -1,9 +1,10 @@
 //! ai-memory: long-term memory for the agents Alethe launches.
 //!
 //! Two halves. The older one answers queries: `ai_memory_detect` finds the binary and health-checks
-//! its loopback endpoint, and the three config writers register its MCP server per agent — Claude
-//! through an ephemeral `--mcp-config` so nothing is left pointing at a dead endpoint, Codex and
-//! OpenCode through config files in the repository. `useXtermSession` calls them at launch.
+//! its loopback endpoint, and Claude terminals get its MCP server through an ephemeral
+//! `--mcp-config` so nothing is left pointing at a dead endpoint. Codex and OpenCode use the user's
+//! own global configuration; `ai_memory_project_config_cleanup` only removes the in-repo entries
+//! earlier versions wrote. `useXtermSession` calls both at launch.
 //!
 //! The newer one manages the service itself — which release to fetch for this machine, and the
 //! `serve` child — shaped after `router9.rs`, which does the same job for 9router.
@@ -32,8 +33,6 @@ pub fn release_asset(os: &str, arch: &str) -> Option<ReleaseAsset> {
         ("windows", "x86_64") => "ai-memory-windows-x86_64.zip",
         ("linux", "x86_64") => "ai-memory-linux-x86_64.tar.gz",
         ("linux", "aarch64") => "ai-memory-linux-aarch64.tar.gz",
-        ("macos", "x86_64") => "ai-memory-macos-x86_64.tar.gz",
-        ("macos", "aarch64") => "ai-memory-macos-aarch64.tar.gz",
         _ => return None,
     };
     let url = format!("{RELEASES}/v{AI_MEMORY_VERSION}/{file}");
@@ -87,15 +86,17 @@ fn installed_binary() -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
-// Prefer explicit, managed, and resolved binaries before the bare command.
+// Prefer explicit, then the person's own copy, then the managed one, before the bare command. A
+// copy the person installed keeps its own data directory; preferring the managed copy would start
+// a second memory next to it.
 pub fn pick_command(
     managed: Option<String>,
     explicit: Option<String>,
     installed: Option<String>,
 ) -> String {
     explicit
-        .or(managed)
         .or(installed)
+        .or(managed)
         .unwrap_or_else(|| DEFAULT_COMMAND.to_string())
 }
 
@@ -112,6 +113,8 @@ pub struct AiMemoryStatus {
     managed: bool,
     /// Upstream publishes a build for this machine. False on Windows ARM64.
     supported: bool,
+    /// What the build reports in `ai-memory capabilities --json`; all off for builds without it.
+    capabilities: AiMemoryCapabilities,
     /// The server behind `endpoint`, if one is running, is the child Alethe itself started.
     ///
     /// This has to come from the tracked child handle, not from anything a screen remembers: the
@@ -186,11 +189,17 @@ fn probe_version_with_timeout(probe: Command, timeout: Duration) -> Option<Strin
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let stdout = child.stdout.take().expect("piped version stdout");
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let result = stdout.take(MAX_VERSION_OUTPUT_BYTES).read_to_end(&mut bytes);
+        let result = stdout
+            .take(MAX_VERSION_OUTPUT_BYTES)
+            .read_to_end(&mut bytes);
         let _ = tx.send(result.map(|_| bytes));
     });
     let status = loop {
@@ -349,16 +358,198 @@ pub fn ai_memory_detect(
         .map(|mut guard| matches!(guard.as_mut().map(|child| child.try_wait()), Some(Ok(None))))
         .unwrap_or(false);
 
+    let capabilities = if installed {
+        capabilities_of(&cmd, version.as_deref())
+    } else {
+        AiMemoryCapabilities::default()
+    };
+
     Ok(AiMemoryStatus {
         installed,
         running,
         managed: managed.as_deref() == Some(cmd.as_str()),
         supported: release_asset(std::env::consts::OS, std::env::consts::ARCH).is_some(),
+        capabilities,
         command: cmd,
         endpoint: DEFAULT_ENDPOINT.to_string(),
         version,
         ours,
     })
+}
+
+/// What an ai-memory build reports in `ai-memory capabilities --json` (the OwnerCode build has
+/// it; upstream does not, and gets all of it off).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMemoryCapabilities {
+    /// Workers neither read nor leave the user's handoff, and reviewer/QA workers get no recall
+    /// (`AI_MEMORY_HOOK_INJECT` with `no-handoff` and `none`).
+    worker_contract: bool,
+    /// Captured worker sessions carry their role (`AI_MEMORY_SESSION_ROLE`).
+    session_roles: bool,
+    /// Captured worker sessions carry the job label (`AI_MEMORY_SESSION_LABEL`).
+    session_label: bool,
+    /// The build's own name, e.g. `ownercode`.
+    build: Option<String>,
+    /// Where the build comes from; only an `https://github.com/` address is kept.
+    repository: Option<String>,
+    /// The build runs as its own background service that `ai-memory service start|stop|status`
+    /// controls.
+    service_control: bool,
+}
+
+/// The capabilities of `cmd`. Cached per binary and version, so a terminal launch does not start
+/// another process each time.
+fn capabilities_of(cmd: &str, version: Option<&str>) -> AiMemoryCapabilities {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), AiMemoryCapabilities>>> =
+        OnceLock::new();
+    let key = (cmd.to_string(), version.unwrap_or_default().to_string());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return known;
+    }
+    let mut probe = Command::new(cmd);
+    probe.args(["capabilities", "--json"]);
+    hide_console(&mut probe);
+    let capabilities = probe_version_with_timeout(probe, VERSION_PROBE_TIMEOUT)
+        .map(|output| parse_capabilities(&output))
+        .unwrap_or_default();
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, capabilities.clone());
+    }
+    capabilities
+}
+
+fn parse_capabilities(output: &str) -> AiMemoryCapabilities {
+    let Ok(value) = serde_json::from_str::<Value>(output) else {
+        return AiMemoryCapabilities::default();
+    };
+    let strings = |key: &str| -> Vec<String> {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let levels = strings("hook_inject_env");
+    AiMemoryCapabilities {
+        worker_contract: levels.iter().any(|level| level == "none")
+            && levels.iter().any(|level| level == "no-handoff"),
+        session_roles: !strings("session_role_env").is_empty(),
+        session_label: value.get("session_label_env").and_then(Value::as_bool) == Some(true),
+        build: text("build"),
+        repository: text("repository").filter(|url| url.starts_with("https://github.com/")),
+        service_control: value.get("service_control").and_then(Value::as_bool) == Some(true),
+    }
+}
+
+/// What `ai-memory service status --json` reports about the build's background service.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMemoryService {
+    /// The service's supervisor and server are running.
+    running: bool,
+    /// Something answers on the service's URL. With `running` false, that is another server.
+    responding: bool,
+    server_url: Option<String>,
+}
+
+fn parse_service_status(output: &str) -> Option<AiMemoryService> {
+    let value = serde_json::from_str::<Value>(output).ok()?;
+    Some(AiMemoryService {
+        running: value.get("running")?.as_bool()?,
+        responding: value.get("responding").and_then(Value::as_bool).unwrap_or(false),
+        server_url: value.get("server_url").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+/// `service start` waits up to 30 s for the server and `service stop` up to 10 s before forcing it.
+const SERVICE_ACTION_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Runs `ai-memory service <action>` and returns whether it succeeded. Output is not read: the
+/// service outlives the call, and a pipe it inherited would never close.
+fn run_service_action(cmd: &str, data_dir: Option<&str>, action: &str) -> Result<bool, String> {
+    let mut child = base_command(cmd, data_dir)
+        .args(["service", action])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ai_memory_spawn:{e}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) if started.elapsed() < SERVICE_ACTION_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("ai_memory_service_timeout".to_string());
+            }
+        }
+    }
+}
+
+fn service_status_of(cmd: &str, data_dir: Option<&str>) -> Option<AiMemoryService> {
+    let mut probe = base_command(cmd, data_dir);
+    probe.args(["service", "status", "--json"]);
+    probe_version_with_timeout(probe, VERSION_PROBE_TIMEOUT).and_then(|out| parse_service_status(&out))
+}
+
+/// The background service of a build that has one; `None` when the build has no service control
+/// or did not answer.
+#[tauri::command]
+pub async fn ai_memory_service_status(app: AppHandle) -> Result<Option<AiMemoryService>, String> {
+    let (cmd, data_dir) = command_for(&app, None);
+    tokio::task::spawn_blocking(move || service_status_of(&cmd, data_dir.as_deref()))
+        .await
+        .map_err(|e| format!("ai_memory_service_status:{e}"))
+}
+
+/// Starts the build's background service, which outlives Alethe. Fails with
+/// `ai_memory_port_in_use` when another server holds the service's address.
+#[tauri::command]
+pub async fn ai_memory_service_start(app: AppHandle) -> Result<(), String> {
+    let (cmd, data_dir) = command_for(&app, None);
+    tokio::task::spawn_blocking(move || {
+        if run_service_action(&cmd, data_dir.as_deref(), "start")? {
+            return Ok(());
+        }
+        match service_status_of(&cmd, data_dir.as_deref()) {
+            Some(service) if !service.running && service.responding => {
+                Err("ai_memory_port_in_use".to_string())
+            }
+            _ => Err("ai_memory_service_failed".to_string()),
+        }
+    })
+    .await
+    .map_err(|e| format!("ai_memory_service_start:{e}"))?
+}
+
+/// Stops the build's background service. Every agent on the machine loses ai-memory until it is
+/// started again or the user logs in again.
+#[tauri::command]
+pub async fn ai_memory_service_stop(app: AppHandle) -> Result<(), String> {
+    let (cmd, data_dir) = command_for(&app, None);
+    tokio::task::spawn_blocking(move || {
+        if run_service_action(&cmd, data_dir.as_deref(), "stop")? {
+            Ok(())
+        } else {
+            Err("ai_memory_service_failed".to_string())
+        }
+    })
+    .await
+    .map_err(|e| format!("ai_memory_service_stop:{e}"))?
 }
 
 fn endpoint_alive(endpoint: &str) -> bool {
@@ -384,19 +575,136 @@ pub fn ai_memory_mcp_config_path(app: AppHandle, repo: String) -> Result<String,
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Removes the ai-memory MCP entries earlier Onetho versions wrote into a repository's
+/// `.codex/config.toml` and `opencode.json`. Codex and OpenCode now use the user's own global
+/// ai-memory configuration, which a project entry would override. Only an entry identical to what
+/// Onetho generated is removed; anything edited by hand is left alone. A file left with nothing of
+/// its own is deleted.
 #[tauri::command]
-pub fn ai_memory_opencode_config_write(app: AppHandle, repo: String) -> Result<(), String> {
+pub fn ai_memory_project_config_cleanup(repo: String) -> Result<(), String> {
+    let root = repository_root(&repo)?;
     let _guard = crate::provider_common::opencode_json_lock()
         .lock()
         .map_err(|_| "opencode.json lock poisoned".to_string())?;
-    let root = repository_root(&repo)?;
-    let path = root.join("opencode.json");
+    cleanup_codex_config(&root.join(".codex").join("config.toml"))?;
+    cleanup_opencode_config(&root.join("opencode.json"))
+}
 
+/// Sets up ai-memory for a Codex or OpenCode terminal about to open in `repo`, and returns the
+/// launch arguments it needs.
+///
+/// A person who registered ai-memory in their own global config keeps it untouched: the terminal
+/// gets nothing, and only the in-repo entries earlier versions wrote are removed. Otherwise, with
+/// the feature on, Codex gets the server through `-c` overrides (nothing written to the repo), and
+/// OpenCode, which has no documented launch override, gets it in the repo's `opencode.json`, kept
+/// out of `git status` through `info/exclude`. Both use the bridge with `--no-session-id`, the form
+/// a client other than Claude Code needs.
+#[tauri::command]
+pub fn ai_memory_terminal_setup(
+    app: AppHandle,
+    repo: String,
+    agent: String,
+    enabled: bool,
+) -> Result<Vec<String>, String> {
+    let configure = enabled
+        && match agent.as_str() {
+            "codex" => !codex_global_has_entry(),
+            "opencode" => !opencode_global_has_entry(),
+            _ => return Ok(Vec::new()),
+        };
+    if !configure {
+        ai_memory_project_config_cleanup(repo)?;
+        return Ok(Vec::new());
+    }
+    let (cmd, data_dir) = command_for(&app, None);
+    let transport = transport_for(major_version(&cmd), cmd, data_dir);
+    if agent == "opencode" {
+        ai_memory_opencode_config_write(&repo, &transport)?;
+        return Ok(Vec::new());
+    }
+    ai_memory_project_config_cleanup(repo)?;
+    Ok(codex_override_args(DEFAULT_PORT, &transport))
+}
+
+/// A TOML string that survives a Windows command line untouched: a literal string (no quotes or
+/// backslashes to escape) whenever the value allows one.
+fn toml_literal(value: &str) -> String {
+    if value.contains('\'') || value.contains('\n') {
+        toml_string(value)
+    } else {
+        format!("'{value}'")
+    }
+}
+
+/// `-c` overrides that register ai-memory for one Codex launch.
+fn codex_override_args(port: u16, transport: &McpTransport) -> Vec<String> {
+    match transport {
+        McpTransport::Http => vec![
+            "-c".to_string(),
+            format!("mcp_servers.{MCP_KEY}.url={}", toml_literal(&mcp_url(port))),
+        ],
+        McpTransport::Bridge { command, data_dir } => {
+            let args = bridge_args(data_dir.as_deref(), port, &["--no-session-id"])
+                .iter()
+                .map(|arg| toml_literal(arg))
+                .collect::<Vec<_>>()
+                .join(",");
+            vec![
+                "-c".to_string(),
+                format!("mcp_servers.{MCP_KEY}.command={}", toml_literal(command)),
+                "-c".to_string(),
+                format!("mcp_servers.{MCP_KEY}.args=[{args}]"),
+            ]
+        }
+    }
+}
+
+/// Whether the person's global Codex config already registers ai-memory (any form, enabled or not).
+fn codex_global_has_entry() -> bool {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs_next::home_dir().map(|home| home.join(".codex")));
+    let Some(raw) = home.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+    else {
+        return false;
+    };
+    codex_config_has_entry(&raw)
+}
+
+fn codex_config_has_entry(raw: &str) -> bool {
+    raw.parse::<toml_edit::DocumentMut>()
+        .ok()
+        .and_then(|doc| doc.get("mcp_servers")?.get(MCP_KEY).map(|_| ()))
+        .is_some()
+}
+
+/// Whether the person's global OpenCode config already registers ai-memory. The file may be JSONC,
+/// so this looks for the key rather than parsing it.
+fn opencode_global_has_entry() -> bool {
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs_next::home_dir().map(|home| home.join(".config")));
+    let Some(dir) = config_home.map(|home| home.join("opencode")) else {
+        return false;
+    };
+    ["opencode.json", "opencode.jsonc"].iter().any(|name| {
+        std::fs::read_to_string(dir.join(name))
+            .is_ok_and(|raw| raw.contains(&format!("\"{MCP_KEY}\"")))
+    })
+}
+
+/// Writes Onetho's ai-memory entry into the repo's `opencode.json`, replacing an earlier one.
+fn ai_memory_opencode_config_write(repo: &str, transport: &McpTransport) -> Result<(), String> {
+    let _guard = crate::provider_common::opencode_json_lock()
+        .lock()
+        .map_err(|_| "opencode.json lock poisoned".to_string())?;
+    let root = repository_root(repo)?;
+    let path = root.join("opencode.json");
     let mut config: serde_json::Map<String, Value> = if path.is_file() {
         let raw = std::fs::read_to_string(&path).map_err(|e| format!("read_failed:{e}"))?;
         match serde_json::from_str::<Value>(&raw) {
             Ok(Value::Object(map)) => map,
-
+            // Not ours to rewrite when it does not parse as plain JSON.
             _ => return Ok(()),
         }
     } else {
@@ -407,64 +715,159 @@ pub fn ai_memory_opencode_config_write(app: AppHandle, repo: String) -> Result<(
         );
         map
     };
-
+    let entry = opencode_mcp_entry(DEFAULT_PORT, transport);
     let mcp = config
         .entry("mcp".to_string())
         .or_insert_with(|| Value::Object(serde_json::Map::new()));
-    if let Value::Object(mcp_map) = mcp {
-        mcp_map.insert(
-            MCP_KEY.to_string(),
-            opencode_mcp_entry(DEFAULT_PORT, &mcp_transport(&app)),
-        );
+    if let Value::Object(mcp) = mcp {
+        if mcp.get(MCP_KEY) == Some(&entry) {
+            return Ok(());
+        }
+        mcp.insert(MCP_KEY.to_string(), entry);
     }
-
     let body = serde_json::to_string_pretty(&Value::Object(config)).map_err(|e| e.to_string())?;
+    let _ = crate::orchestrator_core::exclude_locally(&root, "/opencode.json");
     std::fs::write(&path, body).map_err(|e| format!("write_failed:{e}"))
 }
 
-#[tauri::command]
-pub fn ai_memory_codex_config_write(app: AppHandle, repo: String) -> Result<(), String> {
-    let root = repository_root(&repo)?;
-    let codex_dir = root.join(".codex");
-    std::fs::create_dir_all(&codex_dir).map_err(|e| format!("mkdir_failed:{e}"))?;
-    let path = codex_dir.join("config.toml");
-
-    let existing = if path.is_file() {
-        std::fs::read_to_string(&path).map_err(|e| format!("read_failed:{e}"))?
-    } else {
-        String::new()
+fn cleanup_codex_config(path: &Path) -> Result<(), String> {
+    let Ok(existing) = std::fs::read_to_string(path) else {
+        return Ok(());
     };
-
-    let header = format!("[mcp_servers.{MCP_KEY}]");
-    // The pre-fix writer quoted the key (`[mcp_servers."ai-memory"]`), which is unnecessary — a bare
-    // `ai-memory` is a valid TOML key — but still has to be recognised and stripped here too, so an
-    // upgrade replaces the old `command`/`args` section instead of leaving it behind next to the new
-    // `url` one.
-    let legacy_header = format!("[mcp_servers.\"{MCP_KEY}\"]");
-    let mut kept_lines: Vec<&str> = Vec::new();
-    let mut skipping = false;
-    for line in existing.lines() {
-        let trimmed = line.trim();
-        if trimmed == header || trimmed == legacy_header {
-            skipping = true;
-            continue;
+    let Some(body) = strip_generated_codex_entry(&existing) else {
+        return Ok(());
+    };
+    if body.trim().is_empty() {
+        std::fs::remove_file(path).map_err(|e| format!("remove_failed:{e}"))?;
+        if let Some(dir) = path.parent() {
+            // Only succeeds when the folder is empty, which is the only case it should go.
+            let _ = std::fs::remove_dir(dir);
         }
-        if skipping && trimmed.starts_with('[') {
-            skipping = false;
-        }
-        if !skipping {
-            kept_lines.push(line);
-        }
+        return Ok(());
     }
-    let mut body = kept_lines.join("\n");
-    if !body.is_empty() && !body.ends_with('\n') {
+    std::fs::write(path, body).map_err(|e| format!("write_failed:{e}"))
+}
+
+/// The config without Onetho's ai-memory section, or `None` when there is no such section or it is
+/// not exactly what Onetho wrote.
+fn strip_generated_codex_entry(existing: &str) -> Option<String> {
+    let header = format!("[mcp_servers.{MCP_KEY}]");
+    let legacy_header = format!("[mcp_servers.\"{MCP_KEY}\"]");
+    let lines: Vec<&str> = existing.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| line.trim() == header || line.trim() == legacy_header)?;
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim().starts_with('['))
+        .map_or(lines.len(), |offset| start + 1 + offset);
+    let section: Vec<&str> = lines[start + 1..end]
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if !generated_codex_candidates(&section)
+        .iter()
+        .any(|block| block.lines().skip(1).eq(section.iter().copied()))
+    {
+        return None;
+    }
+    // The writer put one blank line before its section; take it out with the section.
+    let cut_from = if start > 0 && lines[start - 1].trim().is_empty() {
+        start - 1
+    } else {
+        start
+    };
+    let mut kept: Vec<&str> = lines[..cut_from].to_vec();
+    kept.extend_from_slice(&lines[end..]);
+    let mut body = kept.join("\n");
+    if !body.is_empty() {
         body.push('\n');
     }
+    Some(body)
+}
 
-    body.push('\n');
-    body.push_str(&codex_mcp_block(DEFAULT_PORT, &mcp_transport(&app)));
+/// Every block Onetho could have written for a section with these lines: the HTTP form, and the
+/// bridge form for the command and data dir the section names.
+fn generated_codex_candidates(section: &[&str]) -> Vec<String> {
+    let mut candidates = vec![codex_mcp_block(DEFAULT_PORT, &McpTransport::Http)];
+    let value_of = |key: &str| {
+        section.iter().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == key).then(|| value.trim().parse::<toml_edit::Value>().ok())?
+        })
+    };
+    let command = value_of("command").and_then(|value| value.as_str().map(str::to_string));
+    let args: Option<Vec<String>> = value_of("args").and_then(|value| {
+        value
+            .as_array()?
+            .iter()
+            .map(|arg| arg.as_str().map(str::to_string))
+            .collect()
+    });
+    if let (Some(command), Some(args)) = (command, args) {
+        let data_dir = match args.as_slice() {
+            [flag, dir, ..] if flag == "--data-dir" => Some(dir.clone()),
+            _ => None,
+        };
+        candidates.push(codex_mcp_block(
+            DEFAULT_PORT,
+            &McpTransport::Bridge { command, data_dir },
+        ));
+    }
+    candidates
+}
 
-    std::fs::write(&path, body).map_err(|e| format!("write_failed:{e}"))
+fn cleanup_opencode_config(path: &Path) -> Result<(), String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let Ok(Value::Object(mut config)) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    let Some(Value::Object(mcp)) = config.get_mut("mcp") else {
+        return Ok(());
+    };
+    let Some(entry) = mcp.get(MCP_KEY) else {
+        return Ok(());
+    };
+    if !is_generated_opencode_entry(entry) {
+        return Ok(());
+    }
+    mcp.remove(MCP_KEY);
+    if mcp.is_empty() {
+        config.remove("mcp");
+    }
+    let only_schema = config.keys().all(|key| key == "$schema");
+    if only_schema {
+        return std::fs::remove_file(path).map_err(|e| format!("remove_failed:{e}"));
+    }
+    let body = serde_json::to_string_pretty(&Value::Object(config)).map_err(|e| e.to_string())?;
+    std::fs::write(path, body).map_err(|e| format!("write_failed:{e}"))
+}
+
+fn is_generated_opencode_entry(entry: &Value) -> bool {
+    if *entry == opencode_mcp_entry(DEFAULT_PORT, &McpTransport::Http) {
+        return true;
+    }
+    let Some(argv) = entry.get("command").and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(command) = argv.first().and_then(Value::as_str) else {
+        return false;
+    };
+    let data_dir = match (argv.get(1).and_then(Value::as_str), argv.get(2)) {
+        (Some("--data-dir"), Some(dir)) => dir.as_str().map(str::to_string),
+        _ => None,
+    };
+    *entry
+        == opencode_mcp_entry(
+            DEFAULT_PORT,
+            &McpTransport::Bridge {
+                command: command.to_string(),
+                data_dir,
+            },
+        )
 }
 
 use std::io::Read;
@@ -501,7 +904,10 @@ pub fn extract_tar_gz_bounded(
     std::fs::create_dir_all(destination).map_err(|e| format!("mkdir_failed:{e}"))?;
     let mut entry_count: usize = 0;
     let mut written: u64 = 0;
-    for entry in archive.entries().map_err(|e| format!("tar_read_failed:{e}"))? {
+    for entry in archive
+        .entries()
+        .map_err(|e| format!("tar_read_failed:{e}"))?
+    {
         entry_count += 1;
         if entry_count > max_entries {
             return Err("tar_too_many_entries".to_string());
@@ -566,8 +972,15 @@ pub struct Counts {
 pub fn parse_counts(stdout: &str) -> Counts {
     let mut counts = Counts::default();
     for line in stdout.lines() {
-        let Some((label, rest)) = line.trim().split_once(':') else { continue };
-        let Some(value) = rest.trim().split_whitespace().next().and_then(|v| v.parse().ok()) else {
+        let Some((label, rest)) = line.trim().split_once(':') else {
+            continue;
+        };
+        let Some(value) = rest
+            .trim()
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.parse().ok())
+        else {
             continue;
         };
         match label.trim() {
@@ -602,7 +1015,9 @@ pub(crate) fn command_for(app: &AppHandle, explicit: Option<String>) -> (String,
     let managed = managed_binary(app);
     let cmd = pick_command(managed.clone(), explicit, installed_binary());
     let data_dir = if managed.as_deref() == Some(cmd.as_str()) {
-        managed_data_dir(app).ok().map(|d| d.to_string_lossy().to_string())
+        managed_data_dir(app)
+            .ok()
+            .map(|d| d.to_string_lossy().to_string())
     } else {
         None
     };
@@ -661,7 +1076,10 @@ pub(crate) fn invalidate_hook_config_cache() {
 pub fn hook_config(app: &AppHandle, port: u16) -> Result<Value, String> {
     let (cmd, data_dir) = command_for(app, None);
     let key: HookConfigKey = (cmd.clone(), data_dir.clone(), port);
-    if let Some(cached) = hook_config_cache().lock().ok().and_then(|cache| cache.get(&key).cloned())
+    if let Some(cached) = hook_config_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned())
     {
         return Ok(cached);
     }
@@ -696,7 +1114,9 @@ pub fn hook_config(app: &AppHandle, port: u16) -> Result<Value, String> {
 
     let stdout = String::from_utf8_lossy(&bytes);
     // The command prints comment lines before the JSON body.
-    let start = stdout.find('{').ok_or_else(|| "ai_memory_hooks_no_json".to_string())?;
+    let start = stdout
+        .find('{')
+        .ok_or_else(|| "ai_memory_hooks_no_json".to_string())?;
     let parsed: Value = serde_json::from_str(stdout[start..].trim())
         .map_err(|e| format!("ai_memory_hooks_bad_json:{e}"))?;
     let hooks = parsed
@@ -888,16 +1308,18 @@ mod tests {
         let script = "[Console]::Out.Write('ai-memory 3.1.1')";
         #[cfg(not(windows))]
         let script = "printf 'ai-memory 3.1.1'";
+        // Cold PowerShell on CI can exceed the production 3s probe budget.
         assert_eq!(
-            probe_version_with_timeout(version_probe_command(script), VERSION_PROBE_TIMEOUT),
+            probe_version_with_timeout(version_probe_command(script), Duration::from_secs(30)),
             Some("ai-memory 3.1.1".to_string())
         );
     }
 
     #[test]
     fn version_probe_rejects_unsuccessful_commands() {
+        // Same Windows cold-start allowance as the successful probe test above.
         assert_eq!(
-            probe_version_with_timeout(version_probe_command("exit 1"), VERSION_PROBE_TIMEOUT),
+            probe_version_with_timeout(version_probe_command("exit 1"), Duration::from_secs(30)),
             None
         );
     }
@@ -919,7 +1341,7 @@ mod tests {
     #[test]
     fn version_probe_preserves_success_with_empty_output() {
         assert_eq!(
-            probe_version_with_timeout(version_probe_command("exit 0"), VERSION_PROBE_TIMEOUT),
+            probe_version_with_timeout(version_probe_command("exit 0"), Duration::from_secs(30)),
             Some(String::new())
         );
     }
@@ -938,7 +1360,6 @@ mod tests {
         assert!(started.elapsed() < VERSION_PROBE_TIMEOUT);
     }
 
-
     // `hook_config` itself needs a real `AppHandle` (no mock-app pattern exists in this codebase),
     // so the process-spawning and timeout parts of it are verified by reading, not by a test here.
     // The cache it consults, however, is reachable on its own. All its properties are asserted in one
@@ -949,23 +1370,33 @@ mod tests {
     #[test]
     fn the_hook_config_cache_is_keyed_by_command_and_data_dir_and_persists_until_an_install_invalidates_it(
     ) {
-        let profile_a: HookConfigKey =
-            ("/profile-a/ai-memory".into(), Some("/profile-a/ai-memory-data".into()), 65001);
+        let profile_a: HookConfigKey = (
+            "/profile-a/ai-memory".into(),
+            Some("/profile-a/ai-memory-data".into()),
+            65001,
+        );
         // Same port as `profile_a`, different command and data directory: a cache keyed by port
         // alone would collide with the entry below and hand profile B's terminals profile A's hooks.
-        let profile_b_same_port: HookConfigKey =
-            ("/profile-b/ai-memory".into(), Some("/profile-b/ai-memory-data".into()), 65001);
+        let profile_b_same_port: HookConfigKey = (
+            "/profile-b/ai-memory".into(),
+            Some("/profile-b/ai-memory-data".into()),
+            65001,
+        );
 
-        assert!(hook_config_cache().lock().unwrap().get(&profile_a).is_none());
+        assert!(hook_config_cache()
+            .lock()
+            .unwrap()
+            .get(&profile_a)
+            .is_none());
 
         hook_config_cache()
             .lock()
             .unwrap()
             .insert(profile_a.clone(), serde_json::json!({ "Stop": [] }));
-        hook_config_cache()
-            .lock()
-            .unwrap()
-            .insert(profile_b_same_port.clone(), serde_json::json!({ "Stop": ["b"] }));
+        hook_config_cache().lock().unwrap().insert(
+            profile_b_same_port.clone(),
+            serde_json::json!({ "Stop": ["b"] }),
+        );
 
         // A fresh call to the accessor still sees both inserts: it is the same static map, and the
         // two profiles do not collide despite sharing a port.
@@ -974,7 +1405,11 @@ mod tests {
             Some(serde_json::json!({ "Stop": [] })),
         );
         assert_eq!(
-            hook_config_cache().lock().unwrap().get(&profile_b_same_port).cloned(),
+            hook_config_cache()
+                .lock()
+                .unwrap()
+                .get(&profile_b_same_port)
+                .cloned(),
             Some(serde_json::json!({ "Stop": ["b"] })),
         );
 
@@ -983,11 +1418,19 @@ mod tests {
         // install, which may no longer be the one it resolves to now.
         invalidate_hook_config_cache();
         assert!(
-            hook_config_cache().lock().unwrap().get(&profile_a).is_none(),
+            hook_config_cache()
+                .lock()
+                .unwrap()
+                .get(&profile_a)
+                .is_none(),
             "the entry must not survive an install",
         );
         assert!(
-            hook_config_cache().lock().unwrap().get(&profile_b_same_port).is_none(),
+            hook_config_cache()
+                .lock()
+                .unwrap()
+                .get(&profile_b_same_port)
+                .is_none(),
             "the entry must not survive an install",
         );
         assert!(
@@ -1021,7 +1464,10 @@ mod tests {
     fn codex_gets_a_bare_url_under_its_own_unquoted_table_header() {
         let block = codex_mcp_block(49374, &McpTransport::Http);
         assert!(block.contains("[mcp_servers.ai-memory]"), "{block}");
-        assert!(block.contains("url = \"http://127.0.0.1:49374/mcp\""), "{block}");
+        assert!(
+            block.contains("url = \"http://127.0.0.1:49374/mcp\""),
+            "{block}"
+        );
         assert!(!block.contains("command"), "{block}");
         assert!(!block.contains("args"), "{block}");
     }
@@ -1031,6 +1477,206 @@ mod tests {
             command: "/opt/bin/ai-memory".into(),
             data_dir: data_dir.map(str::to_string),
         }
+    }
+
+    /// Reads the `-c key=value` overrides back the way Codex does: each value is TOML.
+    fn overrides_as_toml(args: &[String]) -> toml_edit::DocumentMut {
+        let pairs: Vec<&String> = args.iter().skip(1).step_by(2).collect();
+        assert!(args.iter().step_by(2).all(|flag| flag == "-c"), "{args:?}");
+        pairs
+            .iter()
+            .map(|pair| pair.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .parse()
+            .expect("overrides parse as TOML")
+    }
+
+    #[test]
+    fn codex_gets_the_bridge_without_a_session_id_through_overrides() {
+        let transport = McpTransport::Bridge {
+            command: r"C:\Program Files\ai-memory\ai-memory.exe".into(),
+            data_dir: Some(r"C:\Users\me\AppData\Local\ai-memory".into()),
+        };
+        let args = codex_override_args(DEFAULT_PORT, &transport);
+        assert!(args.iter().all(|arg| !arg.contains('"')), "{args:?}");
+        let doc = overrides_as_toml(&args);
+        let entry = &doc["mcp_servers"][MCP_KEY];
+        assert_eq!(entry["command"].as_str(), Some(r"C:\Program Files\ai-memory\ai-memory.exe"));
+        let argv: Vec<&str> = entry["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|arg| arg.as_str())
+            .collect();
+        assert_eq!(
+            argv,
+            [
+                "--data-dir",
+                r"C:\Users\me\AppData\Local\ai-memory",
+                "mcp-bridge",
+                "--no-session-id",
+                "--server-url",
+                "http://127.0.0.1:49374/mcp"
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_gets_the_url_through_an_override_on_2x() {
+        let doc = overrides_as_toml(&codex_override_args(DEFAULT_PORT, &McpTransport::Http));
+        assert_eq!(
+            doc["mcp_servers"][MCP_KEY]["url"].as_str(),
+            Some("http://127.0.0.1:49374/mcp")
+        );
+    }
+
+    #[test]
+    fn a_value_with_an_apostrophe_falls_back_to_a_basic_string() {
+        let value = r"C:\Users\o'neil\ai-memory.exe";
+        let doc: toml_edit::DocumentMut = format!("v = {}", toml_literal(value)).parse().unwrap();
+        assert_eq!(doc["v"].as_str(), Some(value));
+        assert_eq!(toml_literal(r"C:\a b"), r"'C:\a b'");
+    }
+
+    #[test]
+    fn a_global_codex_entry_in_any_form_counts() {
+        assert!(codex_config_has_entry("[mcp_servers.ai-memory]\ncommand = \"x\"\n"));
+        assert!(codex_config_has_entry("[mcp_servers.\"ai-memory\"]\nenabled = false\n"));
+        assert!(!codex_config_has_entry("[mcp_servers.other]\nurl = \"x\"\n"));
+        assert!(!codex_config_has_entry("not toml ["));
+    }
+
+    #[test]
+    fn the_ownercode_capabilities_are_read_whole() {
+        let fork = r#"{"build":"ownercode","repository":"https://github.com/NetoMouraJs/ai-memory","hook_inject_env":["all","no-handoff","none"],"session_role_env":["automation","builder","reviewer","qa"],"session_label_env":true,"service_control":true}"#;
+        assert_eq!(
+            parse_capabilities(fork),
+            AiMemoryCapabilities {
+                worker_contract: true,
+                session_roles: true,
+                session_label: true,
+                build: Some("ownercode".into()),
+                repository: Some("https://github.com/NetoMouraJs/ai-memory".into()),
+                service_control: true,
+            }
+        );
+    }
+
+    #[test]
+    fn the_service_status_tells_a_running_service_from_another_server() {
+        let ours = r#"{"running":true,"supervisor_pid":46364,"server_pid":66052,"responding":true,"server_url":"http://127.0.0.1:49374"}"#;
+        assert_eq!(
+            parse_service_status(ours),
+            Some(AiMemoryService {
+                running: true,
+                responding: true,
+                server_url: Some("http://127.0.0.1:49374".into()),
+            })
+        );
+        let other = parse_service_status(r#"{"running":false,"supervisor_pid":null,"server_pid":null,"responding":true,"server_url":"http://127.0.0.1:49374"}"#)
+            .expect("parsed");
+        assert!(!other.running && other.responding);
+        assert_eq!(parse_service_status("error: unrecognized subcommand 'service'"), None);
+        assert_eq!(parse_service_status(r#"{"responding":true}"#), None);
+    }
+
+    #[test]
+    fn missing_or_partial_capabilities_switch_features_off() {
+        let today = r#"{"hook_inject_env":["all","no-handoff","none"],"session_role_env":["qa"],"session_label_env":true}"#;
+        let parsed = parse_capabilities(today);
+        assert!(parsed.worker_contract && parsed.session_roles && parsed.session_label);
+        assert_eq!(parsed.build, None);
+        assert!(!parsed.service_control);
+        assert!(!parse_capabilities(r#"{"hook_inject_env":["all"]}"#).worker_contract);
+        assert_eq!(
+            parse_capabilities("error: unrecognized subcommand 'capabilities'"),
+            AiMemoryCapabilities::default()
+        );
+        let odd = parse_capabilities(r#"{"repository":"javascript:alert(1)"}"#);
+        assert_eq!(odd.repository, None);
+    }
+
+    /// A Codex config as earlier versions left it: the person's own content, then Onetho's block.
+    fn codex_config_with(block: &str) -> String {
+        format!("model = \"o3\"\n\n[mcp_servers.other]\nurl = \"http://x\"\n\n{block}")
+    }
+
+    #[test]
+    fn the_codex_entry_onetho_wrote_is_removed_and_the_rest_kept() {
+        for transport in [McpTransport::Http, bridge(None), bridge(Some("C:\\data dir"))] {
+            let existing = codex_config_with(&codex_mcp_block(DEFAULT_PORT, &transport));
+            let stripped = strip_generated_codex_entry(&existing).expect("generated entry");
+            assert_eq!(stripped, "model = \"o3\"\n\n[mcp_servers.other]\nurl = \"http://x\"\n");
+        }
+    }
+
+    #[test]
+    fn a_codex_entry_edited_by_hand_is_left_alone() {
+        let edited = codex_mcp_block(DEFAULT_PORT, &bridge(None)).replace(
+            "\"mcp-bridge\"",
+            "\"mcp-bridge\", \"--no-session-id\"",
+        );
+        assert!(strip_generated_codex_entry(&codex_config_with(&edited)).is_none());
+        let extra = format!("{}disabled_tools = [\"x\"]\n", codex_mcp_block(DEFAULT_PORT, &bridge(None)));
+        assert!(strip_generated_codex_entry(&codex_config_with(&extra)).is_none());
+        assert!(strip_generated_codex_entry("model = \"o3\"\n").is_none());
+    }
+
+    #[test]
+    fn a_codex_entry_followed_by_other_sections_keeps_them() {
+        let existing = format!(
+            "{}\n[mcp_servers.after]\nurl = \"http://y\"\n",
+            codex_mcp_block(DEFAULT_PORT, &McpTransport::Http)
+        );
+        assert_eq!(
+            strip_generated_codex_entry(&existing).as_deref(),
+            Some("[mcp_servers.after]\nurl = \"http://y\"\n")
+        );
+    }
+
+    #[test]
+    fn only_opencode_entries_onetho_generated_count_as_its_own() {
+        assert!(is_generated_opencode_entry(&opencode_mcp_entry(DEFAULT_PORT, &McpTransport::Http)));
+        assert!(is_generated_opencode_entry(&opencode_mcp_entry(DEFAULT_PORT, &bridge(None))));
+        assert!(is_generated_opencode_entry(&opencode_mcp_entry(
+            DEFAULT_PORT,
+            &bridge(Some("/data"))
+        )));
+        let mut edited = opencode_mcp_entry(DEFAULT_PORT, &bridge(None));
+        edited["enabled"] = Value::Bool(false);
+        assert!(!is_generated_opencode_entry(&edited));
+        assert!(!is_generated_opencode_entry(&opencode_mcp_entry(4000, &McpTransport::Http)));
+    }
+
+    #[test]
+    fn cleaning_a_repo_deletes_files_left_with_nothing_of_their_own() {
+        let dir = std::env::temp_dir().join(format!("alethe-ai-memory-cleanup-{}", std::process::id()));
+        let codex = dir.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let config = codex.join("config.toml");
+        std::fs::write(&config, format!("\n{}", codex_mcp_block(DEFAULT_PORT, &bridge(None)))).unwrap();
+        cleanup_codex_config(&config).unwrap();
+        assert!(!codex.exists());
+
+        let opencode = dir.join("opencode.json");
+        let body = serde_json::json!({
+            "$schema": "https://opencode.ai/config.json",
+            "mcp": { (MCP_KEY): opencode_mcp_entry(DEFAULT_PORT, &bridge(None)) }
+        });
+        std::fs::write(&opencode, body.to_string()).unwrap();
+        cleanup_opencode_config(&opencode).unwrap();
+        assert!(!opencode.exists());
+
+        let kept = serde_json::json!({
+            "theme": "dark",
+            "mcp": { (MCP_KEY): opencode_mcp_entry(DEFAULT_PORT, &bridge(None)), "other": {} }
+        });
+        std::fs::write(&opencode, kept.to_string()).unwrap();
+        cleanup_opencode_config(&opencode).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&opencode).unwrap()).unwrap();
+        assert_eq!(after, serde_json::json!({ "theme": "dark", "mcp": { "other": {} } }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1180,8 +1826,6 @@ mod tests {
             ("windows", "x86_64", "ai-memory-windows-x86_64.zip"),
             ("linux", "x86_64", "ai-memory-linux-x86_64.tar.gz"),
             ("linux", "aarch64", "ai-memory-linux-aarch64.tar.gz"),
-            ("macos", "x86_64", "ai-memory-macos-x86_64.tar.gz"),
-            ("macos", "aarch64", "ai-memory-macos-aarch64.tar.gz"),
         ] {
             let asset = release_asset(os, arch).unwrap_or_else(|| panic!("{os}/{arch}"));
             assert_eq!(asset.file, expected);
@@ -1221,12 +1865,21 @@ mod tests {
         // It lives in the profile folder, which is not on PATH: handing the agent the bare name
         // would give it a command it cannot resolve, and memory would silently never work.
         assert_eq!(
+            pick_command(Some("/profile/ai-memory".into()), None, None),
+            "/profile/ai-memory"
+        );
+    }
+
+    #[test]
+    fn a_copy_the_person_installed_wins_over_the_managed_one() {
+        // Their own copy keeps its own store; the managed one would start a second memory.
+        assert_eq!(
             pick_command(
                 Some("/profile/ai-memory".into()),
                 None,
                 Some("/opt/homebrew/bin/ai-memory".into()),
             ),
-            "/profile/ai-memory"
+            "/opt/homebrew/bin/ai-memory"
         );
     }
 
@@ -1273,19 +1926,39 @@ mod tests {
             header[..name.len()].copy_from_slice(name);
 
             // File mode: 0000644 (octal for regular file, rw-r--r--)
-            "0000644\0".as_bytes().iter().enumerate().for_each(|(i, &b)| header[100 + i] = b);
+            "0000644\0"
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .for_each(|(i, &b)| header[100 + i] = b);
 
             // Owner's UID: 0
-            "0000000\0".as_bytes().iter().enumerate().for_each(|(i, &b)| header[108 + i] = b);
+            "0000000\0"
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .for_each(|(i, &b)| header[108 + i] = b);
 
             // Group GID: 0
-            "0000000\0".as_bytes().iter().enumerate().for_each(|(i, &b)| header[116 + i] = b);
+            "0000000\0"
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .for_each(|(i, &b)| header[116 + i] = b);
 
             // File size: 4 (in octal: 000000000004)
-            "000000000004".as_bytes().iter().enumerate().for_each(|(i, &b)| header[124 + i] = b);
+            "000000000004"
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .for_each(|(i, &b)| header[124 + i] = b);
 
             // Modification time (use a fixed value: 1234567890 in octal)
-            "12345677720".as_bytes().iter().enumerate().for_each(|(i, &b)| header[136 + i] = b);
+            "12345677720"
+                .as_bytes()
+                .iter()
+                .enumerate()
+                .for_each(|(i, &b)| header[136 + i] = b);
 
             // Checksum field (start at offset 148, 8 bytes, filled with spaces during calc)
             // Type flag (offset 156): '0' for regular file
@@ -1303,7 +1976,12 @@ mod tests {
 
             // Write checksum field in octal with trailing space and null
             let checksum_str = format!("{:06o} ", checksum);
-            checksum_str.as_bytes().iter().take(8).enumerate().for_each(|(i, &b)| header[148 + i] = b);
+            checksum_str
+                .as_bytes()
+                .iter()
+                .take(8)
+                .enumerate()
+                .for_each(|(i, &b)| header[148 + i] = b);
 
             tar_bytes.extend_from_slice(&header);
             tar_bytes.extend_from_slice(b"nope");
@@ -1325,7 +2003,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("alethe-aimem-tar-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
-        extract_tar_gz(&tar_gz(&[("ai-memory", b"binary")]), &dir).expect("a plain tarball unpacks");
+        extract_tar_gz(&tar_gz(&[("ai-memory", b"binary")]), &dir)
+            .expect("a plain tarball unpacks");
         assert!(dir.join("ai-memory").is_file());
 
         let evil = create_evil_tar_gz();
@@ -1356,7 +2035,8 @@ mod tests {
             gz.finish().unwrap()
         }
 
-        let dir = std::env::temp_dir().join(format!("alethe-aimem-tar-many-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("alethe-aimem-tar-many-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         // Create an archive with 5 entries, but test with a limit of 3
@@ -1386,13 +2066,17 @@ mod tests {
             gz.finish().unwrap()
         }
 
-        let dir = std::env::temp_dir().join(format!("alethe-aimem-tar-size-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("alethe-aimem-tar-size-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         // Create an archive with 100 bytes of data, but test with a limit of 50 bytes
         let tarball = tar_gz(&[("file1", &[0u8; 100])]);
         let err = extract_tar_gz_bounded(&tarball, &dir, MAX_ENTRIES, 50).unwrap_err();
-        assert_eq!(err, "tar_too_large", "unpacked bytes cap is enforced: {err}");
+        assert_eq!(
+            err, "tar_too_large",
+            "unpacked bytes cap is enforced: {err}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1401,7 +2085,10 @@ mod tests {
     fn the_plugin_extraction_path_is_unchanged() {
         // Verify that extract_zip still rejects archives exceeding the plugin cap,
         // and that the plugin download limit is untouched.
-        use crate::plugin_package::{extract_zip, MAX_DOWNLOAD_BYTES as PLUGIN_MAX_DL, MAX_UNPACKED_BYTES as PLUGIN_MAX_UP, MAX_ENTRIES as PLUGIN_MAX_ENTRIES};
+        use crate::plugin_package::{
+            extract_zip, MAX_DOWNLOAD_BYTES as PLUGIN_MAX_DL, MAX_ENTRIES as PLUGIN_MAX_ENTRIES,
+            MAX_UNPACKED_BYTES as PLUGIN_MAX_UP,
+        };
 
         let dir = std::env::temp_dir().join(format!("alethe-plugin-cap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1414,7 +2101,9 @@ mod tests {
             use std::io::Write;
             writer.start_file("file.bin", options).unwrap();
             // Write more than PLUGIN_MAX_UP bytes
-            writer.write_all(&vec![0u8; (PLUGIN_MAX_UP + 1) as usize]).unwrap();
+            writer
+                .write_all(&vec![0u8; (PLUGIN_MAX_UP + 1) as usize])
+                .unwrap();
             writer.finish().unwrap();
         }
 
@@ -1422,8 +2111,16 @@ mod tests {
         assert!(result.is_err(), "plugin cap still enforced");
 
         // Verify the plugin constants are what we expect
-        assert_eq!(PLUGIN_MAX_DL, 8 * 1024 * 1024, "plugin download limit unchanged");
-        assert_eq!(PLUGIN_MAX_UP, 32 * 1024 * 1024, "plugin unpacked limit unchanged");
+        assert_eq!(
+            PLUGIN_MAX_DL,
+            8 * 1024 * 1024,
+            "plugin download limit unchanged"
+        );
+        assert_eq!(
+            PLUGIN_MAX_UP,
+            32 * 1024 * 1024,
+            "plugin unpacked limit unchanged"
+        );
         assert_eq!(PLUGIN_MAX_ENTRIES, 2_000, "plugin entry limit unchanged");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1450,7 +2147,10 @@ mod tests {
                    sessions:     2\n  \
                    observations: 17\n";
         let counts = parse_counts(out);
-        assert_eq!((counts.pages, counts.sessions, counts.observations), (3, 2, 17));
+        assert_eq!(
+            (counts.pages, counts.sessions, counts.observations),
+            (3, 2, 17)
+        );
     }
 
     #[test]
@@ -1458,7 +2158,10 @@ mod tests {
         // A freshly reset store prints no count lines. Zero is the truth there; failing would make
         // the panel show an error for a healthy, empty service.
         let counts = parse_counts("ai-memory 2.4.0 (server)\n");
-        assert_eq!((counts.pages, counts.sessions, counts.observations), (0, 0, 0));
+        assert_eq!(
+            (counts.pages, counts.sessions, counts.observations),
+            (0, 0, 0)
+        );
     }
 
     #[test]
@@ -1481,7 +2184,10 @@ mod tests {
             gz.finish().unwrap()
         }
 
-        let dir = std::env::temp_dir().join(format!("alethe-aimem-install-cleanup-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "alethe-aimem-install-cleanup-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
 
         // 5 entries against a cap of 3: the entry-count check trips partway through, after the
@@ -1489,10 +2195,19 @@ mod tests {
         let tarball = tar_gz(5);
         let extraction = extract_tar_gz_bounded(&tarball, &dir, 3, MAX_UNPACKED_BYTES);
         assert!(extraction.is_err(), "the cap should have tripped");
-        assert!(dir.exists(), "the failed extraction itself still leaves the partial dir behind");
+        assert!(
+            dir.exists(),
+            "the failed extraction itself still leaves the partial dir behind"
+        );
 
         let outcome = cleanup_on_extract_failure(&dir, extraction);
-        assert!(outcome.is_err(), "the error is still propagated, not swallowed");
-        assert!(!dir.exists(), "install's cleanup removes what the failed extraction left behind");
+        assert!(
+            outcome.is_err(),
+            "the error is still propagated, not swallowed"
+        );
+        assert!(
+            !dir.exists(),
+            "install's cleanup removes what the failed extraction left behind"
+        );
     }
 }

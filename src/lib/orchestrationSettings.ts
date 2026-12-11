@@ -78,19 +78,138 @@ function normalizeSkillSettings(raw: unknown): OrchestrationSkillSettings {
   }
 }
 
+/**
+ * Flags each runtime sets itself, as `WorkerRuntime::owned_flags` in `orchestrator_runtime.rs`
+ * lists them. A role that passed one would change the output, the session or the access.
+ */
+const OWNED_FLAGS: Record<OrchestrationRole['agent'], readonly string[]> = {
+  codex: ['--stdio', '--listen'],
+  claude: [
+    '-p',
+    '--print',
+    '--input-format',
+    '--output-format',
+    '--verbose',
+    '--permission-mode',
+    '--dangerously-skip-permissions',
+    '-r',
+    '--resume',
+    '-c',
+    '--continue',
+    '--session-id',
+    '--model',
+    '--effort',
+  ],
+  cursor: [
+    '-p',
+    '--print',
+    '--output-format',
+    '--mode',
+    '--trust',
+    '--workspace',
+    '--resume',
+    '--continue',
+    '--model',
+    '-f',
+    '--force',
+    '--yolo',
+    '--sandbox',
+    '--approve-mcps',
+  ],
+}
+
+/** Variables Onetho sets on workers itself, compared case-insensitively. */
+const RESERVED_ENV = ['ALETHE_PLANNER', 'CURSOR_CONFIG_DIR', 'PATH']
+
+export type RoleProfileProblem =
+  | { kind: 'flag'; value: string }
+  | { kind: 'env'; value: string }
+  | { kind: 'envName'; value: string }
+
+/** Why the orchestrator would refuse a role's extra arguments or environment, if it would. */
+export function roleProfileProblem(role: OrchestrationRole): RoleProfileProblem | null {
+  const owned = OWNED_FLAGS[role.agent]
+  for (const arg of role.extraArgs ?? []) {
+    const flag = arg.split('=', 1)[0]
+    if (owned.includes(flag)) return { kind: 'flag', value: flag }
+  }
+  for (const key of Object.keys(role.env ?? {})) {
+    if (key === '' || /[=\0]/.test(key)) return { kind: 'envName', value: key }
+    const upper = key.toUpperCase()
+    if (RESERVED_ENV.includes(upper) || upper.startsWith('AI_MEMORY_')) {
+      return { kind: 'env', value: key }
+    }
+  }
+  return null
+}
+
+/** One argument per line, so an argument with spaces needs no quoting. */
+export function parseRoleArgs(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+}
+
+/** `NAME=value` per line. Lines without a name are returned apart so the editor can point at them. */
+export function parseRoleEnv(text: string): { env: Record<string, string>; invalid: string[] } {
+  const env: Record<string, string> = {}
+  const invalid: string[] = []
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (line === '') continue
+    const at = line.indexOf('=')
+    if (at <= 0) {
+      invalid.push(line)
+      continue
+    }
+    env[line.slice(0, at).trim()] = line.slice(at + 1)
+  }
+  return { env, invalid }
+}
+
+export function formatRoleEnv(env: Record<string, string> | undefined): string {
+  return Object.entries(env ?? {})
+    .map(([key, value]) => `${key}=${value}`)
+    .join('\n')
+}
+
+const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string')
+
+const isStringRecord = (value: unknown): value is Record<string, string> =>
+  !!value &&
+  typeof value === 'object' &&
+  !Array.isArray(value) &&
+  Object.values(value).every((item) => typeof item === 'string')
+
 /** Whether the orchestrator would run this role as it is written. */
 export function isValidRole(role: unknown): role is OrchestrationRole {
   if (!role || typeof role !== 'object') return false
-  const { name, agent, model, effort, readOnly, timeoutSeconds, orchestrator } = role as Record<
-    string,
-    unknown
-  >
+  const {
+    name,
+    agent,
+    model,
+    effort,
+    readOnly,
+    timeoutSeconds,
+    orchestrator,
+    extraArgs,
+    env,
+    instructions,
+  } = role as Record<string, unknown>
   if (typeof name !== 'string' || !isOrchestrationName(name)) return false
-  if (agent !== 'codex' && agent !== 'claude') return false
+  if (agent !== 'codex' && agent !== 'claude' && agent !== 'cursor') return false
   if (!optionalName(model) || !optionalName(effort) || typeof readOnly !== 'boolean') return false
   if (timeoutSeconds !== null && !wholeSeconds(timeoutSeconds)) return false
   if (!ORCHESTRATORS.includes(orchestrator)) return false
+  if (extraArgs !== undefined && !isStringList(extraArgs)) return false
+  if (env !== undefined && !isStringRecord(env)) return false
+  if (instructions !== undefined && instructions !== null && typeof instructions !== 'string') {
+    return false
+  }
   // The headless Claude launch bypasses permissions and has no read-only mode.
+  if (agent === 'cursor') return readOnly && !effort
   return agent === 'codex' || !readOnly
 }
 

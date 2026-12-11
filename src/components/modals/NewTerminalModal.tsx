@@ -20,13 +20,13 @@ import {
 } from '../../lib/agentProviders'
 import { pickDirectory } from '../../lib/dialog'
 import { useT } from '../../lib/i18n'
+import { enableOrchestratorFeature } from '../../lib/orchestratorUsageAccess'
 import { basename, pathSegments } from '../../lib/paths'
-import { formatShortcut, isWindows } from '../../lib/platform'
+import { isWindows } from '../../lib/platform'
 import { DEFAULT_GRID_ID } from '../../lib/projectGrids'
 import { router9RoutingReady } from '../../lib/router9'
-import { isShellAgentType, type AgentRuntimeProfile, type AgentType } from '../../lib/types'
+import { type AgentRuntimeProfile, type AgentType, isShellAgentType } from '../../lib/types'
 import { wslTargetFor } from '../../lib/wsl'
-import { enableOrchestratorFeature } from '../../lib/orchestratorUsageAccess'
 import { getProjectDefaultCwd, useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
 import { AgentIcon } from '../icons/AgentIcons'
@@ -67,6 +67,7 @@ export function NewTerminalModal() {
   const groupPanes = useProjectsStore((s) => s.groupPanes)
   const alwaysStartUnrestricted = useProjectsStore((s) => s.preferences.alwaysStartUnrestricted)
   const setPreferences = useProjectsStore((s) => s.setPreferences)
+  const workersOnScreen = useProjectsStore((s) => s.preferences.workersOnScreen)
   const project = useProjectsStore((s) =>
     context?.projectId ? (s.projects.find((p) => p.id === context.projectId) ?? null) : null,
   )
@@ -222,7 +223,7 @@ export function NewTerminalModal() {
       ...creation,
       gridId: selectedGridId === UNGROUPED_GRID ? undefined : selectedGridId,
     })
-    if (orchestrating) {
+    if (orchestrating && !workersOnScreen) {
       const canvas = createOrchestratorPane(context.projectId, finalCwd)
       groupPanes(context.projectId, [terminal.id, canvas.id], { kind: 'orchestration' })
     }
@@ -308,7 +309,22 @@ export function NewTerminalModal() {
       width={500}
       footer={
         <>
-          {!orchestrating ? (
+          {orchestrating ? (
+            <button
+              type="button"
+              role="switch"
+              className={styles.createMore}
+              aria-checked={workersOnScreen}
+              title={t('term.workersOnScreenDesc')}
+              onClick={() => setPreferences({ workersOnScreen: !workersOnScreen })}
+            >
+              <span
+                className={`${styles.switchTrack} ${workersOnScreen ? styles.switchTrackOn : ''}`}
+                aria-hidden="true"
+              />
+              {t('prefs.orchestrationWorkersOnScreen')}
+            </button>
+          ) : (
             <button
               type="button"
               className={styles.createMore}
@@ -321,7 +337,7 @@ export function NewTerminalModal() {
               />
               {t('term.createMore')}
             </button>
-          ) : null}
+          )}
           <span className={styles.footerFill} />
           <button type="button" className={controls.btn} onClick={closeModal}>
             {t('term.cancel')}
@@ -335,7 +351,7 @@ export function NewTerminalModal() {
             {orchestrating
               ? t('term.createOrchestration')
               : t('term.openAgent', { agent: selectedAgent.label })}
-            <span className={styles.shortcut}>{formatShortcut('Ctrl+↵')}</span>
+            <span className={styles.shortcut}>Ctrl+↵</span>
           </button>
         </>
       }

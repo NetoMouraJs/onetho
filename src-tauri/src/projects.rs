@@ -1,3 +1,4 @@
+use crate::provider_common::run_blocking;
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
@@ -95,6 +96,21 @@ pub fn load_projects(app: AppHandle) -> Result<Option<String>, String> {
     Ok(Some(merge_external_todos(migrated)))
 }
 
+fn corrupt_backup_path(path: &std::path::Path, stamp_ms: u64) -> PathBuf {
+    path.with_file_name(format!("projects.corrupt-{stamp_ms}.json"))
+}
+
+#[tauri::command]
+pub fn backup_corrupt_projects(app: AppHandle) -> Result<Option<String>, String> {
+    let path = projects_file_path(&app)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let backup = corrupt_backup_path(&path, now_ms());
+    fs::copy(&path, &backup).map_err(|error| error.to_string())?;
+    Ok(Some(backup.to_string_lossy().into_owned()))
+}
+
 ///
 
 pub const PROJECTS_SAVED_EVENT: &str = "projects://saved";
@@ -113,8 +129,8 @@ pub async fn save_projects(app: AppHandle, content: String, sequence: u64) -> Re
         }
 
         eprintln!(
-            "[projects] aviso: sequence {sequence} <= last {last}, mas dentro do limiar \
-             de {STALE_WRITE_THRESHOLD_MS}ms (possível recuo de relógio) — gravando mesmo assim."
+            "[projects] warning: sequence {sequence} <= last {last}, but within the \
+             {STALE_WRITE_THRESHOLD_MS}ms threshold (possible clock skew) — writing anyway."
         );
     }
 
@@ -125,9 +141,8 @@ pub async fn save_projects(app: AppHandle, content: String, sequence: u64) -> Re
         &profile_id,
         &crate::secure_store::OsSecretStore,
     )?;
-    // I/O em spawn_blocking: escrever/renomear em disco lento (rede, AV scan)
-
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
+    // Slow disks (network, AV scan) must not block the async runtime.
+    run_blocking("save_projects", move || -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
@@ -137,8 +152,7 @@ pub async fn save_projects(app: AppHandle, content: String, sequence: u64) -> Re
         save_external_todos(&content)?;
         Ok(())
     })
-    .await
-    .map_err(|error| format!("save_projects: falha na task bloqueante: {error}"))??;
+    .await?;
 
     LAST_WRITE_SEQUENCE.store(sequence, Ordering::SeqCst);
     // A detached orchestration board only reads projects.json; this is its cue to read it again.
@@ -175,7 +189,7 @@ fn resolve_clone_target(requested: &str, normalized_url: &str) -> Result<String,
     let trimmed = requested.trim();
     let base = if trimmed.is_empty() {
         dirs_next::home_dir()
-            .ok_or_else(|| "Não foi possível localizar a pasta do usuário".to_string())?
+            .ok_or_else(|| "Could not locate the user home folder".to_string())?
             .join(crate::brand::NAME)
     } else {
         std::path::PathBuf::from(trimmed)
@@ -237,7 +251,6 @@ pub async fn clone_github_repo(url: String, target_dir: String) -> Result<String
             let _ = fs::create_dir_all(parent);
         }
 
-        // Executa `git clone`
         let mut cmd = crate::git_control::git_process(
             &target_dir,
             &[
@@ -261,7 +274,7 @@ pub async fn clone_github_repo(url: String, target_dir: String) -> Result<String
             ));
         }
 
-        // Gera os arquivos de briefing de contexto para os agentes de IA
+        // Generate context briefing files for AI agents
         let _ = generate_repo_context_files(&target_dir);
 
         let _ = crate::graphify::graphify_opencode_config_write_inner(target_dir.clone(), None);
@@ -332,6 +345,15 @@ fn generate_repo_context_files(project_dir: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corrupt_backup_sits_next_to_the_projects_file() {
+        let path = PathBuf::from("data").join("projects.json");
+        assert_eq!(
+            corrupt_backup_path(&path, 42),
+            PathBuf::from("data").join("projects.corrupt-42.json")
+        );
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let dir =

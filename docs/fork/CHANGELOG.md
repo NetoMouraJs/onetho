@@ -8,9 +8,16 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Changed
+
+- Synced with upstream Alethe `v1.7.7-1-g836e8f5` (WebGL terminals, leaner re-renders, Windows
+  startup/close fixes, Agents panel upgrades, memory-pressure deadlock fix, dead Agent Canvas and
+  macOS tree removed from this repo). Fork identity, usage/Codex fixes, external editor preference
+  and Dev diagnostics are kept on top. Details: [`UPSTREAM_EVAL_1.7.7.md`](UPSTREAM_EVAL_1.7.7.md).
+
 ## [0.1.0] - 2026-10-19
 
-Upstream base: Alethe 1.7.0 plus upstream `main` up to `0acefe8` (`v1.7.0-403-g0acefe82`).
+Upstream base: Alethe 1.7.5 plus upstream `main` up to `960ae96` (`v1.7.5-1-g960ae96c`).
 
 ### Added
 
@@ -30,10 +37,13 @@ Upstream base: Alethe 1.7.0 plus upstream `main` up to `0acefe8` (`v1.7.0-403-g0
   limits Claude Code passes to its status line, so the card no longer depends on the usage API,
   which often refuses requests. A status line of your own keeps working and shows the same output.
   The card says whether its reading came from a session or the API, and how old it is.
+- Preferences can start and stop the AI Memory service and show whether it is running.
+- Open a project folder in VS Code or Cursor from Onetho.
+- Smoke-test guide in `docs/TESTING.md` (with a pt-BR companion) for mock IPC and PTY checks.
 
 ### Changed
 
-- Synced with upstream Alethe `v1.7.0-403-g0acefe82`; what changed there is in
+- Synced with upstream Alethe `v1.7.5-1-g960ae96c`; what changed there is in
   [`docs/CHANGELOG.md`](../CHANGELOG.md). Preferences → About names the fork author, with a link to
   their GitHub profile, and hides the older-version installer, which would install upstream Alethe
   builds over Onetho.
@@ -46,6 +56,12 @@ Upstream base: Alethe 1.7.0 plus upstream `main` up to `0acefe8` (`v1.7.0-403-g0
 
 ### Fixed
 
+- Codex respects `CODEX_HOME`, keeps session titles in sync (including `/rename` from the Codex
+  state DB, without injected `# AGENTS.md instructions…` blocks as the name), and caches session
+  reads so panes open faster.
+- Orchestrator board cards: worker and shell previews allow selecting and copying visible text
+  again; opening the inspector is skipped when the click follows a text selection. Codex usage
+  backs off cleanly when rate limited.
 - A Claude session you named now shows that name.
 - The sidebar resize handle shows whenever the resize cursor does.
 - Pane headers and sidebar rows now show the same name: a session named with `/rename` comes first,

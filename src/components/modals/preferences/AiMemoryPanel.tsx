@@ -2,20 +2,30 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   AI_MEMORY_DEFAULT_PORT,
-  AI_MEMORY_REPO,
   type AiMemoryCounts,
   aiMemoryCounts,
   aiMemoryErrorMessage,
   aiMemoryInstall,
+  aiMemoryRepoFor,
+  aiMemoryServerControl,
+  type AiMemoryService,
+  aiMemoryServiceStart,
+  aiMemoryServiceStatus,
+  aiMemoryServiceStop,
   aiMemoryStart,
   type AiMemoryStatus,
   aiMemoryStop,
+  aiMemoryWorkerFlags,
   canStart,
+  isOwnerCodeBuild,
   offerInstall,
   portOwnedByOther,
+  serviceControlAvailable,
 } from '../../../lib/aiMemory'
 import { useT } from '../../../lib/i18n'
 import { aiMemoryDetect } from '../../../lib/tauri'
+import type { AiMemoryServerControl } from '../../../lib/types'
+import { useProjectsStore } from '../../../stores/projectsStore'
 import { useUiStore } from '../../../stores/uiStore'
 import controls from '../controls.module.css'
 import styles from './AiMemoryPanel.module.css'
@@ -35,7 +45,11 @@ export function AiMemoryPanel() {
   const pushToast = useUiStore((state) => state.pushToast)
   const [status, setStatus] = useState<AiMemoryStatus | null>(null)
   const [counts, setCounts] = useState<AiMemoryCounts | null>(null)
+  const [service, setService] = useState<AiMemoryService | null>(null)
   const [busy, setBusy] = useState<'install' | 'start' | 'stop' | null>(null)
+  const [confirmingStop, setConfirmingStop] = useState(false)
+  const controlPreference = useProjectsStore((state) => state.preferences.aiMemoryServerControl)
+  const setPreferences = useProjectsStore((state) => state.setPreferences)
   const mountedRef = useRef(true)
 
   // `shouldApply` lets a caller skip both setters once the panel has unmounted — `aiMemoryDetect` can
@@ -46,9 +60,13 @@ export function AiMemoryPanel() {
     const next = await aiMemoryDetect().catch(() => null)
     if (!shouldApply()) return next
     setStatus(next)
-    const nextCounts = next?.installed ? await aiMemoryCounts().catch(() => null) : null
+    const [nextCounts, nextService] = await Promise.all([
+      next?.installed ? aiMemoryCounts().catch(() => null) : null,
+      serviceControlAvailable(next) ? aiMemoryServiceStatus().catch(() => null) : null,
+    ])
     if (!shouldApply()) return next
     setCounts(nextCounts)
+    setService(nextService)
     return next
   }, [])
 
@@ -89,9 +107,34 @@ export function AiMemoryPanel() {
     }
   }
 
+  const ownerCode = isOwnerCodeBuild(status)
+  const workerFlags = aiMemoryWorkerFlags(status)
+  const control = aiMemoryServerControl(status, controlPreference)
+  const serviceMode = control === 'service'
+  // In service mode the server answering is the service itself, not someone else's copy.
+  const otherServer = serviceMode
+    ? Boolean(service && !service.running && service.responding)
+    : portOwnedByOther(status)
+  const showStop = serviceMode ? Boolean(service?.running) : Boolean(status?.running && status.ours)
+  const startEnabled = serviceMode ? Boolean(service && !service.responding) : canStart(status)
+
+  const chooseControl = (next: AiMemoryServerControl) => {
+    setConfirmingStop(false)
+    setPreferences({ aiMemoryServerControl: next })
+  }
+
   return (
     <div className={styles.panel}>
       <p className={styles.captures}>{t('aiMemory.panelCaptures')}</p>
+
+      {status?.installed ? (
+        <div className={styles.identity}>
+          {status.version ? <span className={styles.version}>{status.version}</span> : null}
+          <span className={ownerCode ? `${styles.badge} ${styles.badgeOwn}` : styles.badge}>
+            {t(ownerCode ? 'aiMemory.buildOwnerCode' : 'aiMemory.buildUpstream')}
+          </span>
+        </div>
+      ) : null}
 
       <p className={styles.state}>
         {status === null
@@ -103,11 +146,31 @@ export function AiMemoryPanel() {
               : t('aiMemory.missing')}
       </p>
 
+      {workerFlags.length > 0 ? (
+        <ul className={styles.flags} aria-label={t('aiMemory.flagsLabel')}>
+          {workerFlags.map((flag) => (
+            <li key={flag} className={styles.flag}>
+              {t(
+                flag === 'handoff'
+                  ? 'aiMemory.flag.handoff'
+                  : flag === 'reviewers'
+                    ? 'aiMemory.flag.reviewers'
+                    : 'aiMemory.flag.sessions',
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       {status?.installed ? (
         <p className={styles.state}>
-          {status.running
-            ? t('aiMemory.running', { endpoint: status.endpoint })
-            : t('aiMemory.stopped')}
+          {serviceMode
+            ? service?.running
+              ? t('aiMemory.serviceRunning', { endpoint: status.endpoint })
+              : t('aiMemory.serviceStopped')
+            : status.running
+              ? t('aiMemory.running', { endpoint: status.endpoint })
+              : t('aiMemory.stopped')}
           {counts
             ? ` · ${t('aiMemory.counts', {
                 pages: counts.pages,
@@ -118,10 +181,59 @@ export function AiMemoryPanel() {
         </p>
       ) : null}
 
-      {portOwnedByOther(status) ? (
+      {otherServer ? (
         <p className={styles.warning}>
           {t('aiMemory.portBusy', { endpoint: status?.endpoint ?? '' })}
         </p>
+      ) : null}
+
+      {status?.installed && !status.capabilities.workerContract ? (
+        <p className={styles.warning}>{t('aiMemory.noWorkerContract')}</p>
+      ) : null}
+
+      {serviceControlAvailable(status) ? (
+        <label className={styles.control}>
+          <span className={controls.label}>{t('aiMemory.controlLabel')}</span>
+          <select
+            className={controls.input}
+            value={control}
+            disabled={busy !== null}
+            onChange={(event) => chooseControl(event.target.value as AiMemoryServerControl)}
+          >
+            <option value="service">{t('aiMemory.controlService')}</option>
+            <option value="onetho">{t('aiMemory.controlOnetho')}</option>
+          </select>
+          <span className={controls.hint}>
+            {t(serviceMode ? 'aiMemory.controlServiceHint' : 'aiMemory.controlOnethoHint')}
+          </span>
+        </label>
+      ) : null}
+
+      {confirmingStop ? (
+        <div className={styles.confirm}>
+          <p className={styles.warning}>{t('aiMemory.serviceStopConfirm')}</p>
+          <div className={styles.actions}>
+            <button
+              type="button"
+              className={`${controls.btn} ${controls.btnDanger}`}
+              disabled={busy !== null}
+              onClick={() => {
+                setConfirmingStop(false)
+                void run('stop', aiMemoryServiceStop, 'aiMemory.stopError')
+              }}
+            >
+              {t('aiMemory.serviceStopConfirmAction')}
+            </button>
+            <button
+              type="button"
+              className={controls.btn}
+              disabled={busy !== null}
+              onClick={() => setConfirmingStop(false)}
+            >
+              {t('aiMemory.serviceStopCancel')}
+            </button>
+          </div>
+        </div>
       ) : null}
 
       <div className={styles.actions}>
@@ -135,12 +247,16 @@ export function AiMemoryPanel() {
             {busy === 'install' ? t('aiMemory.installing') : t('aiMemory.install')}
           </button>
         ) : null}
-        {status?.running && status.ours ? (
+        {showStop ? (
           <button
             type="button"
             className={controls.btn}
-            disabled={busy !== null}
-            onClick={() => void run('stop', aiMemoryStop, 'aiMemory.stopError')}
+            disabled={busy !== null || confirmingStop}
+            onClick={() =>
+              serviceMode
+                ? setConfirmingStop(true)
+                : void run('stop', aiMemoryStop, 'aiMemory.stopError')
+            }
           >
             {busy === 'stop' ? t('aiMemory.stopping') : t('aiMemory.stop')}
           </button>
@@ -148,15 +264,19 @@ export function AiMemoryPanel() {
           <button
             type="button"
             className={controls.btn}
-            disabled={busy !== null || !canStart(status)}
+            disabled={busy !== null || !startEnabled}
             onClick={() =>
-              void run('start', () => aiMemoryStart(AI_MEMORY_DEFAULT_PORT), 'aiMemory.startError')
+              void run(
+                'start',
+                serviceMode ? aiMemoryServiceStart : () => aiMemoryStart(AI_MEMORY_DEFAULT_PORT),
+                'aiMemory.startError',
+              )
             }
           >
             {busy === 'start' ? t('aiMemory.starting') : t('aiMemory.start')}
           </button>
         )}
-        <a className={styles.link} href={AI_MEMORY_REPO} target="_blank" rel="noreferrer">
+        <a className={styles.link} href={aiMemoryRepoFor(status)} target="_blank" rel="noreferrer">
           {t('aiMemory.openRepo')}
         </a>
       </div>

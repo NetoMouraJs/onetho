@@ -2,7 +2,7 @@ import { Cpu } from 'lucide-react'
 
 import { parseAgentType } from '../../lib/agentProviders'
 import type { TFunction } from '../../lib/i18n'
-import type { OrchestratorJob } from '../../lib/tauri/orchestrator'
+import type { OrchestratorJob, OrchestratorJobPlaybook } from '../../lib/tauri/orchestrator'
 import type { Theme } from '../../lib/types'
 import { AgentIcon } from '../icons/AgentIcons'
 
@@ -11,7 +11,11 @@ export function formatElapsed(seconds: number | null): string | null {
   if (seconds === null) return null
   const whole = Math.floor(seconds)
   if (whole < 60) return `${whole}s`
-  return `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, '0')}s`
+  if (whole < 3_600) return `${Math.floor(whole / 60)}m ${String(whole % 60).padStart(2, '0')}s`
+  if (whole < 86_400) {
+    return `${Math.floor(whole / 3_600)}h ${String(Math.floor(whole / 60) % 60).padStart(2, '0')}m`
+  }
+  return `${Math.floor(whole / 86_400)}d ${Math.floor(whole / 3_600) % 24}h`
 }
 
 export function formatTokens(total: number | undefined): string | null {
@@ -26,6 +30,17 @@ export function statusTitle(status: OrchestratorJob['status'], t: TFunction): st
   if (status === 'interrupted') return t('orchestrator.interruptedTitle')
   if (status === 'blocked') return t('orchestrator.blockedTitle')
   return undefined
+}
+
+export function playbookChip(
+  playbook: OrchestratorJobPlaybook,
+  t: TFunction,
+): { label: string; title: string } {
+  const values = { phase: playbook.phase, name: playbook.name ?? playbook.id }
+  return {
+    label: t('orchestrator.playbookChip', values),
+    title: t('orchestrator.playbookTitle', values),
+  }
 }
 
 export function hostnameOf(url: string): string {

@@ -12,11 +12,141 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Cursor orchestration workers.** Planners can delegate read-only reviews to Cursor CLI
+  (`agent: "cursor"` or a Cursor role), follow them on the board, and send follow-ups that continue
+  the same Cursor conversation. Cursor workers cannot write files, run commands, ask for approval
+  or be steered mid-turn. The folder the planner delegates to is trusted for Cursor CLI on its behalf.
+- **Customizable orchestration roles.** In Preferences → Orchestration, **More options** on a role
+  adds extra command-line arguments, environment variables and instructions for the workers it
+  starts, on Codex, Claude and Cursor. Flags and variables Onetho sets itself cannot be overridden,
+  and environment values never appear on the board or in status responses.
+- **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
+  service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
+  keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks
+  first, since it turns ai-memory off for every agent on the computer.
+- **Codex session titles.** Pane and sidebar names follow Codex `/rename`, filter injected AGENTS.md
+  instruction text, and keep polling for late renames within the existing cache window.
 - **External editor preference.** Preferences → Terminals lets you choose VS Code or Cursor for every “open in editor” action (terminal toolbar, inspector, and sidebar). Existing profiles default to VS Code; a missing install shows an error without falling back to the other editor.
 
+- **Testing guide.** Added `docs/TESTING.md` (English overview) and `docs/TESTING.pt-BR.md` (pt-BR detail): feature inventory, test stack comparison (Vitest/mockIPC vs Playwright vs WebdriverIO vs cargo), PTY/agent testing strategy, coverage matrix, and optional smoke tests (mockIPC, Playwright stub, PTY integration).
 - **Dev diagnostics.** A local dashboard traces Claude and Codex usage refreshes and frontend failures with correlation IDs, timing and safe error categories.
 - **Dev diagnostic details.** Failed events can show a sanitized frontend stack and their full event ID.
 
+### Changed
+
+- **ai-memory for orchestrator workers.** Workers no longer read or leave the handoff meant for your
+  next session, and start with nothing from ai-memory injected, not even another session's recovery
+  snapshot. Builders query memory on demand; reviewer/QA workers get no ai-memory at all. Capture
+  still records every worker, tagged with its role and job label. Needs an ai-memory build
+  that understands the worker variables; older builds ignore them.
+- **Your own ai-memory comes first.** A copy you installed yourself is used before the one
+  Preferences installs, and Install is not offered while another ai-memory server already answers.
+- **Which ai-memory you run.** Preferences → AI Memory shows the installed version and whether it is
+  the OwnerCode build or upstream, lists what the build does for orchestrator workers (read from
+  `ai-memory capabilities --json`), links to that build's repository, and warns when the build cannot
+  protect your handoff from workers.
+
+### Fixed
+
+- **Orchestration history on Windows.** Completed worker results are saved when another process briefly holds the history file open.
+- **Orchestration shell inspector.** Live terminal output keeps updating when the shell is open
+  in the inspector without a workspace tab.
+- **Codex usage.** A rate-limited HTTP response no longer spawns `codex app-server`; the error carries `retry-after` so the usage UI can back off.
+- **Codex session discovery honors `CODEX_HOME`.** Recent chats, reset-last-session, session titles, and
+  rollout usage now read `$CODEX_HOME/sessions` when `CODEX_HOME` is set, matching Codex and auth lookup;
+  the default remains `~/.codex/sessions`.
+- **Codex session title lookups no longer walk the whole session archive on every read.** The path for
+  each session id is remembered in memory (and dropped when the file is gone), and fresh lookups scan
+  recent day folders before falling back to the full tree, so sidebar title retries stay cheap on large
+  archives.
+- **Codex and OpenCode keep your global ai-memory.** When ai-memory is in your global Codex or
+  OpenCode config, Alethe leaves it alone instead of writing an in-repo entry that overrode it (and
+  failed under Codex). Without one, Codex gets ai-memory as launch overrides, with nothing written to
+  the repository, and OpenCode in the repo's `opencode.json`, kept out of `git status`; both now use
+  the bridge form a non-Claude client needs. Untouched entries earlier versions wrote are removed.
+- **Alethe files stay out of `git status`.** Agent worktrees (`.alethe/`) and the Codex/OpenCode
+  config files Alethe writes into a repository are added to its local `.git/info/exclude`.
+## [1.7.7] — 2026-12-08
+
+### Removed
+
+- macOS builds are no longer produced from this repository; the native macOS app is
+  [Alethe for macOS](https://github.com/Kc1t/alethe-agents-mac).
+- The unreachable experimental agent canvas view and its token HUD were removed.
+
+### Changed
+
+- The Agents sidebar panel is simpler to scan: each worker shows its agent's logo with a status
+  badge, the status and model on one line, and long-finished workers no longer show a runaway
+  elapsed time.
+- Terminals render with the GPU (WebGL) on up to 8 visible panes at once, falling back to the
+  regular renderer when WebGL is unavailable or its context is lost, so heavy agent output scrolls
+  smoothly. Resizing a pane no longer repaints terminals whose size did not change.
+- The app shell, terminal panes and the orchestration board re-render far less while agents work:
+  orchestrator events, terminal output timestamps and elapsed-time counters no longer re-render the
+  whole window, and the Agents panel and the board share one job feed and one cost poller, paused
+  while the window is hidden.
+- Rarely used dialogs load on demand and only mount while open, for a faster first window.
+- The diagram renderer (Mermaid) loads only when a document actually contains a diagram, cutting
+  the code parsed at startup by about a quarter.
+- Overlays and Home cards no longer use full-screen blur effects, and sidebars no longer animate
+  their width, which kept the GPU busy on Windows.
+- Faster startup on Windows: the orphan-process sweep, CLI shim install, scrollback cleanup and
+  OpenCode plugin install run in the background after the window opens, and the shim is only
+  rewritten when it changed.
+- Lower idle CPU and disk use: one shared process snapshot replaces the duplicated ones, the orphan
+  sweeper backs off when there is nothing to sweep, the crash heartbeat is written every 30 seconds,
+  usage telemetry writes leave the async runtime, Claude session files are no longer watched for an
+  event nothing used, and Claude activity counts are cached per session file.
+- Closing a terminal on Windows is faster: when the job object already ended the process tree, no
+  extra `taskkill` runs, and remaining processes are ended directly instead of spawning `taskkill`.
+- Memory figures in Memory Analytics now report private memory instead of working set.
+- The bundled agent library templates are now in English, and their cost badge is translated.
+
+### Added
+
+- Agents panel commands: clear finished agents from the history, resume an interrupted worker,
+  restart a finished one, and a per-worker menu (right-click or `⋯`) to open it on the board, copy
+  its prompt or id, or stop it.
+- Agent settings open in a modal straight from the Agents panel header.
+
+### Fixed
+
+- The "Update available" button installs the update again instead of failing with "not allowed by
+  ACL": the app now has permission to download and install the update as separate steps.
+- Signing in to Alethe Cloud with GitHub works again: release builds now talk to the live Cloud
+  server instead of a domain that no longer pointed at it.
+- The memory-pressure manager no longer deadlocks on its first check, so low-memory relief
+  (hibernating idle terminals, WebView low-memory mode) works again. It also escalates straight to
+  the matching level when memory drops, instead of staying at normal, and runs on the same sampling
+  loop as the resource metrics.
+- Open PRs, merging a PR and opening a diff no longer freeze the window while `gh` or `git` runs;
+  `gh` calls give up after 60 seconds.
+- Console windows no longer flash on Windows when listing an agent's models, probing the Node
+  toolchain, checking CLI versions, reading OpenCode sessions or running orchestrator git commands.
+  Model discovery and version probes now time out instead of hanging on a stuck CLI.
+- Error messages from terminals, worktrees, projects and agent cost lookups are now in English.
+
+## [1.7.6] — 2026-12-07
+
+### Fixed
+
+- Title bar on Windows and Linux: minimize, maximize and close no longer get cut off when the
+  window is narrow or the right sidebar is closed, and status pills that do not fit hide whole.
+
+## [1.7.5] — 2026-12-01
+
+### Added
+
+- **Workers on screen.** A new orchestration mode (Preferences → Orchestration, the switch in the New session dialog when you pick Orchestration, or the toggle on the
+  orchestration board) opens every worker a planner delegates as its own live pane, tiled next to the
+  planner so the work fills the screen. Each pane shows the worker's agent, model, playbook phase,
+  plan, messages, commands with their exit codes and changed files as they happen, then its report
+  and diff; it closes when the planner releases the worker. A session started with the mode on opens just the planner, without the board.
+- **Playbooks through the MCP.** Planners can apply the playbooks from Preferences → Playbooks
+  without the skill: the new `alethe_playbooks` tool lists them, and `alethe_delegate` takes
+  `playbook`, `phase` and `facts` to pick each worker's agent, model, effort, read-only mode and
+  worktree from the playbook and the active profile. The board and worker panes show the phase.
 - **Voice plugin.** A new plugin in the catalogue, [Voice](https://github.com/Kc1t/alethe-voice),
   brings the voice conversation from #336 by @SrAmaral: talk to an agent tab, hear its progress and
   replies, answer permission prompts by voice, and follow along in the floating HUD. Its settings sit
@@ -471,6 +601,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Changed
 
+- **Cleaner orchestration layout.** A planner and its board now stack like any other panes, without
+  the extra "Orchestration" header and nested border, and the board's quota pills show the agent's
+  logo and percentage like the title bar, with the window and reset time in the tooltip. A narrow
+  board keeps its header on one line and no longer draws its hints over the empty state.
 - **ai-memory 3.x.** Preferences installs ai-memory 3.1.1. Agents use its token-aware stdio bridge
   on 3.x and retain HTTP on 2.x. Version detection times out after three seconds.
 
@@ -609,9 +743,74 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 - **Agent hooks.** Hook endpoints accept only POST requests to exact routes, hook payloads stay
   out of logs, and temporary Claude hook settings are removed on exit.
+- **Codex planner scripts.** The hook forwarder and MCP bridge Codex terminals use move from the temp
+  folder to the app's local data folder and no longer contain the orchestrator token; they read it at
+  run time, so a bridge also survives an app restart. Old copies in the temp folder are deleted.
+  Codex asks once to trust the updated hooks.
 
 ### Fixed
 
+
+- **Claude planners survive the folder trust prompt.** A Claude terminal started with a goal in a
+  folder Claude has not trusted yet no longer has its goal submitted into the trust prompt, which
+  picked "No, exit" and closed Claude; the goal is sent once the prompt is answered.
+- **Orchestration header stays on one line.** Quota warnings show as a compact chip (agent, usage, reset time) with the full sentence on hover, and the running, queued, and limit counts no longer wrap.
+- **Orchestration results stay with their planner.** `alethe_check` returns, acknowledges and waits
+  on only the calling planner's workers, so two planners side by side no longer take each other's
+  results. Releasing a blocked or queued worker frees its slot, so checks no longer wait out the
+  full 45 seconds on a worker that is gone, and the worker limit set in Preferences applies from
+  startup.
+- **Failed Codex workers report as failed.** A Codex turn that ends failed or interrupted is no
+  longer recorded as succeeded.
+- **Workers run in the planner's folder.** A delegated worker or shell opened without a folder now
+  starts in the planner's terminal folder instead of Alethe's install folder.
+- **Leaner `alethe_status`.** It lists only the caller's planner and shells unless `all` is set,
+  caps the rest, and prunes planners no longer in use, so its answer fits in an agent's context.
+- **Ask-for-approval workers work.** They keep their approval policy, show up in `alethe_check`
+  when they have a question, and accept Cancel.
+- **Worker time budgets and teardown.** Each follow-up turn gets its own time budget, and stopping a
+  worker also ends the real Codex or Claude process behind the Windows `.cmd` shim.
+- **Isolated worktrees no longer collide.** Worktree folders and branches get a unique suffix, and
+  errors name the real cause.
+- **Codex planners handle accents.** The bridge Codex uses to reach Alethe now speaks UTF-8 both
+  ways, so text with accents or dashes no longer hangs the call, and a failed request answers with
+  an error at once. A dev build and the installed app open on the same repository no longer take
+  over each other's planner, and Codex workers no longer receive planner tools.
+- **Playbooks editor keeps your edits.** Escape inside the editor deselects instead of closing
+  Preferences, and leaving the page or closing Preferences with unsaved changes asks to save or
+  discard. Fields apply as you type, and Discard also restores moved blocks.
+- **Saved playbooks stay readable.** Values such as `4o`, `12:30` or `yes` are quoted, invalid
+  custom model names are refused inline, and Save checks the file against the skill's own rules.
+  A broken playbooks file can be reset to the bundled one, keeping the old copy as `.bak`.
+- **Playbooks routing and previews.** Routing in Playbooks now mirrors the real Orchestration
+  settings read-only, with a link to them, and opening it no longer changes what is saved. Profile
+  chips and the all-low picker only preview; a separate button sets the active profile.
+- **Playbook editing details.** Deleting a step reconnects the steps around it, Save names the
+  playbooks that have problems and the sidebar marks them, and new or copied playbooks join the pick
+  order.
+- **Tooling panel no longer loops.** Opening a project's or profile's Tooling tab no longer rescans
+  the machine thousands of times a second.
+- **MCP health check is accurate.** It runs inside the project, so project servers report their real
+  status; status symbols and names such as `plugin:figma:figma` are read correctly; a hung CLI is
+  stopped; and a failed check has its own message.
+- **MCP manager details.** The manager loads its data when it opens, the sidebar Skills list updates
+  right after an install or removal, Sync and Copy skip agents that are not installed, servers Alethe
+  manages (`alethe`, `graphify`, `ai-memory`) are marked and protected, Reveal reads the right
+  source, required registry values cannot be left empty, SSE servers are no longer copied to Codex,
+  and skill errors are translated.
+- **Long first prompts reach Codex.** A long prompt Codex shows as pasted content is no longer pasted
+  again and again; it is pasted once and submitted, and it still arrives if the pane was hidden
+  during a startup dialog.
+- **No Portuguese in the English interface.** Terminal messages, worktree dialogs, the Graphify pane
+  name and the review prompts are translated or in English.
+- **Non-ASCII PATH no longer crashes terminals.** Starting a terminal whose PATH holds non-ASCII
+  characters could close the app.
+- **A failed projects load keeps your data.** If `projects.json` cannot be read, Alethe keeps a
+  backup copy, stops saving over it and says so.
+- **Shift+Enter in plain shells.** It inserts a newline only in Claude Code and Codex; other
+  terminals behave normally again.
+- **Smoother plugins that follow terminals.** Plugins watching terminal sessions are notified only
+  when a session actually changes.
 - ai-memory installs accept Unix archives with a root directory entry, find manually installed
   binaries outside the app PATH, and avoid duplicating Claude Code capture hooks already configured.
 - **Light terminal contrast.** Light themes, including plugin themes, enforce a WCAG-AA contrast
@@ -2652,7 +2851,8 @@ the sidebar, and adds Antigravity support.
 - Removed the **Loose/Ungrouped** section label above ungrouped sidebar projects.
 - Removed the parked-terminal text notice from the overlay; the resume action remains available.
 
-[Unreleased]: https://github.com/Kc1t/alethe-agents/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Kc1t/alethe-agents/compare/v1.7.5...HEAD
+[1.7.5]: https://github.com/Kc1t/alethe-agents/compare/v1.7.0...v1.7.5
 [1.5.0]: https://github.com/Kc1t/alethe-agents/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/Kc1t/alethe-agents/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Kc1t/alethe-agents/compare/v1.3.0...v1.4.0

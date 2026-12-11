@@ -10,7 +10,11 @@ its own file here and a line in this index.
 
 - [`CHANGELOG.md`](CHANGELOG.md) — Onetho's releases, each with the upstream code it is built on.
 - [`RELEASES.md`](RELEASES.md) — milestones, release candidates, final versions and the local build.
+- [Orchestration board interactions](ORCHESTRATION_BOARD.md) — card controls, terminal navigation and preview updates.
+- [OpenAgentLink integration pilot](OPENAGENTLINK_PILOT.md) — design, implementation phases and acceptance checks.
 - [`brand/`](brand/README.md) — the Onetho mark and icons, and how every bitmap is generated.
+- [`UPSTREAM_EVAL_1.7.7.md`](UPSTREAM_EVAL_1.7.7.md) — usefulness and conflict map for syncing
+  Alethe 1.7.6 / 1.7.7 into the fork (evaluation only).
 
 ## Identity
 

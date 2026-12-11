@@ -12,6 +12,10 @@ export default tseslint.config(
       'dist',
       'node_modules',
       'src-tauri',
+      'src-tauri/target*/**',
+      '.alethe/**',
+      '.codex-worktrees/**',
+      '.cache/**',
       'graphify-out',
       'scripts',
       'tests',
@@ -76,6 +80,11 @@ export default tseslint.config(
   {
     // IPC wrappers: the only files allowed to call invoke() directly.
     files: ['src/lib/tauri/**', 'src/lib/spotify.ts'],
+    rules: { 'no-restricted-imports': 'off' },
+  },
+  {
+    // mockIPC smoke tests exercise the raw Tauri invoke API on purpose.
+    files: ['src/test/**/*.smoke.test.{ts,tsx}'],
     rules: { 'no-restricted-imports': 'off' },
   },
   {

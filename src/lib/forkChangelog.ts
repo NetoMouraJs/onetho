@@ -17,7 +17,7 @@ export const FORK_RELEASES: ForkRelease[] = [
   {
     version: '0.1.0',
     date: '2026-10-19',
-    upstream: { version: '1.7.0', commit: '0acefe8' },
+    upstream: { version: '1.7.5', commit: '960ae96' },
     noteKeys: [
       'whatsNew.fork.v010.note1',
       'whatsNew.fork.v010.note2',
@@ -29,6 +29,11 @@ export const FORK_RELEASES: ForkRelease[] = [
       'whatsNew.fork.v010.note8',
       'whatsNew.fork.v010.note9',
       'whatsNew.fork.v010.note10',
+      'whatsNew.fork.v010.note11',
+      'whatsNew.fork.v010.note12',
+      'whatsNew.fork.v010.note13',
+      'whatsNew.fork.v010.note14',
+      'whatsNew.fork.v010.note15',
     ],
   },
 ]

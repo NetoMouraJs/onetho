@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
-/// Resolve `~/<segments>` a partir de `USERPROFILE` (Windows) ou `HOME` (Unix).
+/// Resolves `~/<segments>` from `USERPROFILE` (Windows) or `HOME` (Unix).
 pub(crate) fn provider_home_dir(segments: &[&str]) -> Option<PathBuf> {
     let home = host_home_dir()?;
     Some(segments.iter().fold(home, |acc, seg| acc.join(seg)))
@@ -56,6 +56,26 @@ pub(crate) fn provider_scope(cwd: &str, segments: &[&str]) -> Option<ProviderSco
         wsl.as_ref().map(|path| path.linux_path.as_str()),
         segments,
     )
+}
+
+/// Session files live under `root`; cwd matching follows the same WSL vs host rules as
+/// [`provider_scope`], but the tree root is fixed (for example `$CODEX_HOME/sessions`).
+pub(crate) fn provider_scope_at_root(cwd: &str, root: PathBuf) -> Option<ProviderScope> {
+    let wsl = crate::wsl::wsl_target(cwd);
+    let guest_cwd = wsl.as_ref().map(|path| path.linux_path.as_str());
+    let cwd = cwd.trim();
+    if guest_cwd.is_none() && cwd.is_empty() {
+        return None;
+    }
+    let (match_cwd, guest) = match guest_cwd {
+        Some(path) => (path.to_string(), true),
+        None => (cwd.to_string(), false),
+    };
+    Some(ProviderScope {
+        root,
+        match_cwd,
+        guest,
+    })
 }
 
 pub(crate) fn provider_scope_from(
@@ -117,6 +137,16 @@ pub(crate) fn normalize_cwd_for(cwd: &str, guest: bool) -> String {
 pub(crate) fn opencode_json_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub(crate) async fn run_blocking<T, F>(name: &str, task: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|error| format!("{name}: blocking task failed: {error}"))?
 }
 
 #[cfg(test)]

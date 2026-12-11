@@ -76,12 +76,12 @@ export function ImageInput({
             fontWeight: 700,
             fontSize: 18,
           }}
-          title={value ? 'Preview da Foto/Ícone' : 'Foto Padrão'}
+          title={value ? t('imageInput.previewTitle') : t('imageInput.defaultTitle')}
         >
           {value ? (
             <img
               src={value}
-              alt="Icon Preview"
+              alt={t('imageInput.previewAlt')}
               style={{ width: '100%', height: '100%', objectFit: 'cover' }}
               onError={(e) => {
                 e.currentTarget.style.display = 'none'
