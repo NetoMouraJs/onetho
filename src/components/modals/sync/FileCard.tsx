@@ -2,6 +2,7 @@ import { FileDown, FileUp, Loader2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { pickFile, saveFile } from '../../../lib/dialog'
+import { BRAND_COMMAND } from '../../../lib/brand'
 import { type MessageKey, useT } from '../../../lib/i18n'
 import { storeHost } from '../../../lib/sync'
 import {
@@ -46,7 +47,7 @@ export function FileCard({ open }: { open: boolean }) {
     const date = new Date().toISOString().slice(0, 10)
     const target = await saveFile({
       title: t('sync.file.export'),
-      defaultPath: `alethe-${date}.${BUNDLE_EXTENSION}`,
+      defaultPath: `${BRAND_COMMAND}-${date}.${BUNDLE_EXTENSION}`,
       filters: [{ name: t('sync.file.filter'), extensions: [BUNDLE_EXTENSION] }],
     })
     if (!target) return

@@ -101,7 +101,7 @@ pub fn auth_headers(provider: CloudProvider, key: &str) -> Vec<(&'static str, St
         CloudProvider::Gemini => vec![("x-goog-api-key", key.to_string())],
         CloudProvider::Openrouter => vec![
             ("Authorization", format!("Bearer {key}")),
-            ("X-Title", "Alethe".to_string()),
+            ("X-Title", crate::brand::NAME.to_string()),
         ],
     }
 }

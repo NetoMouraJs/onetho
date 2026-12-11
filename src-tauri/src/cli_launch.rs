@@ -71,10 +71,11 @@ pub fn parse_cli_action(args: &[String]) -> CliAction {
 pub fn cli_action_output(action: CliAction) -> Option<String> {
     match action {
         CliAction::LaunchGui | CliAction::Update => None,
-        CliAction::PrintVersion => Some(format!("alethe {}\n", env!("CARGO_PKG_VERSION"))),
+        CliAction::PrintVersion => Some(format!("{} {}\n", crate::brand::COMMAND, env!("CARGO_PKG_VERSION"))),
         CliAction::PrintHelp => Some(format!(
-            "alethe {}\n\nUsage:\n  alethe [path]\n  alethe --open-path <path>\n  alethe update\n  alethe --version\n  alethe --help\n",
-            env!("CARGO_PKG_VERSION")
+            "{cmd} {version}\n\nUsage:\n  {cmd} [path]\n  {cmd} --open-path <path>\n  {cmd} update\n  {cmd} --version\n  {cmd} --help\n",
+            cmd = crate::brand::COMMAND,
+            version = env!("CARGO_PKG_VERSION")
         )),
     }
 }
@@ -91,7 +92,7 @@ pub fn format_update_outcome(result: Result<CliUpdateReport, String>) -> CliExit
     match result {
         Ok(CliUpdateReport::UpToDate { current_version }) => CliExit {
             code: 0,
-            stdout: format!("alethe {current_version} is already up to date.\n"),
+            stdout: format!("{} {current_version} is already up to date.\n", crate::brand::COMMAND),
             stderr: String::new(),
         },
         Ok(CliUpdateReport::Updated {
@@ -99,21 +100,23 @@ pub fn format_update_outcome(result: Result<CliUpdateReport, String>) -> CliExit
             to_version,
         }) => CliExit {
             code: 0,
-            stdout: format!("Updated alethe from {from_version} to {to_version}.\n"),
+            stdout: format!("Updated {} from {from_version} to {to_version}.\n", crate::brand::COMMAND),
             stderr: String::new(),
         },
         Ok(CliUpdateReport::BlockedByRunningApp { available_version }) => CliExit {
             code: 1,
             stdout: String::new(),
             stderr: format!(
-                "alethe {available_version} is available, but Alethe is open. Close it and run \
-                 `alethe update` again, or update from inside the app.\n"
+                "{cmd} {available_version} is available, but {name} is open. Close it and run \
+                 `{cmd} update` again, or update from inside the app.\n",
+                cmd = crate::brand::COMMAND,
+                name = crate::brand::NAME
             ),
         },
         Err(err) => CliExit {
             code: 1,
             stdout: String::new(),
-            stderr: format!("alethe update failed: {err}\n"),
+            stderr: format!("{} update failed: {err}\n", crate::brand::COMMAND),
         },
     }
 }
@@ -201,7 +204,7 @@ pub fn run_cli_update(mut context: tauri::Context<tauri::Wry>) -> CliExit {
 }
 
 pub fn format_install_start(from_version: &str, to_version: &str) -> String {
-    format!("Installing alethe {to_version} (currently {from_version})...\n")
+    format!("Installing {} {to_version} (currently {from_version})...\n", crate::brand::COMMAND)
 }
 
 fn another_instance_running() -> bool {
@@ -399,14 +402,14 @@ mod tests {
         );
         assert_eq!(
             cli_action_output(CliAction::PrintVersion),
-            Some(format!("alethe {}\n", env!("CARGO_PKG_VERSION")))
+            Some(format!("{} {}\n", crate::brand::COMMAND, env!("CARGO_PKG_VERSION")))
         );
         assert!(cli_action_output(CliAction::PrintHelp)
             .unwrap()
-            .contains("alethe --help"));
+            .contains(&format!("{} --help", crate::brand::COMMAND)));
         assert!(cli_action_output(CliAction::PrintHelp)
             .unwrap()
-            .contains("alethe update"));
+            .contains(&format!("{} update", crate::brand::COMMAND)));
         assert_eq!(cli_action_output(CliAction::LaunchGui), None);
         assert_eq!(cli_action_output(CliAction::Update), None);
     }
@@ -445,7 +448,7 @@ mod tests {
             current_version: "1.7.0".to_string(),
         }));
         assert_eq!(up_to_date.code, 0);
-        assert_eq!(up_to_date.stdout, "alethe 1.7.0 is already up to date.\n");
+        assert_eq!(up_to_date.stdout, format!("{} 1.7.0 is already up to date.\n", crate::brand::COMMAND));
         assert!(up_to_date.stderr.is_empty());
 
         let updated = format_update_outcome(Ok(CliUpdateReport::Updated {
@@ -453,7 +456,7 @@ mod tests {
             to_version: "1.8.0".to_string(),
         }));
         assert_eq!(updated.code, 0);
-        assert_eq!(updated.stdout, "Updated alethe from 1.7.0 to 1.8.0.\n");
+        assert_eq!(updated.stdout, format!("Updated {} from 1.7.0 to 1.8.0.\n", crate::brand::COMMAND));
         assert!(updated.stderr.is_empty());
 
         let blocked = format_update_outcome(Ok(CliUpdateReport::BlockedByRunningApp {
@@ -463,17 +466,17 @@ mod tests {
         assert!(blocked.stdout.is_empty());
         assert!(blocked
             .stderr
-            .contains("alethe 1.8.0 is available, but Alethe is open."));
+            .contains(&format!("{} 1.8.0 is available, but {} is open.", crate::brand::COMMAND, crate::brand::NAME)));
 
         assert_eq!(
             format_install_start("1.7.0", "1.8.0"),
-            "Installing alethe 1.8.0 (currently 1.7.0)...\n"
+            format!("Installing {} 1.8.0 (currently 1.7.0)...\n", crate::brand::COMMAND)
         );
 
         let failed = format_update_outcome(Err("network unreachable".to_string()));
         assert_eq!(failed.code, 1);
         assert!(failed.stdout.is_empty());
-        assert_eq!(failed.stderr, "alethe update failed: network unreachable\n");
+        assert_eq!(failed.stderr, format!("{} update failed: network unreachable\n", crate::brand::COMMAND));
 
         let version_exit = cli_immediate_exit(CliAction::PrintVersion).expect("version exit");
         assert_eq!(version_exit.code, 0);

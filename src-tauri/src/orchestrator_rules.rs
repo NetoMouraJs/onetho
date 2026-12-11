@@ -103,7 +103,12 @@ pub fn unknown_set_error(sets: &[RuleSet], name: &str) -> String {
     )
 }
 
-const PRECEDENCE: &str = "These are Alethe's working rules for this task. If this repository states something different (CLAUDE.md, AGENTS.md, CONTRIBUTING.md), the repository wins.";
+fn precedence() -> String {
+    format!(
+        "These are {}'s working rules for this task. If this repository states something different (CLAUDE.md, AGENTS.md, CONTRIBUTING.md), the repository wins.",
+        crate::brand::NAME
+    )
+}
 
 /// The block prefixed to a worker's first message: the general set, then the named one if there is
 /// one. An unknown name is refused rather than silently ignored — a worker running with the wrong
@@ -128,7 +133,8 @@ pub fn rules_block(sets: &[RuleSet], named: Option<&str>) -> Result<String, Stri
         .collect::<Vec<_>>()
         .join("\n\n");
     Ok(format!(
-        "<alethe-rules>\n{PRECEDENCE}\n\n{body}\n</alethe-rules>\n\n"
+        "<alethe-rules>\n{}\n\n{body}\n</alethe-rules>\n\n",
+        precedence()
     ))
 }
 

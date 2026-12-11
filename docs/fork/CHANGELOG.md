@@ -103,7 +103,9 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   older-version installer, which would install upstream Alethe builds over Onetho.
 - Show Onetho, not Alethe, in the text hard-coded outside the translations: the orchestration
   window title, Remote Control errors, the Spotify sign-in page, the Agent Sandbox thread title and
-  the cloud sync gist description. Repositories cloned in the app go to `~/Onetho/<repo>` by default.
+  the cloud sync gist description, the CLI (`onetho --version`, `--help`, `update`), the default
+  file names for saved settings, cloud exports and backups, the voice window, and the instructions
+  Onetho gives to coding agents. Repositories cloned in the app go to `~/Onetho/<repo>` by default.
 - Claude and Codex usage is asked from their APIs every 10 minutes instead of every 5, since the
   sessions push every change in between. Kimi is polled every 5 minutes instead of every minute,
   like Antigravity. A manual refresh still asks right away.
