@@ -858,6 +858,11 @@ useProjectsStore.subscribe((state, previous) => {
   if (revoked.includes('codex')) ui.setCodexUsage(null)
   if (revoked.includes('antigravity')) ui.setAntigravityUsage(null)
   if (revoked.includes('openrouter')) ui.setOpenRouterUsage(null)
+  if (revoked.includes('kimi')) ui.setKimiUsage(null)
+  if (revoked.includes('grok')) {
+    ui.setGrokUsage(null)
+    ui.setGrokUsageRetryAt(null)
+  }
 })
 
 /** Flushes the debounced document before the native window is destroyed. */
