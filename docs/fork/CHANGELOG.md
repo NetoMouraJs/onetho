@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Two shared Cargo caches.** Documented in [`BUILD_CACHE.md`](BUILD_CACHE.md): **Normal**
+  (`src-tauri/target`) for day-to-day and official builds, **buildTest**
+  (`.ai/.local/build/buildTest`) for QA/E2E and cargo tests while `tauri dev` holds the Normal
+  lock. E2E uses `scripts/with-build-test-target.mjs` instead of a third `target-e2e` directory.
 - Per-job capabilities on board and MCP snapshots (#26): each job advertises
   send/resume/steer/answer/readOnly/askForApproval/isolate; unsupported tools and board approval
   actions are refused or hidden with clear messaging.

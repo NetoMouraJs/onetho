@@ -112,6 +112,11 @@ $env:PATH = "C:\Program Files (x86)\Microsoft Visual Studio\Installer;$env:PATH"
 cmd /c "`"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`" >NUL && npm run tauri build -- --bundles nsis --config %USERPROFILE%\onetho-local-build.json"
 ```
 
-The installer lands in `src-tauri\target\release\bundle\nsis\`. A `target` folder copied from another
-path breaks the build (Tauri's build scripts keep absolute paths): run `cargo clean` in `src-tauri`
-first.
+The installer lands in `src-tauri\target\release\bundle\nsis\` (the **Normal** cache). A `target`
+folder copied from another path breaks the build (Tauri's build scripts keep absolute paths): run
+`cargo clean` in `src-tauri` first.
+
+Worktrees and QA/E2E must not grow their own `src-tauri/target`. Use the two shared caches
+documented in [BUILD_CACHE.md](BUILD_CACHE.md): **Normal** for day-to-day and official builds,
+**buildTest** (`.ai/.local/build/buildTest`) for installer QA and tests while `tauri dev` holds the
+Normal lock.

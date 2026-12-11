@@ -172,7 +172,7 @@ cd src-tauri && cargo test --lib
 |----------|-----|
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Só integração Spotify real (opt-in) |
 | Tokens OAuth (Claude, etc.) | Suite manual `tests/ai-live/` (proposta) — **nunca** no CI padrão |
-| `CARGO_TARGET_DIR=target-e2e` | Build isolado para E2E (`test:e2e:build`) |
+| `CARGO_TARGET_DIR` → `.ai/.local/build/buildTest` | Build isolado para E2E/QA (`test:e2e:build` via `scripts/with-build-test-target.mjs`; ver `docs/fork/BUILD_CACHE.md`) |
 
 ---
 
