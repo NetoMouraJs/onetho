@@ -133,6 +133,27 @@ export type OrchestratorRouting =
       role: string
     }
 
+/** What the board / MCP tools can do with this job right now (#26). */
+export type OrchestratorJobCapabilities = {
+  send: boolean
+  resume: boolean
+  steer: boolean
+  answer: boolean
+  readOnly: boolean
+  askForApproval: boolean
+  isolate: boolean
+}
+
+export const NO_JOB_CAPABILITIES: OrchestratorJobCapabilities = {
+  send: false,
+  resume: false,
+  steer: false,
+  answer: false,
+  readOnly: false,
+  askForApproval: false,
+  isolate: false,
+}
+
 export type OrchestratorJob = {
   id: string
   /** The terminal whose agent asked for this work; null for calls made outside a terminal. */
@@ -173,6 +194,8 @@ export type OrchestratorJob = {
   hasDiff: boolean
   summary: string
   playbook?: OrchestratorJobPlaybook | null
+  /** Board / MCP actions this job supports in its current state (#26). Older snapshots may omit it. */
+  capabilities?: OrchestratorJobCapabilities
   /** Set only on the frontend, for a Claude/Codex native subagent reshaped into this type — it never
    * had a real backend job, so steering/resuming/messaging it has nothing to reach. */
   native?: boolean

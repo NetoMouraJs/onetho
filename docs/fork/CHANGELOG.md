@@ -10,11 +10,14 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Per-job capabilities on board and MCP snapshots (#26): each job advertises
+  send/resume/steer/answer/readOnly/askForApproval/isolate; unsupported tools and board approval
+  actions are refused or hidden with clear messaging.
 - Per-role worker MCP access (#74, first slice): Preferences → Orchestration → More options can allow
   MCP tools on a Cursor or Claude role (`allowMcp`). Cursor launches then drop the `Mcp(*:*)` deny and
   pass `--approve-mcps`; Claude without the toggle gets `--disallowedTools mcp__*`. Enabling MCP on
   Grok or Codex roles is refused until those runtimes grow a verified path. Named MCP server
-  allowlists and a full allow/deny editor remain follow-ups (alongside capabilities on #26).
+  allowlists and a full allow/deny editor remain follow-ups.
 - Per-turn worker runtime manifests (#73): Cursor and Grok workers run on a shared headless transport
   described by built-in manifests (structured argv, output parse, auth stderr mapping, send/resume
   only). No OpenCode/Gemini builtin in this cut — add when those CLIs are low-risk to prove further.

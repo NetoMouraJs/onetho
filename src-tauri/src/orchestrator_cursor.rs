@@ -362,7 +362,7 @@ mod tests {
             ),
             (
                 json!({ "tasks": ["test"], "agent": "cursor", "readOnly": true, "askForApproval": true }),
-                "interactive approvals",
+                "askForApproval is not supported for cursor jobs",
             ),
             (
                 json!({ "tasks": ["test"], "agent": "cursor", "readOnly": true, "effort": "low" }),

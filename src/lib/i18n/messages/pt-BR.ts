@@ -2854,6 +2854,12 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.answerAbort': 'Abortar',
   'orchestrator.answerAbortTitle': 'Encerra o turno deste worker em vez de responder à pergunta',
   'orchestrator.answerFailed': 'O worker não aceitou a resposta',
+  'orchestrator.capabilityAnswerUnavailable':
+    'Este worker não aceita respostas de aprovação (não suportado para o agente ou estado).',
+  'orchestrator.capabilitySteerUnavailable':
+    'Direcionar no meio do turno não é suportado para este worker. Envie um follow-up.',
+  'orchestrator.capabilitySendUnavailable':
+    'Enviar mais trabalho não está disponível para este worker agora.',
   'orchestrator.reportTab': 'Relatório',
   'orchestrator.oal.title': 'OpenAgentLink',
   'orchestrator.oal.refresh': 'Atualizar',

@@ -74,6 +74,7 @@ import { renderShortcut, resolveShortcuts, shortcutsForJob } from '../../lib/orc
 import { nativeSubagentJobs } from '../../lib/orchestratorSubagents'
 import { shouldAutoFit } from '../../lib/orchestratorViewPolicy'
 import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
+import { canAnswerJob } from '../../lib/jobCapabilities'
 import { basename } from '../../lib/paths'
 import {
   openOrchestrationWindow,
@@ -233,6 +234,7 @@ export type ApprovalAskProps = {
 /** Everything here comes off `pendingApproval`; nothing is inferred when a field is missing. */
 export function ApprovalAsk({ job, ask, answering, onAnswer, t }: ApprovalAskProps) {
   const elsewhere = ask.cwd && ask.cwd !== job.cwd ? ask.cwd : null
+  const canAnswer = canAnswerJob(job)
 
   return (
     <div className={styles.ask} onPointerDown={(event) => event.stopPropagation()}>
@@ -259,23 +261,29 @@ export function ApprovalAsk({ job, ask, answering, onAnswer, t }: ApprovalAskPro
         </span>
       )}
 
-      <div className={styles.askActions}>
-        {DECISIONS.map((entry) => (
-          <button
-            key={entry.decision}
-            type="button"
-            className={styles.askAction}
-            data-decision={entry.decision}
-            disabled={answering}
-            title={t(entry.hint)}
-            onClick={() => onAnswer(job.id, entry.decision)}
-          >
-            {t(entry.label)}
-          </button>
-        ))}
-      </div>
+      {canAnswer ? (
+        <div className={styles.askActions}>
+          {DECISIONS.map((entry) => (
+            <button
+              key={entry.decision}
+              type="button"
+              className={styles.askAction}
+              data-decision={entry.decision}
+              disabled={answering}
+              title={t(entry.hint)}
+              onClick={() => onAnswer(job.id, entry.decision)}
+            >
+              {t(entry.label)}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className={styles.askHint} title={t('orchestrator.capabilityAnswerUnavailable')}>
+          {t('orchestrator.capabilityAnswerUnavailable')}
+        </p>
+      )}
 
-      <p className={styles.askHint}>{t('orchestrator.askHint')}</p>
+      {canAnswer ? <p className={styles.askHint}>{t('orchestrator.askHint')}</p> : null}
     </div>
   )
 }

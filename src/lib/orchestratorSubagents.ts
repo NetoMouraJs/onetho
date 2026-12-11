@@ -1,5 +1,9 @@
 import type { AgentNode } from '../stores/agentCanvasStore'
-import type { OrchestratorJob, OrchestratorJobStatus } from './tauri/orchestrator'
+import {
+  NO_JOB_CAPABILITIES,
+  type OrchestratorJob,
+  type OrchestratorJobStatus,
+} from './tauri/orchestrator'
 import type { SessionCost } from './tauri/sessions'
 
 function statusOf(node: AgentNode): OrchestratorJobStatus {
@@ -61,6 +65,7 @@ export function nativeSubagentJobs(
       pendingApproval: null,
       hasDiff: false,
       summary: node.result ?? node.prompt ?? node.agentType,
+      capabilities: NO_JOB_CAPABILITIES,
       native: true,
     }
   })

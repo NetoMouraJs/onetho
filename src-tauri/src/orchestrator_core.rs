@@ -27,7 +27,7 @@ mod rules;
 
 #[path = "orchestrator_runtime.rs"]
 mod runtime;
-use runtime::{WorkerOpening, WorkerRuntime, WorkerSteer};
+use runtime::{unsupported_capability, JobCapabilities, WorkerOpening, WorkerRuntime, WorkerSteer};
 
 #[path = "orchestrator_per_turn.rs"]
 mod per_turn;
@@ -912,6 +912,75 @@ struct Job {
 }
 
 impl Job {
+    /// Capabilities for this job right now: runtime baseline narrowed by thread / process / status (#26).
+    fn capabilities(&self) -> JobCapabilities {
+        let Ok(runtime) = WorkerRuntime::for_agent(&self.agent) else {
+            return JobCapabilities::NONE;
+        };
+        let mut caps = runtime.capabilities();
+        let has_thread = self
+            .thread_id
+            .as_deref()
+            .is_some_and(|thread| !thread.is_empty());
+
+        if caps.resume {
+            caps.resume = has_thread;
+        }
+        if caps.send {
+            caps.send = if runtime.is_one_process_shell_worker() {
+                !self.settled() || (self.status == STATUS_DONE && has_thread)
+            } else {
+                has_thread
+            };
+        }
+        if caps.steer {
+            caps.steer = match runtime {
+                WorkerRuntime::Codex => {
+                    self.status == STATUS_RUNNING
+                        && self.active_turn_id.is_some()
+                        && self.stdin.is_some()
+                }
+                // Claude steers a live turn with an interrupt, or queues when the worker is idle.
+                WorkerRuntime::Claude => {
+                    has_thread
+                        && !matches!(
+                            self.status.as_str(),
+                            STATUS_CANCELLED | STATUS_RELEASED
+                        )
+                }
+                _ => false,
+            };
+        }
+        if caps.answer {
+            caps.answer =
+                self.status == STATUS_BLOCKED && self.pending.is_some() && self.stdin.is_some();
+        }
+        caps
+    }
+
+    /// Refuse an MCP operation when the job cannot do it, with a uniform message (#26).
+    fn require_capability(
+        &self,
+        operation: &str,
+        allowed: impl Fn(JobCapabilities) -> bool,
+    ) -> Result<(), String> {
+        let current = self.capabilities();
+        if allowed(current) {
+            return Ok(());
+        }
+        let Ok(runtime) = WorkerRuntime::for_agent(&self.agent) else {
+            return Err(unsupported_capability(operation, &self.agent, None));
+        };
+        if !allowed(runtime.capabilities()) {
+            return Err(unsupported_capability(operation, &self.agent, None));
+        }
+        Err(unsupported_capability(
+            operation,
+            &self.agent,
+            Some(&self.status),
+        ))
+    }
+
     fn snapshot(&self) -> Value {
         let elapsed = match (self.started_at, self.ended_at) {
             (Some(start), Some(end)) => Some(end.saturating_sub(start) as f64 / 1000.0),
@@ -946,6 +1015,7 @@ impl Job {
             "supersededBy": self.superseded_by,
             "hasDiff": self.diff.is_some(),
             "summary": tail(if self.report.is_empty() { &self.reply } else { &self.report }, 1200),
+            "capabilities": self.capabilities().to_json(),
         })
     }
 
@@ -3060,20 +3130,7 @@ impl Core {
                 .jobs
                 .get_mut(job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
-            let runtime = WorkerRuntime::for_agent(&job.agent)?;
-            if runtime.is_read_only_shell_worker() {
-                return Err(format!(
-                    "{} workers do not support interactive approvals",
-                    match runtime {
-                        WorkerRuntime::Cursor => "Cursor",
-                        WorkerRuntime::Grok => "Grok",
-                        _ => "These",
-                    }
-                ));
-            }
-            if !runtime.accepts_approvals() {
-                return Err(format!("job {job_id} is not waiting on anything"));
-            }
+            job.require_capability("answer", |caps| caps.answer)?;
             let pending = job
                 .pending
                 .take()
@@ -4939,17 +4996,19 @@ fn dispatch_tool(
             // The headless Claude launch bypasses permissions. Dropping readOnly silently would
             // hand a worker meant to only read the right to write.
             let runtime = WorkerRuntime::for_agent(&agent)?;
+            let caps = runtime.capabilities();
+            if ask && !caps.ask_for_approval {
+                return Err(unsupported_capability("askForApproval", &agent, None));
+            }
+            if read_only && !caps.read_only {
+                return Err(unsupported_capability("readOnly", &agent, None));
+            }
             if runtime.is_one_process_shell_worker() {
                 let label = match runtime {
                     WorkerRuntime::Cursor => "Cursor",
                     WorkerRuntime::Grok => "Grok",
                     _ => "These",
                 };
-                if ask {
-                    return Err(format!(
-                        "{label} workers do not support interactive approvals"
-                    ));
-                }
                 // Omitting readOnly must not become writable. Writable Cursor/Grok requires an
                 // explicit role with readOnly: false — never a bare agent + readOnly: false (#85).
                 let read_only_explicit = matches!(
@@ -4971,9 +5030,6 @@ fn dispatch_tool(
                         "{label} workers do not support effort or webSearch overrides"
                     ));
                 }
-            }
-            if runtime == WorkerRuntime::Claude && read_only {
-                return Err("readOnly is not available for Claude workers".into());
             }
             // A read-only worker gives up on a write instead of asking, so it would never ask.
             if read_only && ask {
@@ -5375,13 +5431,12 @@ fn dispatch_tool(
             let job_id = required_str(arguments, "jobId")?;
             let message = required_str(arguments, "message")?;
             let mut inner = guard(&core.inner);
-            let runtime = WorkerRuntime::for_agent(
-                &inner
-                    .jobs
-                    .get(&job_id)
-                    .ok_or_else(|| format!("unknown job {job_id}"))?
-                    .agent,
-            )?;
+            let job = inner
+                .jobs
+                .get(&job_id)
+                .ok_or_else(|| format!("unknown job {job_id}"))?;
+            job.require_capability("steer", |caps| caps.steer)?;
+            let runtime = WorkerRuntime::for_agent(&job.agent)?;
             let steer = runtime.stage_steer(&mut inner, &job_id, message)?;
             if matches!(&steer, WorkerSteer::Queued(_) | WorkerSteer::Interrupt(_)) {
                 core.notify(&inner);
@@ -5412,6 +5467,7 @@ fn dispatch_tool(
                 .jobs
                 .get(&job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
+            job.require_capability("send", |caps| caps.send)?;
             match WorkerRuntime::for_agent(&job.agent)? {
                 WorkerRuntime::Cursor => {
                     drop(inner);
@@ -6767,5 +6823,172 @@ mod lifecycle_tests {
         let first = worktree_suffix();
         assert_eq!(first.len(), 6);
         assert!((0..8).any(|_| worktree_suffix() != first));
+    }
+
+    #[test]
+    fn job_snapshots_publish_capabilities_for_each_runtime() {
+        assert_eq!(
+            WorkerRuntime::Codex.capabilities().to_json(),
+            json!({
+                "send": true,
+                "resume": true,
+                "steer": true,
+                "answer": true,
+                "readOnly": true,
+                "askForApproval": true,
+                "isolate": true,
+            })
+        );
+        assert_eq!(
+            WorkerRuntime::Claude.capabilities().to_json(),
+            json!({
+                "send": true,
+                "resume": true,
+                "steer": true,
+                "answer": false,
+                "readOnly": false,
+                "askForApproval": false,
+                "isolate": true,
+            })
+        );
+        assert_eq!(
+            WorkerRuntime::Cursor.capabilities().to_json(),
+            WorkerRuntime::Grok.capabilities().to_json()
+        );
+        assert_eq!(
+            WorkerRuntime::Cursor.capabilities().to_json(),
+            json!({
+                "send": true,
+                "resume": true,
+                "steer": false,
+                "answer": false,
+                "readOnly": true,
+                "askForApproval": false,
+                "isolate": true,
+            })
+        );
+
+        let mut cursor = Job {
+            agent: "cursor".into(),
+            status: STATUS_DONE.into(),
+            thread_id: Some("cursor-session".into()),
+            ..finished_job(None, "\"never\"", None)
+        };
+        let caps = cursor.snapshot()["capabilities"].clone();
+        assert_eq!(caps["send"], json!(true));
+        assert_eq!(caps["resume"], json!(true));
+        assert_eq!(caps["steer"], json!(false));
+        assert_eq!(caps["answer"], json!(false));
+
+        let claude = Job {
+            agent: "claude".into(),
+            status: STATUS_DONE.into(),
+            thread_id: Some("claude-session".into()),
+            ..finished_job(None, "\"never\"", None)
+        };
+        let caps = claude.snapshot()["capabilities"].clone();
+        assert_eq!(caps["send"], json!(true));
+        assert_eq!(caps["steer"], json!(true));
+        assert_eq!(caps["readOnly"], json!(false));
+
+        let codex = Job {
+            agent: "codex".into(),
+            status: STATUS_RUNNING.into(),
+            thread_id: Some("thread-1".into()),
+            active_turn_id: Some("turn-1".into()),
+            ended_at: None,
+            ..finished_job(None, "\"never\"", None)
+        };
+        // No live stdin yet → steer/answer stay false even though the runtime supports them.
+        let caps = codex.snapshot()["capabilities"].clone();
+        assert_eq!(caps["send"], json!(true));
+        assert_eq!(caps["steer"], json!(false));
+        assert_eq!(caps["answer"], json!(false));
+        assert_eq!(caps["askForApproval"], json!(true));
+
+        cursor.thread_id = None;
+        assert_eq!(cursor.snapshot()["capabilities"]["send"], json!(false));
+        assert_eq!(cursor.snapshot()["capabilities"]["resume"], json!(false));
+    }
+
+    #[test]
+    fn mcp_refuses_unsupported_capabilities_with_a_uniform_message() {
+        let core = Core::default();
+        let error = dispatch_tool(
+            &core,
+            "oc_delegate",
+            &args(json!({
+                "tasks": ["review"],
+                "agent": "cursor",
+                "readOnly": true,
+                "askForApproval": true,
+            })),
+            None,
+        )
+        .expect_err("cursor cannot ask");
+        assert_eq!(
+            error,
+            "askForApproval is not supported for cursor jobs",
+            "{error}"
+        );
+
+        let error = dispatch_tool(
+            &core,
+            "oc_delegate",
+            &args(json!({
+                "tasks": ["review"],
+                "agent": "claude",
+                "readOnly": true,
+            })),
+            None,
+        )
+        .expect_err("claude cannot be read-only");
+        assert_eq!(error, "readOnly is not supported for claude jobs", "{error}");
+
+        let core = core_with(vec![Job {
+            id: "job-cursor".into(),
+            agent: "cursor".into(),
+            status: STATUS_RUNNING.into(),
+            thread_id: Some("sess".into()),
+            ended_at: None,
+            ..finished_job(None, "\"never\"", None)
+        }]);
+        let error = dispatch_tool(
+            &core,
+            "oc_steer",
+            &args(json!({ "jobId": "job-cursor", "message": "stop" })),
+            None,
+        )
+        .expect_err("cursor cannot steer");
+        assert_eq!(error, "steer is not supported for cursor jobs", "{error}");
+
+        let error = dispatch_tool(
+            &core,
+            "oc_answer",
+            &args(json!({ "jobId": "job-cursor", "decision": "accept" })),
+            None,
+        )
+        .expect_err("cursor cannot answer");
+        assert_eq!(error, "answer is not supported for cursor jobs", "{error}");
+
+        let core = core_with(vec![Job {
+            id: "job-codex".into(),
+            agent: "codex".into(),
+            status: STATUS_DONE.into(),
+            thread_id: Some("thread-1".into()),
+            ..finished_job(None, "\"never\"", None)
+        }]);
+        let error = dispatch_tool(
+            &core,
+            "oc_steer",
+            &args(json!({ "jobId": "job-codex", "message": "nudge" })),
+            None,
+        )
+        .expect_err("settled codex cannot steer");
+        assert_eq!(
+            error,
+            "steer is not supported for codex jobs in state done",
+            "{error}"
+        );
     }
 }
