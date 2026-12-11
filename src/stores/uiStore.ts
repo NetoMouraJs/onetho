@@ -262,11 +262,10 @@ export const useUiStore = create<UiState>((set) => ({
   codexUsageSource: null,
   antigravityUsage: null,
   kimiUsage: null,
-  grokUsage: GrokUsage | null
-  /** A Grok usage read is on its way. */
-  grokUsageLoading: boolean
-  grokUsageRetryAt: number | null
-  openrouterUsage: OpenRouterUsage | null
+  grokUsage: null,
+  grokUsageLoading: false,
+  grokUsageRetryAt: null,
+  openrouterUsage: null,
   focusedTerminalId: null,
   keptAlivePaneIds: [],
   mountedPaneIds: [],
