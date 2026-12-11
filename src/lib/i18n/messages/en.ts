@@ -2731,6 +2731,7 @@ export const en = {
   'orchestrator.status.cancelled': 'cancelled',
   'orchestrator.status.released': 'released',
   'orchestrator.status.interrupted': 'interrupted',
+  'orchestrator.status.attached': 'attached',
   'orchestrator.status.blocked': 'waiting on you',
   'orchestrator.shellsEyebrow': 'shells',
   'orchestrator.shellsLabel': 'Shells',

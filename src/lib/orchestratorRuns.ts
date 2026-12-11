@@ -17,6 +17,8 @@ export const LANE_OF: Record<OrchestratorJob['status'], RunLane> = {
   running: 'running',
   queued: 'queued',
   interrupted: 'interrupted',
+  // Attached sessions need the same user follow-up lane as interrupted workers (#18).
+  attached: 'interrupted',
   failed: 'failed',
   done: 'finished',
   cancelled: 'finished',

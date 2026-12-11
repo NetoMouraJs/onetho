@@ -2777,6 +2777,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.status.cancelled': 'cancelado',
   'orchestrator.status.released': 'liberado',
   'orchestrator.status.interrupted': 'interrompido',
+  'orchestrator.status.attached': 'anexado',
   'orchestrator.status.blocked': 'esperando você',
   'orchestrator.shellsEyebrow': 'shells',
   'orchestrator.shellsLabel': 'Shells',

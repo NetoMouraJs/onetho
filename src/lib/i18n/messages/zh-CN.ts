@@ -2406,6 +2406,7 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.status.cancelled': '已取消',
   'orchestrator.status.released': '发布',
   'orchestrator.status.interrupted': '打断的',
+  'orchestrator.status.attached': '已挂接',
   'orchestrator.status.blocked': '等你',
   'orchestrator.interruptedTitle':
     '它的进程随着应用程序而终止。线程仍然在磁盘上，所以工作可以再次继续。',

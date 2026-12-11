@@ -77,6 +77,9 @@ pub const STATUS_RELEASED: &str = "released";
 /// Its process died with the app, but Codex keeps the thread on disk, so the worker can be brought
 /// back with everything it had read still in context.
 pub const STATUS_INTERRUPTED: &str = "interrupted";
+/// Idle board link to an on-disk Codex thread that was started outside Onetho (#18).
+/// Settled for revive/`oc_send`, but not cleared by "clear finished".
+pub const STATUS_ATTACHED: &str = "attached";
 /// Holding its slot, but stopped on a question only a person can answer.
 pub const STATUS_BLOCKED: &str = "blocked";
 
@@ -1170,7 +1173,12 @@ impl Job {
     fn settled(&self) -> bool {
         matches!(
             self.status.as_str(),
-            STATUS_DONE | STATUS_FAILED | STATUS_CANCELLED | STATUS_RELEASED | STATUS_INTERRUPTED
+            STATUS_DONE
+                | STATUS_FAILED
+                | STATUS_CANCELLED
+                | STATUS_RELEASED
+                | STATUS_INTERRUPTED
+                | STATUS_ATTACHED
         )
     }
 
@@ -3227,11 +3235,17 @@ impl Core {
             );
         }
 
-        let spec = label
+        let label = label
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("Attached Codex session {session_id}"));
+            .map(ToOwned::to_owned);
+        let short_id = session_id
+            .get(..8)
+            .unwrap_or(session_id)
+            .to_string();
+        let spec = label
+            .clone()
+            .unwrap_or_else(|| format!("Attached Codex session {short_id}"));
         let planner_id = planner_id
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -3263,29 +3277,22 @@ impl Core {
                 planner_id,
                 agent: "codex".into(),
                 run_id,
-                run_label: Some("Attached".into()),
+                run_label: Some(label.unwrap_or_else(|| "Attached".into())),
                 spec,
                 rules_name: None,
-                playbook: Some(json!({
-                    "id": "external-codex",
-                    "name": "Attached Codex session",
-                    "phase": "ready",
-                    "role": Value::Null,
-                    "tier": Value::Null,
-                    "profile": Value::Null,
-                })),
+                playbook: None,
                 cwd: session.cwd.clone(),
-                status: STATUS_INTERRUPTED.to_string(),
+                status: STATUS_ATTACHED.to_string(),
                 thread_id: Some(session_id.to_string()),
                 active_turn_id: None,
                 reply: String::new(),
-                report: "Ready to continue. This Codex session was started outside Onetho.".into(),
+                report: String::new(),
                 plan: Vec::new(),
                 diff: None,
                 tokens: None,
                 cost_usd: None,
                 quota: None,
-                outcome: None,
+                outcome: Some("attached".into()),
                 started_at: None,
                 ended_at: None,
                 worktree: None,
@@ -3328,7 +3335,9 @@ impl Core {
                 .iter()
                 .filter(|id| {
                     inner.jobs.get(*id).is_some_and(|job| {
-                        job.settled() && visible_to(planner, job.planner_id.as_deref())
+                        job.settled()
+                            && job.status != STATUS_ATTACHED
+                            && visible_to(planner, job.planner_id.as_deref())
                     })
                 })
                 .cloned()
@@ -7241,7 +7250,7 @@ mod attach_codex_tests {
     }
 
     #[test]
-    fn attach_creates_an_interrupted_job_with_the_same_thread_id() {
+    fn attach_creates_an_attached_job_with_the_same_thread_id() {
         let _lock = ATTACH_ENV_LOCK.lock().expect("env lock");
         crate::codex_sessions::reset_codex_session_file_cache();
         let home = std::env::temp_dir().join(format!(
@@ -7262,15 +7271,31 @@ mod attach_codex_tests {
             .expect("attach");
 
         assert_eq!(snapshot["agent"], json!("codex"));
-        assert_eq!(snapshot["status"], json!(STATUS_INTERRUPTED));
+        assert_eq!(snapshot["status"], json!(STATUS_ATTACHED));
         assert_eq!(snapshot["threadId"], json!(session_id));
         assert_eq!(snapshot["plannerId"], json!("planner-1"));
         assert_eq!(snapshot["spec"], json!("Review thread"));
-        assert_eq!(snapshot["playbook"]["id"], json!("external-codex"));
+        assert_eq!(snapshot["runLabel"], json!("Review thread"));
+        assert_eq!(snapshot["outcome"], json!("attached"));
+        assert!(snapshot["playbook"].is_null(), "{snapshot}");
+        assert!(
+            snapshot["summary"].as_str().unwrap_or("").is_empty(),
+            "attached jobs must not invent a summary: {snapshot}"
+        );
         assert!(snapshot["tokens"].is_null(), "{snapshot}");
         assert!(snapshot["costUsd"].is_null(), "{snapshot}");
         assert_eq!(snapshot["capabilities"]["send"], json!(true));
         assert_eq!(snapshot["capabilities"]["resume"], json!(true));
+
+        let cleared = core.clear_settled_jobs(Some("planner-1"));
+        assert!(
+            cleared.is_empty(),
+            "attached jobs must survive clear finished: {cleared:?}"
+        );
+        assert_eq!(
+            guard(&core.inner).jobs.values().next().map(|job| job.status.as_str()),
+            Some(STATUS_ATTACHED)
+        );
 
         let again = core
             .attach_codex_session(session_id, &cwd, None, None)

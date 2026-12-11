@@ -14,6 +14,8 @@ export type OrchestratorJobStatus =
   // The process died with the app, but the thread survived on disk, so the work can be picked up
   // again. Neither a failure nor a result.
   | 'interrupted'
+  // Idle link to an on-disk Codex thread started outside Onetho (#18). Ready for oc_send revive.
+  | 'attached'
   // Stopped on a question only a person can answer, still holding its slot. Neither settled nor a
   // failure.
   | 'blocked'
