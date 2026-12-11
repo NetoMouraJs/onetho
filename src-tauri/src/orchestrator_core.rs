@@ -29,6 +29,11 @@ mod rules;
 mod runtime;
 use runtime::{WorkerOpening, WorkerRuntime, WorkerSteer};
 
+#[path = "orchestrator_per_turn.rs"]
+mod per_turn;
+#[allow(unused_imports)]
+pub use per_turn::{builtin as per_turn_builtin, builtins as per_turn_builtins, PerTurnCapabilities};
+
 #[path = "orchestrator_cursor.rs"]
 mod cursor;
 use cursor::{CursorCompletion, CursorRun};

@@ -1,0 +1,831 @@
+//! Generic one-process-per-turn worker transport, driven by a built-in runtime manifest (#73).
+//!
+//! Cursor and Grok share the same spawn path: structured argv (never a shell-interpolated prompt),
+//! a launch-parameter file on Windows, stdout/stderr capture, and JSON/JSONL result parsing.
+//! Manifests stay built-in until the format settles; user-defined manifests are a later step.
+
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
+
+use super::WorkerOpening;
+
+static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+
+/// What a per-turn runtime can do from the board / MCP tools (#26 consumes this later).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PerTurnCapabilities {
+    pub send: bool,
+    pub resume: bool,
+    pub steer: bool,
+    pub answer: bool,
+}
+
+impl PerTurnCapabilities {
+    pub const PER_TURN: Self = Self {
+        send: true,
+        resume: true,
+        steer: false,
+        answer: false,
+    };
+}
+
+/// One argv slot while expanding a manifest into a structured argument list.
+#[derive(Clone, Copy, Debug)]
+pub enum ArgSlot {
+    Lit(&'static str),
+    /// Flag name, then the job cwd.
+    Cwd(&'static str),
+    /// Flag name, then the model; omitted when the opening has no model.
+    Model(&'static str),
+    /// Flag name, then the session to resume; omitted on the first turn.
+    Resume(&'static str),
+    /// The prompt as its own argv element (never concatenated into a shell string).
+    Prompt,
+    /// Role `extraArgs`, appended in order.
+    Extra,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputKind {
+    /// Cursor `stream-json`: one JSON object per line, terminal `result` event.
+    Jsonl,
+    /// Grok `--output-format json`: a single JSON object (possibly after warnings).
+    Json,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputParse {
+    CursorJsonl,
+    GrokJson,
+}
+
+/// How the runtime enforces read-only / writable before the process starts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PermissionPrep {
+    None,
+    /// Write a per-job `cli-config.json` and pass `CURSOR_CONFIG_DIR` (#85).
+    CursorCliConfig,
+}
+
+/// Extra checks when resolving the on-disk launcher.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LauncherCheck {
+    None,
+    /// Refuse a PATH shim the Grok installer rewrote toward `agent-host` (#85).
+    RejectGrokRedirect,
+}
+
+/// Built-in description of a headless CLI that runs one process per turn.
+#[derive(Clone, Copy, Debug)]
+pub struct PerTurnManifest {
+    pub agent: &'static str,
+    pub label: &'static str,
+    pub shell_prefix: &'static str,
+    pub output_file: &'static str,
+    /// Declares whether the CLI streams JSONL or a single JSON object (informs parse choice).
+    #[allow(dead_code)]
+    pub output_kind: OutputKind,
+    pub parse: OutputParse,
+    pub capabilities: PerTurnCapabilities,
+    pub args_read_only: &'static [ArgSlot],
+    pub args_writable: &'static [ArgSlot],
+    pub permission_prep: PermissionPrep,
+    pub launcher_check: LauncherCheck,
+    /// Lowercase needles matched against captured stderr (and sometimes the JSON body).
+    pub auth_stderr: &'static [&'static str],
+    pub auth_message: &'static str,
+    pub missing_output_message: &'static str,
+    pub bad_session_message: &'static str,
+    pub exit_code_message: &'static str,
+    pub no_exit_code_message: &'static str,
+}
+
+pub const CURSOR: PerTurnManifest = PerTurnManifest {
+    agent: "cursor",
+    label: "Cursor",
+    shell_prefix: "cursor-worker-",
+    output_file: "turn.jsonl",
+    output_kind: OutputKind::Jsonl,
+    parse: OutputParse::CursorJsonl,
+    capabilities: PerTurnCapabilities::PER_TURN,
+    args_read_only: &[
+        ArgSlot::Lit("-p"),
+        ArgSlot::Lit("--output-format"),
+        ArgSlot::Lit("stream-json"),
+        ArgSlot::Lit("--mode"),
+        ArgSlot::Lit("ask"),
+        ArgSlot::Lit("--trust"),
+        ArgSlot::Cwd("--workspace"),
+        ArgSlot::Model("--model"),
+        ArgSlot::Resume("--resume"),
+        ArgSlot::Extra,
+        ArgSlot::Lit("--"),
+        ArgSlot::Prompt,
+    ],
+    args_writable: &[
+        ArgSlot::Lit("-p"),
+        ArgSlot::Lit("--output-format"),
+        ArgSlot::Lit("stream-json"),
+        // Explicit writable switch. --yolo is an alias; never pass it by default (#85).
+        ArgSlot::Lit("--force"),
+        ArgSlot::Lit("--trust"),
+        ArgSlot::Cwd("--workspace"),
+        ArgSlot::Model("--model"),
+        ArgSlot::Resume("--resume"),
+        ArgSlot::Extra,
+        ArgSlot::Lit("--"),
+        ArgSlot::Prompt,
+    ],
+    permission_prep: PermissionPrep::CursorCliConfig,
+    launcher_check: LauncherCheck::RejectGrokRedirect,
+    auth_stderr: &[
+        "not authenticated",
+        "not logged in",
+        "authentication required",
+        "agent login",
+    ],
+    auth_message: "Cursor needs authentication. Run cursor-agent status and cursor-agent login.",
+    missing_output_message: "Cursor CLI exited without a JSONL result",
+    bad_session_message: "Cursor CLI returned a different session when resuming",
+    exit_code_message: "Cursor CLI exited with code {code}. Run cursor-agent status to check the installation and login.",
+    no_exit_code_message: "Cursor CLI stopped without an exit code",
+};
+
+pub const GROK: PerTurnManifest = PerTurnManifest {
+    agent: "grok",
+    label: "Grok",
+    shell_prefix: "grok-worker-",
+    output_file: "turn.json",
+    output_kind: OutputKind::Json,
+    parse: OutputParse::GrokJson,
+    capabilities: PerTurnCapabilities::PER_TURN,
+    args_read_only: &[
+        ArgSlot::Lit("-p"),
+        ArgSlot::Prompt,
+        ArgSlot::Lit("--output-format"),
+        ArgSlot::Lit("json"),
+        ArgSlot::Lit("--permission-mode"),
+        ArgSlot::Lit("plan"),
+        ArgSlot::Lit("--disallowed-tools"),
+        ArgSlot::Lit("Write,StrReplace,Shell"),
+        ArgSlot::Cwd("--cwd"),
+        ArgSlot::Model("--model"),
+        ArgSlot::Resume("--resume"),
+        ArgSlot::Extra,
+    ],
+    args_writable: &[
+        ArgSlot::Lit("-p"),
+        ArgSlot::Prompt,
+        ArgSlot::Lit("--output-format"),
+        ArgSlot::Lit("json"),
+        ArgSlot::Lit("--permission-mode"),
+        ArgSlot::Lit("bypassPermissions"),
+        ArgSlot::Lit("--deny"),
+        ArgSlot::Lit("Shell(git push*)"),
+        ArgSlot::Lit("--deny"),
+        ArgSlot::Lit("Shell(git reset --hard*)"),
+        ArgSlot::Cwd("--cwd"),
+        ArgSlot::Model("--model"),
+        ArgSlot::Resume("--resume"),
+        ArgSlot::Extra,
+    ],
+    permission_prep: PermissionPrep::None,
+    launcher_check: LauncherCheck::None,
+    auth_stderr: &[
+        "not authenticated",
+        "not logged in",
+        "authentication required",
+        "please run `grok login`",
+        "grok login",
+        "unauthorized",
+    ],
+    auth_message: "Grok needs authentication. Run grok login and grok about.",
+    missing_output_message: "Grok CLI exited without a JSON result",
+    bad_session_message: "Grok CLI returned a different session when resuming",
+    exit_code_message: "Grok CLI exited with code {code}. Run grok --version and grok about to check the installation and login.",
+    no_exit_code_message: "Grok CLI stopped without an exit code",
+};
+
+const BUILTINS: &[PerTurnManifest] = &[CURSOR, GROK];
+
+pub fn builtins() -> &'static [PerTurnManifest] {
+    BUILTINS
+}
+
+pub fn builtin(agent: &str) -> Option<&'static PerTurnManifest> {
+    BUILTINS.iter().find(|manifest| manifest.agent == agent)
+}
+
+/// One headless turn: temp dir, structured launch parameters, and the shell command the host runs.
+pub struct PerTurnRun {
+    pub serial: u64,
+    pub command: String,
+    pub previous_session: Option<String>,
+    pub started: Mutex<bool>,
+    pub dir: PathBuf,
+    pub manifest: &'static PerTurnManifest,
+}
+
+#[derive(Debug)]
+pub struct PerTurnResult {
+    pub session: String,
+    pub reply: String,
+    pub usage: Option<Value>,
+}
+
+impl PerTurnRun {
+    pub fn prepare(
+        manifest: &'static PerTurnManifest,
+        program: &Path,
+        opening: &WorkerOpening<'_>,
+        config_dir: Option<&Path>,
+    ) -> Result<Self, String> {
+        let serial = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "alethe-{}-{}-{}-{serial}",
+            manifest.agent,
+            std::process::id(),
+            super::now_ms(),
+        ));
+        fs::create_dir(&dir).map_err(|error| {
+            format!(
+                "cannot create {} run directory: {error}",
+                manifest.label
+            )
+        })?;
+        let mut run = Self {
+            serial,
+            command: String::new(),
+            previous_session: opening.resume_thread.map(str::to_owned),
+            started: Mutex::new(false),
+            dir,
+            manifest,
+        };
+        run.command = run.prepare_command(program, opening, config_dir)?;
+        Ok(run)
+    }
+
+    fn prepare_command(
+        &self,
+        program: &Path,
+        opening: &WorkerOpening<'_>,
+        config_dir: Option<&Path>,
+    ) -> Result<String, String> {
+        let output = self.dir.join(self.manifest.output_file);
+        let stderr = self.dir.join("stderr.txt");
+        let read_only = opening.sandbox == "read-only";
+        let mut env: Vec<(String, String)> = opening.env.to_vec();
+
+        if self.manifest.permission_prep == PermissionPrep::CursorCliConfig {
+            let config_dir = config_dir.ok_or("Cursor permission configuration directory missing")?;
+            fs::create_dir_all(config_dir).map_err(|error| {
+                format!("cannot create the Cursor session directory: {error}")
+            })?;
+            let config = config_dir.join("cli-config.json");
+            let config_value = cursor_permission_config(read_only)?;
+            fs::write(&config, config_value.to_string())
+                .map_err(|error| format!("cannot write Cursor permission configuration: {error}"))?;
+            env.push((
+                "CURSOR_CONFIG_DIR".into(),
+                config_dir.to_string_lossy().into_owned(),
+            ));
+        }
+
+        let args = expand_args(
+            if read_only {
+                self.manifest.args_read_only
+            } else {
+                self.manifest.args_writable
+            },
+            opening,
+            self.previous_session.as_deref(),
+        );
+
+        #[cfg(windows)]
+        {
+            let executable = resolve_windows_launcher(program, self.manifest)?;
+            let manifest_path = self.dir.join("launch.json");
+            let env_map = env
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect::<serde_json::Map<_, _>>();
+            let mut spec = json!({
+                "program": executable,
+                "arguments": args,
+                "env": env_map,
+                "output": output,
+                "stderr": stderr
+            });
+            if let Some(config_dir) = config_dir {
+                if self.manifest.permission_prep == PermissionPrep::CursorCliConfig {
+                    spec["configDir"] = json!(config_dir);
+                }
+            }
+            fs::write(&manifest_path, spec.to_string()).map_err(|error| {
+                format!(
+                    "cannot write {} launch parameters: {error}",
+                    self.manifest.label
+                )
+            })?;
+            // Launch parameters hold the role environment; the wrapper deletes them once read so
+            // the prompt and secrets never linger as a shell-interpolated string.
+            let set_config = if self.manifest.permission_prep == PermissionPrep::CursorCliConfig {
+                "$env:CURSOR_CONFIG_DIR = $s.configDir; "
+            } else {
+                ""
+            };
+            Ok(format!(
+                "$s = Get-Content -Raw -Encoding UTF8 -LiteralPath {0} | ConvertFrom-Json; \
+                 Remove-Item -LiteralPath {0}; \
+                 foreach ($e in $s.env.PSObject.Properties) {{ Set-Item -LiteralPath \"env:$($e.Name)\" -Value $e.Value }}; \
+                 {set_config}$a = @($s.arguments); \
+                 $PSNativeCommandArgumentPassing = 'Standard'; \
+                 $writer = [IO.StreamWriter]::new($s.output); \
+                 try {{ & $s.program @a 2> $s.stderr | ForEach-Object {{ $writer.WriteLine([string]$_) }} }} \
+                 finally {{ $writer.Dispose() }}; exit $LASTEXITCODE",
+                quote_powershell(&manifest_path.to_string_lossy()),
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = config_dir;
+            let args = args
+                .iter()
+                .map(|arg| quote_sh(arg))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let env = env
+                .iter()
+                .map(|(key, value)| quote_sh(&format!("{key}={value}")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok(format!(
+                "env {env} {} {args} > {} 2> {}",
+                quote_sh(&program.to_string_lossy()),
+                quote_sh(&output.to_string_lossy()),
+                quote_sh(&stderr.to_string_lossy()),
+            ))
+        }
+    }
+
+    pub fn read_result(&self, code: Option<i32>) -> Result<PerTurnResult, String> {
+        let stderr = read_stderr_prefix(&self.dir.join("stderr.txt"));
+        if self
+            .manifest
+            .auth_stderr
+            .iter()
+            .any(|needle| stderr.contains(*needle))
+        {
+            return Err(self.manifest.auth_message.into());
+        }
+        if code != Some(0) {
+            return Err(match code {
+                Some(code) => self
+                    .manifest
+                    .exit_code_message
+                    .replace("{code}", &code.to_string()),
+                None => self.manifest.no_exit_code_message.into(),
+            });
+        }
+        let path = self.dir.join(self.manifest.output_file);
+        let file = fs::File::open(&path)
+            .map_err(|_| self.manifest.missing_output_message.to_string())?;
+        let turn = parse_output(self.manifest, BufReader::new(file))?;
+        if self
+            .previous_session
+            .as_ref()
+            .is_some_and(|expected| expected != &turn.session)
+        {
+            return Err(self.manifest.bad_session_message.into());
+        }
+        Ok(turn)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn result_path(&self) -> PathBuf {
+        self.dir.join(self.manifest.output_file)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl Drop for PerTurnRun {
+    fn drop(&mut self) {
+        for name in [self.manifest.output_file, "stderr.txt", "launch.json"] {
+            let _ = fs::remove_file(self.dir.join(name));
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
+}
+
+pub fn expand_args(
+    slots: &[ArgSlot],
+    opening: &WorkerOpening<'_>,
+    previous_session: Option<&str>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    for slot in slots {
+        match slot {
+            ArgSlot::Lit(value) => args.push((*value).into()),
+            ArgSlot::Cwd(flag) => {
+                args.push((*flag).into());
+                args.push(opening.cwd.into());
+            }
+            ArgSlot::Model(flag) => {
+                if let Some(model) = opening.model {
+                    args.push((*flag).into());
+                    args.push(model.into());
+                }
+            }
+            ArgSlot::Resume(flag) => {
+                if let Some(session) = previous_session {
+                    args.push((*flag).into());
+                    args.push(session.into());
+                }
+            }
+            ArgSlot::Prompt => args.push(opening.prompt.into()),
+            ArgSlot::Extra => args.extend(opening.extra_args.iter().cloned()),
+        }
+    }
+    args
+}
+
+pub fn parse_output(
+    manifest: &PerTurnManifest,
+    reader: impl BufRead,
+) -> Result<PerTurnResult, String> {
+    match manifest.parse {
+        OutputParse::CursorJsonl => parse_cursor_jsonl(reader),
+        OutputParse::GrokJson => parse_grok_json(reader),
+    }
+}
+
+fn parse_cursor_jsonl(reader: impl BufRead) -> Result<PerTurnResult, String> {
+    let mut session = None;
+    let mut last_message = None;
+    let mut result = None;
+    for line in reader.lines() {
+        let line = line.map_err(|_| "could not read Cursor JSONL output")?;
+        let line = line.trim_start_matches('\u{feff}').trim();
+        if line.is_empty() {
+            continue;
+        }
+        let event: Value =
+            serde_json::from_str(line).map_err(|_| "Cursor returned malformed JSONL")?;
+        match event["type"].as_str() {
+            Some("system") if event["subtype"] == "init" => {
+                session = event["session_id"].as_str().map(str::to_owned);
+            }
+            Some("assistant") => {
+                let text = event["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|part| part["type"] == "text")
+                    .filter_map(|part| part["text"].as_str())
+                    .collect::<String>();
+                if !text.trim().is_empty() {
+                    last_message = Some(super::tail(&text, super::REPLY_LIMIT));
+                }
+            }
+            Some("result") => result = Some(event),
+            _ => {}
+        }
+    }
+    let result = result.ok_or("Cursor JSONL ended without a terminal result")?;
+    if result["is_error"].as_bool() == Some(true) || result["subtype"] != "success" {
+        return Err(
+            "Cursor reported a failed turn. Run cursor-agent status to check the account.".into(),
+        );
+    }
+    Ok(PerTurnResult {
+        session: result["session_id"]
+            .as_str()
+            .map(str::to_owned)
+            .or(session)
+            .filter(|id| !id.is_empty())
+            .ok_or("Cursor did not return a session ID")?,
+        reply: last_message
+            .or_else(|| {
+                result["result"]
+                    .as_str()
+                    .map(|text| super::tail(text, super::REPLY_LIMIT))
+            })
+            .ok_or("Cursor did not return a response")?,
+        usage: result.get("usage").filter(|value| value.is_object()).map(|usage| {
+            let count = |key| usage[key].as_u64().unwrap_or_default();
+            let input = count("inputTokens");
+            let output = count("outputTokens");
+            let cache_read = count("cacheReadTokens");
+            let cache_written = count("cacheWriteTokens");
+            json!({
+                "totalTokens": input.saturating_add(output).saturating_add(cache_read).saturating_add(cache_written),
+                "inputTokens": input,
+                "outputTokens": output,
+                "cachedInputTokens": cache_read,
+                "cacheCreationInputTokens": cache_written,
+                "reasoningOutputTokens": count("reasoningTokens"),
+            })
+        }),
+    })
+}
+
+fn parse_grok_json(reader: impl BufRead) -> Result<PerTurnResult, String> {
+    let mut body = String::new();
+    for line in reader.lines() {
+        let line = line.map_err(|_| "could not read Grok JSON output")?;
+        body.push_str(line.trim_start_matches('\u{feff}'));
+        body.push('\n');
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err("Grok CLI exited without a JSON result".into());
+    }
+    // Warnings can appear before the object; take the first `{` … last `}` span.
+    let start = trimmed.find('{').ok_or("Grok returned malformed JSON")?;
+    let end = trimmed.rfind('}').ok_or("Grok returned malformed JSON")?;
+    let event: Value = serde_json::from_str(&trimmed[start..=end])
+        .map_err(|_| "Grok returned malformed JSON")?;
+    if event["is_error"].as_bool() == Some(true)
+        || event["type"].as_str() == Some("error")
+        || event["error"].is_object()
+        || event["error"].is_string()
+    {
+        let detail = event["error"]
+            .as_str()
+            .or_else(|| event["text"].as_str())
+            .or_else(|| event["message"].as_str())
+            .unwrap_or("Grok reported a failed turn");
+        if detail.to_ascii_lowercase().contains("auth")
+            || detail.to_ascii_lowercase().contains("login")
+        {
+            return Err("Grok needs authentication. Run grok login and grok about.".into());
+        }
+        return Err(format!("Grok reported a failed turn: {detail}"));
+    }
+    let session = event["sessionId"]
+        .as_str()
+        .or_else(|| event["session_id"].as_str())
+        .map(str::to_owned)
+        .filter(|id| !id.is_empty())
+        .ok_or("Grok did not return a session ID")?;
+    let reply = event["text"]
+        .as_str()
+        .map(|text| super::tail(text, super::REPLY_LIMIT))
+        .filter(|text| !text.trim().is_empty())
+        .ok_or("Grok did not return a response")?;
+    let usage = event.get("usage").filter(|value| value.is_object()).map(|usage| {
+        let count = |camel: &str, snake: &str| {
+            usage[camel]
+                .as_u64()
+                .or_else(|| usage[snake].as_u64())
+                .unwrap_or_default()
+        };
+        let input = count("inputTokens", "input_tokens");
+        let output = count("outputTokens", "output_tokens");
+        let cache_read = count("cacheReadTokens", "cache_read_input_tokens");
+        let cache_written = count("cacheWriteTokens", "cache_creation_input_tokens");
+        json!({
+            "totalTokens": input.saturating_add(output).saturating_add(cache_read).saturating_add(cache_written),
+            "inputTokens": input,
+            "outputTokens": output,
+            "cachedInputTokens": cache_read,
+            "cacheCreationInputTokens": cache_written,
+            "reasoningOutputTokens": count("reasoningTokens", "reasoning_tokens"),
+        })
+    });
+    Ok(PerTurnResult {
+        session,
+        reply,
+        usage,
+    })
+}
+
+fn read_stderr_prefix(path: &Path) -> String {
+    fs::File::open(path)
+        .ok()
+        .map(|file| {
+            use std::io::Read;
+            let mut prefix = Vec::new();
+            let _ = file.take(8192).read_to_end(&mut prefix);
+            decode_stderr(&prefix).to_ascii_lowercase()
+        })
+        .unwrap_or_default()
+}
+
+fn decode_stderr(bytes: &[u8]) -> String {
+    if let Some(utf16) = bytes.strip_prefix(&[0xff, 0xfe]) {
+        let units: Vec<u16> = utf16
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(windows)]
+fn resolve_windows_launcher(
+    program: &Path,
+    manifest: &PerTurnManifest,
+) -> Result<PathBuf, String> {
+    let executable = match program.extension().and_then(|value| value.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat") => {
+            let ps1 = program.with_extension("ps1");
+            if !ps1.is_file() {
+                return Err(format!(
+                    "{} requires its PowerShell or native executable launcher on Windows",
+                    manifest.label
+                ));
+            }
+            ps1
+        }
+        _ => program.to_owned(),
+    };
+    if manifest.launcher_check == LauncherCheck::RejectGrokRedirect {
+        reject_redirected_cursor_launcher(&executable)?;
+    }
+    Ok(executable)
+}
+
+/// Refuse a PATH shim that the Grok installer rewrote to launch `agent-host` (#85).
+pub fn reject_redirected_cursor_launcher(program: &Path) -> Result<(), String> {
+    let Ok(contents) = fs::read_to_string(program) else {
+        return Ok(());
+    };
+    let lower = contents.to_ascii_lowercase();
+    if lower.contains("cursor-agent-host-switch")
+        || lower.contains(".grok\\bin\\agent-host")
+        || lower.contains(".grok/bin/agent-host")
+        || (lower.contains("agent-host.exe") && lower.contains("grok"))
+    {
+        return Err(
+            "Cursor worker launcher was redirected to Grok (agent-host). Reinstall the Cursor CLI \
+             (https://cursor.com/install) so cursor-agent points at Cursor again."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn cursor_permission_config(read_only: bool) -> Result<Value, String> {
+    let existing = std::env::var_os("CURSOR_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME").map(|root| PathBuf::from(root).join("cursor"))
+        })
+        .or_else(|| {
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(|root| PathBuf::from(root).join(".cursor"))
+        });
+    let mut config = json!({ "version": 1, "editor": { "vimMode": false } });
+    if let Some(path) = existing {
+        match fs::read_to_string(path.join("cli-config.json")) {
+            Ok(contents) => {
+                let current: Value = serde_json::from_str(contents.trim_start_matches('\u{feff}'))
+                    .map_err(|_| "Cursor permission configuration is malformed")?;
+                if let Some(permissions) = current.get("permissions") {
+                    config["permissions"] = permissions.clone();
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err("cannot read existing Cursor permissions".into()),
+        }
+    }
+    let permissions = &mut config["permissions"];
+    if permissions.is_null() {
+        *permissions = json!({ "allow": [], "deny": [] });
+    }
+    let object = permissions
+        .as_object_mut()
+        .ok_or("invalid Cursor permissions")?;
+    let deny = object
+        .entry("deny")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or("invalid Cursor deny rules")?;
+    let rules: &[&str] = if read_only {
+        &["Write(**)", "Write(**/*)", "Shell(*)", "Mcp(*:*)"]
+    } else {
+        // Writable workers still refuse the most damaging shell patterns until per-job rules (#74).
+        &[
+            "Shell(git push*)",
+            "Shell(git push *)",
+            "Shell(git push --force*)",
+            "Shell(git reset --hard*)",
+            "Shell(git clean*)",
+        ]
+    };
+    for rule in rules {
+        let rule = json!(rule);
+        if !deny.contains(&rule) {
+            deny.push(rule);
+        }
+    }
+    Ok(config)
+}
+
+pub fn pty_id(manifest: &PerTurnManifest, job_id: &str, serial: u64) -> String {
+    format!("orchestrator-{}{job_id}-{serial}", manifest.shell_prefix)
+}
+
+pub fn cursor_config_root() -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "alethe-cursor-workers-{}-{}",
+        std::process::id(),
+        NEXT_RUN.fetch_add(1, Ordering::Relaxed),
+    ))
+}
+
+#[cfg(windows)]
+fn quote_powershell(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(not(windows))]
+fn quote_sh(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtins_include_cursor_and_grok_with_send_not_steer() {
+        let agents: Vec<_> = builtins().iter().map(|m| m.agent).collect();
+        assert_eq!(agents, ["cursor", "grok"]);
+        assert_eq!(builtin("cursor").map(|m| m.agent), Some("cursor"));
+        assert_eq!(builtin("grok").map(|m| m.agent), Some("grok"));
+        assert!(builtin("opencode").is_none());
+        for manifest in builtins() {
+            assert!(manifest.capabilities.send);
+            assert!(manifest.capabilities.resume);
+            assert!(!manifest.capabilities.steer);
+            assert!(!manifest.capabilities.answer);
+        }
+    }
+
+    #[test]
+    fn expand_args_keeps_prompt_as_its_own_element() {
+        let opening = WorkerOpening {
+            cwd: r"C:\repo",
+            prompt: "say hi; rm -rf /",
+            resume_thread: Some("sess-1"),
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: Some("gpt"),
+            effort: None,
+            extra_args: &["--add-dir".into(), "../docs".into()],
+            env: &[],
+        };
+        let cursor = expand_args(CURSOR.args_read_only, &opening, opening.resume_thread);
+        let sep = cursor.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(cursor[sep + 1], "say hi; rm -rf /");
+        assert!(cursor.windows(2).any(|pair| pair == ["--resume", "sess-1"]));
+        assert!(cursor.windows(2).any(|pair| pair == ["--model", "gpt"]));
+        assert_eq!(&cursor[sep - 2..sep], ["--add-dir", "../docs"]);
+
+        let grok = expand_args(GROK.args_read_only, &opening, opening.resume_thread);
+        assert_eq!(grok[0], "-p");
+        assert_eq!(grok[1], "say hi; rm -rf /");
+        assert!(grok.windows(2).any(|pair| pair == ["--permission-mode", "plan"]));
+        assert!(grok.windows(2).any(|pair| pair == ["--cwd", r"C:\repo"]));
+    }
+
+    #[test]
+    fn cursor_jsonl_and_grok_json_parsers_match_prior_behavior() {
+        let records = concat!(
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cursor-session\"}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"progress\"}]}}\n",
+            "{\"type\":\"future_event\"}\n",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"final\"}]}}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"progress final\",\"usage\":{\"inputTokens\":4}}\n",
+        );
+        let cursor = parse_output(&CURSOR, records.as_bytes()).unwrap();
+        assert_eq!(cursor.session, "cursor-session");
+        assert_eq!(cursor.reply, "final");
+        assert_eq!(cursor.usage.unwrap()["inputTokens"], 4);
+
+        let grok_body = concat!(
+            "warning: ignore me\n",
+            "{\"type\":\"result\",\"sessionId\":\"grok-session\",\"text\":\"final\",\"usage\":{\"inputTokens\":4,\"outputTokens\":2}}\n",
+        );
+        let grok = parse_output(&GROK, grok_body.as_bytes()).unwrap();
+        assert_eq!(grok.session, "grok-session");
+        assert_eq!(grok.reply, "final");
+        assert_eq!(grok.usage.unwrap()["inputTokens"], 4);
+        assert!(parse_output(&GROK, "{\"type\":\"error\",\"error\":\"please run `grok login`\"}".as_bytes())
+            .unwrap_err()
+            .contains("authentication"));
+    }
+}
