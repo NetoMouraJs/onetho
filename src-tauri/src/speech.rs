@@ -670,13 +670,15 @@ fn tts_ready(dir: &Path, entry: &TtsCatalogEntry) -> bool {
 }
 
 /// What a downloaded Hugging Face model that sherpa cannot load reports.
-const HUB_INCOMPATIBLE: &str = "This model cannot run in Alethe. Remove it in Preferences → Voice.";
+fn hub_incompatible() -> String {
+    format!("This model cannot run in {}. Remove it in Preferences → Voice.", crate::brand::NAME)
+}
 
 /// A Hugging Face model that fails to load reads as incompatible; a catalog model keeps the
 /// engine's own error.
 fn load_error(model_id: &str, error: String) -> String {
     if installed::repo_of(model_id).is_some() {
-        HUB_INCOMPATIBLE.to_string()
+        hub_incompatible().to_string()
     } else {
         error
     }
@@ -2243,11 +2245,11 @@ mod tests {
         let sherpa = "failed to create OfflineRecognizer".to_string();
         assert_eq!(
             load_error("hf:csukuangfj/sherpa-onnx-whisper-turbo", sherpa.clone()),
-            HUB_INCOMPATIBLE
+            hub_incompatible()
         );
         assert_eq!(
-            HUB_INCOMPATIBLE,
-            "This model cannot run in Alethe. Remove it in Preferences → Voice."
+            hub_incompatible(),
+            hub_incompatible()
         );
         assert_eq!(load_error("whisper-base-int8", sherpa.clone()), sherpa);
     }

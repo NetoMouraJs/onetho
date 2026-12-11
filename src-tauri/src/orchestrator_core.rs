@@ -759,6 +759,26 @@ fn trimmed_job(mut job: Value) -> Value {
     job
 }
 
+/// Replace visible "Alethe" with the fork brand; leaves alethe_* tool names untouched.
+fn brand_agent_text(text: impl AsRef<str>) -> String {
+    text.as_ref().replace("Alethe", crate::brand::NAME)
+}
+
+fn brand_json_strings(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(brand_agent_text(text)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(brand_json_strings).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(key, child)| (key, brand_json_strings(child)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// The worker's time budget, stated at the start of its first turn. A warning sent mid-turn does
 /// not help: Codex only reads it once the text it is writing is done, which is often the answer
 /// itself, and then spends another round replying to it.
@@ -770,8 +790,9 @@ fn with_budget(text: String, timeout_ms: Option<u64>) -> String {
         return text;
     };
     format!(
-        "[Alethe] Time budget: {seconds} s from now. Write your answer by {} s; anything not \
+        "[{}] Time budget: {seconds} s from now. Write your answer by {} s; anything not \
          written when the budget ends is lost.\n\n{text}",
+        crate::brand::NAME,
         seconds * 7 / 10
     )
 }
@@ -783,7 +804,7 @@ mod budget_tests {
     #[test]
     fn the_first_turn_states_the_budget_and_when_to_answer() {
         let text = with_budget("Review the diff.".into(), Some(600_000));
-        assert!(text.starts_with("[Alethe] Time budget: 600 s"), "{text}");
+        assert!(text.starts_with(&format!("[{}] Time budget: 600 s", crate::brand::NAME)), "{text}");
         assert!(text.contains("by 420 s"), "{text}");
         assert!(text.ends_with("\n\nReview the diff."), "{text}");
     }
@@ -2687,7 +2708,7 @@ impl Core {
         let written = stdin.as_mut().map(|stdin| {
             [
                 json!({ "id": 1, "method": "initialize", "params": {
-                    "clientInfo": { "name": "alethe-orchestrator", "title": "Alethe", "version": "1" }
+                    "clientInfo": { "name": "alethe-orchestrator", "title": crate::brand::NAME, "version": "1" }
                 } }),
                 json!({ "method": "initialized" }),
                 // ponytail: one page of 100; follow nextCursor if Codex ever lists more.
@@ -4351,10 +4372,10 @@ fn planner_instructions(core: &Core) -> String {
              yourself.\n"
         )
     };
-    format!(
+    brand_agent_text(format!(
         "{PLANNER_OPENING}\nThis session is a planner: besides your own tools, {reach}\n\
          {PLANNER_WORKERS}{available}{shells_section}{rules}{PLANNER_PLAYBOOKS}{PLANNER_WORKING}"
-    )
+    ))
 }
 
 /// The shell tools exist only where something can run them: the desktop app registers a host,
@@ -4366,7 +4387,7 @@ fn tools_for(core: &Core) -> Value {
             array.extend(shell_tools());
         }
     }
-    list
+    brand_json_strings(list)
 }
 
 fn shell_tools() -> Vec<Value> {
@@ -4901,8 +4922,8 @@ fn delegate_cwd(
     }
     match planner {
         Some(planner) => core.planner_cwd(planner).ok_or_else(|| {
-            "cwd is required: Alethe does not know your terminal's folder, so pass cwd with the \
-             project's folder"
+            format!("cwd is required: {} does not know your terminal's folder, so pass cwd with the \
+             project's folder", crate::brand::NAME)
                 .to_string()
         }),
         None => std::env::current_dir()
@@ -5392,7 +5413,7 @@ fn dispatch_tool(
             core.shell_output(&shell_id, lines)
         }
 
-        "oc_guide" => Ok(Value::String(PLANNER_GUIDE.to_string())),
+        "oc_guide" => Ok(Value::String(brand_agent_text(PLANNER_GUIDE))),
         "oc_rules" => {
             let sets = core.rule_sets();
             match arguments
@@ -5642,7 +5663,7 @@ pub fn handle_mcp_body(core: &Core, body: &str, planner: Option<&str>) -> Option
                     .and_then(Value::as_str)
                     .unwrap_or("2025-06-18"),
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": MCP_SERVER_NAME, "title": "Onetho", "version": "1" },
+                "serverInfo": { "name": MCP_SERVER_NAME, "title": crate::brand::NAME, "version": "1" },
                 "instructions": planner_instructions(core)
             }
         }),

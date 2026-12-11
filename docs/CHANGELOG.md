@@ -67,6 +67,13 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 - **Dev diagnostics.** A local dashboard traces Claude and Codex usage refreshes and frontend failures with correlation IDs, timing and safe error categories.
 - **Dev diagnostic details.** Failed events can show a sanitized frontend stack and their full event ID.
 
+### Fixed
+
+- **Onetho in hard-coded and agent-facing copy.** CLI help/version/update, default save names,
+  voice HUD and model errors, Discord presence text, OpenRouter `X-Title`, and the instructions /
+  planner guide text handed to coding agents now use the Onetho brand (`#23`, `#39`). Tool names and
+  internal `alethe_*` identifiers stay unchanged.
+
 ### Changed
 
 - **Onetho orchestration MCP.** Agent sessions register the server as `onetho` and discover tools with

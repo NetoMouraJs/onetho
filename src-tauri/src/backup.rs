@@ -20,7 +20,9 @@ const MANIFEST_FORMAT: u32 = 1;
 const IMAGE_FIELDS: &[&str] = &["iconUrl", "profileImageUrl"];
 const MAX_EMBEDDED_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
-const IMAGE_USER_AGENT: &str = "Mozilla/5.0 (compatible; Alethe backup)";
+fn image_user_agent() -> String {
+    format!("Mozilla/5.0 (compatible; {} backup)", crate::brand::NAME)
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -186,7 +188,7 @@ async fn download_images(urls: BTreeSet<String>) -> EmbeddedImages {
     }
     let Ok(client) = reqwest::Client::builder()
         .timeout(IMAGE_TIMEOUT)
-        .user_agent(IMAGE_USER_AGENT)
+        .user_agent(image_user_agent())
         .build()
     else {
         images.failed = urls.into_iter().collect();
@@ -590,7 +592,8 @@ mod tests {
 
     fn scratch(label: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
-            "alethe-{label}-{}-{}",
+            "{}-{label}-{}-{}",
+            crate::brand::COMMAND,
             std::process::id(),
             nanoid::nanoid!(8)
         ));

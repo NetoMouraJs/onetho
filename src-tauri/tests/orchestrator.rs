@@ -6,6 +6,9 @@
 //! Worker tests spawn real Codex processes and are ignored by default:
 //! `cargo test --test orchestrator -- --ignored --test-threads=1`
 
+#[path = "../src/brand.rs"]
+mod brand;
+
 #[path = "../src/orchestrator_core.rs"]
 mod orchestrator_core;
 
@@ -501,7 +504,7 @@ fn the_handshake_tells_the_planner_it_is_inside_alethe() {
         .as_str()
         .expect("server instructions");
 
-    assert!(text.contains("inside Onetho"), "{text}");
+    assert!(text.contains(&format!("inside {}", brand::NAME)), "{text}");
     assert!(text.contains("oc_delegate"), "{text}");
     assert!(text.contains("Workers available now: codex."), "{text}");
     assert!(text.contains("Up to 4 run at once"), "{text}");
