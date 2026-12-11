@@ -976,6 +976,7 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
   'prefs.orchestrationCodexOnly': 'Só para workers Codex',
   'prefs.orchestrationCursorReadOnly': 'Workers Cursor sempre executam em modo somente leitura',
+  'prefs.orchestrationGrokReadOnly': 'Workers Grok sempre executam em modo somente leitura',
   'prefs.orchestrationRoleMore': 'Mais opções',
   'prefs.orchestrationRoleLess': 'Menos opções',
   'prefs.orchestrationExtraArgs': 'Argumentos extras',

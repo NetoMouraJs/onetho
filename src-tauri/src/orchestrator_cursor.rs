@@ -441,7 +441,7 @@ impl Core {
             text,
             true,
             true,
-            Some(CursorCompletion { serial, turn }),
+            Some(super::OneProcessCompletion::Cursor(CursorCompletion { serial, turn })),
         );
     }
 

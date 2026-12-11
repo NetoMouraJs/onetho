@@ -36,6 +36,10 @@ describe('role extras', () => {
       value: '--model',
     })
     expect(roleProfileProblem(role({ agent: 'cursor', extraArgs: ['--yolo'] }))?.kind).toBe('flag')
+    expect(
+      roleProfileProblem(role({ agent: 'grok', readOnly: true, extraArgs: ['--permission-mode'] }))
+        ?.kind,
+    ).toBe('flag')
     expect(roleProfileProblem(role({ env: { path: 'x' } }))).toEqual({ kind: 'env', value: 'path' })
     expect(roleProfileProblem(role({ env: { AI_MEMORY_X: '1' } }))?.kind).toBe('env')
     expect(roleProfileProblem(role({ extraArgs: ['-c', 'x=1'], env: { CODEX_HOME: 'y' } }))).toBe(

@@ -320,7 +320,7 @@ describe('preference normalization', () => {
           { ...writer, name: 'reader', readOnly: true },
           { ...reviewer, model: null },
           { ...reviewer, name: '-flag' },
-          { ...reviewer, name: 'odd', agent: 'grok' as 'codex' },
+          { ...reviewer, name: 'odd', agent: 'gemini' as 'codex' },
           { ...reviewer, name: 'spaced', model: 'gpt 6' },
           // Past what the orchestrator can hold, so the whole settings would be refused.
           { ...reviewer, name: 'endless', timeoutSeconds: 1e20 },

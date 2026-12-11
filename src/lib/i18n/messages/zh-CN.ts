@@ -839,6 +839,7 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationCustomModel': '使用“{value}”',
   'prefs.orchestrationCodexOnly': '仅限 Codex 工作者',
   'prefs.orchestrationCursorReadOnly': 'Cursor 工作者始终以只读模式运行',
+  'prefs.orchestrationGrokReadOnly': 'Grok 工作者始终以只读模式运行',
   'prefs.orchestrationRoleMore': '更多选项',
   'prefs.orchestrationRoleLess': '收起选项',
   'prefs.orchestrationExtraArgs': '额外参数',

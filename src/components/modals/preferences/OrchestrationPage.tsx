@@ -32,7 +32,7 @@ import { RoleExtras } from './RoleExtras'
 import { RoutingSection } from './RoutingSection'
 import { StrategyArchitecture } from './StrategyArchitecture'
 
-const AGENTS: OrchestrationRole['agent'][] = ['codex', 'claude', 'cursor']
+const AGENTS: OrchestrationRole['agent'][] = ['codex', 'claude', 'cursor', 'grok']
 const ORCHESTRATORS: NonNullable<OrchestrationRole['orchestrator']>[] = ['claude', 'codex']
 const SKILL_PROVIDERS: Array<{
   value: OrchestrationSkillSettings['conserveProvider']
@@ -79,7 +79,9 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
   const [models, setModels] = useState<CodexModelOption[] | null>(null)
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [cursorModels, setCursorModels] = useState<DiscoveredModel[]>([])
+  const [grokModels, setGrokModels] = useState<DiscoveredModel[]>([])
   const hasCursorRole = settings.roles.some((role) => role.agent === 'cursor')
+  const hasGrokRole = settings.roles.some((role) => role.agent === 'grok')
   // A name being typed that cannot be saved yet, tied to the saved name of its row.
   const [nameDraft, setNameDraft] = useState<{ index: number; base: string; text: string } | null>(
     null,
@@ -107,6 +109,17 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
       live = false
     }
   }, [hasCursorRole])
+
+  useEffect(() => {
+    if (!hasGrokRole) return
+    let live = true
+    discoverProviderModels('grok')
+      .then((list) => live && setGrokModels(list))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [hasGrokRole])
 
   // A fallback that no longer names a role this one may run as is dropped as the roles change.
   const withValidFallbacks = (roles: OrchestrationRole[]) =>
@@ -165,7 +178,12 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
   }
 
   const setAgent = (index: number, agent: OrchestrationRole['agent']) =>
-    saveRole(index, { agent, model: null, effort: null, readOnly: agent === 'cursor' })
+    saveRole(index, {
+      agent,
+      model: null,
+      effort: null,
+      readOnly: agent === 'cursor' || agent === 'grok',
+    })
 
   const setModel = (index: number, role: OrchestrationRole, value: string) => {
     if (value !== '' && !isOrchestrationName(value)) return
@@ -182,7 +200,9 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
         ? (models ?? []).map((option) => ({ value: option.model, label: option.name }))
         : role.agent === 'cursor'
           ? cursorModels.map((option) => ({ value: option.id, label: option.label }))
-          : []
+          : role.agent === 'grok'
+            ? grokModels.map((option) => ({ value: option.id, label: option.label }))
+            : []
     const current =
       role.model && !listed.some((option) => option.value === role.model)
         ? [{ value: role.model, label: role.model }]
@@ -447,6 +467,8 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                 : name
               const codex = role.agent === 'codex'
               const cursor = role.agent === 'cursor'
+              const grok = role.agent === 'grok'
+              const shellReadOnly = cursor || grok
               const draft =
                 nameDraft && nameDraft.index === index && nameDraft.base === role.name
                   ? nameDraft.text
@@ -513,15 +535,18 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                     <Dropdown
                       value={role.effort ?? ''}
                       ariaLabel={t('prefs.orchestrationEffortFor', { name: label })}
-                      disabled={cursor}
+                      disabled={shellReadOnly}
                       options={[
                         { value: '', label: t('prefs.orchestrationModelDefault') },
-                        ...(codex ? effortsOf(role.model) : cursor ? [] : CLAUDE_EFFORTS).map(
-                          (effort) => ({
-                            value: effort,
-                            label: effort,
-                          }),
-                        ),
+                        ...(codex
+                          ? effortsOf(role.model)
+                          : shellReadOnly
+                            ? []
+                            : CLAUDE_EFFORTS
+                        ).map((effort) => ({
+                          value: effort,
+                          label: effort,
+                        })),
                       ]}
                       onChange={(value) => saveRole(index, { effort: value || null })}
                     />
@@ -535,9 +560,11 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                       title={
                         cursor
                           ? t('prefs.orchestrationCursorReadOnly')
-                          : codex
-                            ? undefined
-                            : t('prefs.orchestrationCodexOnly')
+                          : grok
+                            ? t('prefs.orchestrationGrokReadOnly')
+                            : codex
+                              ? undefined
+                              : t('prefs.orchestrationCodexOnly')
                       }
                       onClick={() => saveRole(index, { readOnly: !role.readOnly })}
                     />

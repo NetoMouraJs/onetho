@@ -116,6 +116,33 @@ const OWNED_FLAGS: Record<OrchestrationRole['agent'], readonly string[]> = {
     '--sandbox',
     '--approve-mcps',
   ],
+  grok: [
+    '-p',
+    '--single',
+    '--output-format',
+    '--prompt-file',
+    '--prompt-json',
+    '-r',
+    '--resume',
+    '-c',
+    '--continue',
+    '-s',
+    '--session-id',
+    '-m',
+    '--model',
+    '--permission-mode',
+    '--always-approve',
+    '--yolo',
+    '--cwd',
+    '--sandbox',
+    '--disallowed-tools',
+    '--deny',
+    '--allow',
+    '--tools',
+    '--max-turns',
+    '--reasoning-effort',
+    '--effort',
+  ],
 }
 
 /** Variables Onetho sets on workers itself, compared case-insensitively. */
@@ -199,7 +226,9 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
     instructions,
   } = role as Record<string, unknown>
   if (typeof name !== 'string' || !isOrchestrationName(name)) return false
-  if (agent !== 'codex' && agent !== 'claude' && agent !== 'cursor') return false
+  if (agent !== 'codex' && agent !== 'claude' && agent !== 'cursor' && agent !== 'grok') {
+    return false
+  }
   if (!optionalName(model) || !optionalName(effort) || typeof readOnly !== 'boolean') return false
   if (timeoutSeconds !== null && !wholeSeconds(timeoutSeconds)) return false
   if (!ORCHESTRATORS.includes(orchestrator)) return false
@@ -209,7 +238,8 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
     return false
   }
   // The headless Claude launch bypasses permissions and has no read-only mode.
-  if (agent === 'cursor') return readOnly && !effort
+  // Cursor and Grok workers are always read-only in v1 (#11 / #83).
+  if (agent === 'cursor' || agent === 'grok') return readOnly && !effort
   return agent === 'codex' || !readOnly
 }
 
