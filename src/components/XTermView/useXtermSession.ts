@@ -70,6 +70,8 @@ import {
   codexHooksConfigWrite,
   codexMcpConfigWrite,
   createCursorChat,
+  cursorMcpConfigWrite,
+  grokMcpConfigWrite,
   findCliLauncher,
   findWslCli,
   graphifyCodexConfigWrite,
@@ -1534,6 +1536,18 @@ export function useXtermSession(params: {
           if (disposed) return
         }
 
+        // Cursor and Grok have no per-launch --mcp-config; they read project MCP files. The shared
+        // stdio bridge (same as Codex) pins X-Alethe-Planner via a per-planner wrapper so concurrent
+        // panes stay attributed correctly without putting the listener token in the repo.
+        if (orchestratorEnabled && cwd && (command === 'cursor' || command === 'grok')) {
+          const write =
+            command === 'cursor'
+              ? cursorMcpConfigWrite(cwd, ptyId, plannerLabelFor(ptyId, command), command)
+              : grokMcpConfigWrite(cwd, ptyId, plannerLabelFor(ptyId, command), command)
+          await write.catch(() => undefined)
+          if (disposed) return
+        }
+
         const { preferences } = useProjectsStore.getState()
         if (
           command === 'opencode' &&
@@ -1550,16 +1564,25 @@ export function useXtermSession(params: {
           if (disposed) return
         }
 
+        // Cursor prompts to approve each project MCP server; auto-approve when we just registered
+        // the orchestrator bridge so the planner can call oc_* without a blocking prompt.
+        const cursorLaunchArgs =
+          command === 'cursor' && orchestratorEnabled
+            ? preparedRuntime.args.includes('--approve-mcps')
+              ? preparedRuntime.args
+              : [...preparedRuntime.args, '--approve-mcps']
+            : preparedRuntime.args
+
         const launch = command
           ? buildAgentLaunch(
               command,
-              preparedRuntime.args,
+              cursorLaunchArgs,
               resumeId,
               undefined,
               mcpConfigPaths,
               hooksSettingsPath,
             )
-          : { args: preparedRuntime.args, sessionId: undefined, createdSession: false }
+          : { args: cursorLaunchArgs, sessionId: undefined, createdSession: false }
         // Codex's `-c` overrides are root options, so they go before any subcommand (`resume`).
         const launchArgs = [...aiMemoryArgs, ...launch.args, ...router9Args]
         const spawnArgs = launchArgs.length > 0 ? launchArgs : undefined
