@@ -10,6 +10,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Interactive shell card preview (#38).** Shell cards open a live xterm overlay outside `.world`,
+  so agent TUI menus work on the canvas without zoom breaking clicks; pan/zoom stay intact.
 - **Focus in orchestrator (#33).** Claude/Codex terminal actions focus the project's board planner by
   `ptyId`, or link/create a board without duplicating one already open.
 - **Two shared Cargo caches.** Documented in [`BUILD_CACHE.md`](BUILD_CACHE.md): **Normal**

@@ -2734,6 +2734,8 @@ export const en = {
   'orchestrator.shell.openTerminal': 'Open terminal',
   'orchestrator.shell.remove': 'Remove',
   'orchestrator.shell.failed': 'The shell did not respond',
+  'orchestrator.shellLiveActive': 'Live terminal on this card',
+  'orchestrator.shellLiveClose': 'Close live terminal',
   'orchestrator.shell.viewGone':
     'This shell is not running. Start it again from the orchestration board.',
   'orchestrator.shortcut.applyName': 'Apply',

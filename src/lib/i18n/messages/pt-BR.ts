@@ -2780,6 +2780,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.shell.openTerminal': 'Abrir terminal',
   'orchestrator.shell.remove': 'Remover',
   'orchestrator.shell.failed': 'O shell não respondeu',
+  'orchestrator.shellLiveActive': 'Terminal ao vivo neste cartão',
+  'orchestrator.shellLiveClose': 'Fechar terminal ao vivo',
   'orchestrator.shell.viewGone':
     'Este shell não está rodando. Inicie de novo pelo quadro de orquestração.',
   'orchestrator.shortcut.applyName': 'Aplicar',
