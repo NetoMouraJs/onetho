@@ -152,9 +152,20 @@ export type RoleProfileProblem =
   | { kind: 'flag'; value: string }
   | { kind: 'env'; value: string }
   | { kind: 'envName'; value: string }
+  | { kind: 'mcpUnsupported'; value: OrchestrationRole['agent'] }
+
+/** Agents that can turn MCP access on for a worker (#74). Others reject `allowMcp: true`. */
+export const MCP_ACCESS_AGENTS = ['cursor', 'claude'] as const
+
+export function roleSupportsMcpAccess(agent: OrchestrationRole['agent']): boolean {
+  return (MCP_ACCESS_AGENTS as readonly string[]).includes(agent)
+}
 
 /** Why the orchestrator would refuse a role's extra arguments or environment, if it would. */
 export function roleProfileProblem(role: OrchestrationRole): RoleProfileProblem | null {
+  if (role.allowMcp && !roleSupportsMcpAccess(role.agent)) {
+    return { kind: 'mcpUnsupported', value: role.agent }
+  }
   const owned = OWNED_FLAGS[role.agent]
   for (const arg of role.extraArgs ?? []) {
     const flag = arg.split('=', 1)[0]
@@ -224,6 +235,7 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
     extraArgs,
     env,
     instructions,
+    allowMcp,
   } = role as Record<string, unknown>
   if (typeof name !== 'string' || !isOrchestrationName(name)) return false
   if (agent !== 'codex' && agent !== 'claude' && agent !== 'cursor' && agent !== 'grok') {
@@ -237,6 +249,7 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
   if (instructions !== undefined && instructions !== null && typeof instructions !== 'string') {
     return false
   }
+  if (allowMcp !== undefined && typeof allowMcp !== 'boolean') return false
   // The headless Claude launch bypasses permissions and has no read-only mode.
   // Cursor and Grok accept an explicit readOnly toggle (#85); they still reject effort.
   if (agent === 'cursor' || agent === 'grok') return !effort
@@ -271,8 +284,9 @@ export function normalizeOrchestrationSettings(raw: unknown): OrchestrationSetti
     ? source.defaultTimeoutSeconds
     : DEFAULTS.defaultTimeoutSeconds
   return {
-    roles: roles.map(({ fallback, orchestrator, ...rest }) => {
-      const role = orchestrator ? { ...rest, orchestrator } : rest
+    roles: roles.map(({ fallback, orchestrator, allowMcp, ...rest }) => {
+      const withMcp = { ...rest, allowMcp: allowMcp === true }
+      const role = orchestrator ? { ...withMcp, orchestrator } : withMcp
       return fallback && canFallBackToName(role, fallback, roles) ? { ...role, fallback } : role
     }),
     maxConcurrent,

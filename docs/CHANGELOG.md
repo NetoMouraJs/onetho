@@ -12,6 +12,11 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Per-role worker MCP access (first slice).** Preferences → Orchestration → More options can allow
+  MCP tools on a Cursor or Claude role. Cursor then omits the `Mcp(*:*)` deny and launches with
+  `--approve-mcps`; Claude roles without the toggle get `--disallowedTools mcp__*`. Enabling MCP on
+  Grok or Codex roles is refused for now. Named MCP server allowlists and a full permissions editor
+  are follow-ups.
 - **Per-turn worker runtime manifests.** Cursor and Grok orchestration workers share one headless
   transport driven by built-in manifests (argument templates, JSON/JSONL parse, stderr auth mapping,
   send/resume capabilities). Prompts stay structured argv end to end; OpenCode/Gemini builtins remain

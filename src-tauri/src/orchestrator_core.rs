@@ -191,14 +191,24 @@ pub struct Role {
     /// Text put ahead of every task this role runs.
     #[serde(default)]
     pub instructions: Option<String>,
+    /// Whether the worker may use MCP tools (#74). Default false.
+    #[serde(default)]
+    pub allow_mcp: bool,
 }
 
 /// Environment variables Alethe sets on workers itself; a role cannot replace them (#72).
 const RESERVED_WORKER_ENV: [&str; 3] = [PLANNER_ENV, "CURSOR_CONFIG_DIR", "PATH"];
 
-/// Why a role's customization cannot run, if it cannot (#72): an argument that collides with a
-/// flag the runtime sets, or an environment variable Alethe sets itself.
+/// Why a role's customization cannot run, if it cannot (#72 / #74): an argument that collides with
+/// a flag the runtime sets, an environment variable Alethe sets itself, or MCP access the runtime
+/// cannot enable yet.
 fn role_profile_problem(role: &Role) -> Option<String> {
+    if role.allow_mcp && role.agent != "cursor" && role.agent != "claude" {
+        return Some(format!(
+            "role {} cannot enable MCP access: {} workers do not support per-role MCP yet",
+            role.name, role.agent
+        ));
+    }
     let runtime = WorkerRuntime::for_agent(&role.agent).ok()?;
     let owned = runtime.owned_flags();
     for arg in &role.extra_args {
@@ -228,12 +238,13 @@ fn role_profile_problem(role: &Role) -> Option<String> {
     None
 }
 
-/// What a role adds to the worker it starts (#72).
+/// What a role adds to the worker it starts (#72 / #74).
 #[derive(Clone, Debug, Default)]
 struct WorkerProfile {
     extra_args: Vec<String>,
     env: Vec<(String, String)>,
     instructions: Option<String>,
+    allow_mcp: bool,
 }
 
 impl Role {
@@ -251,6 +262,7 @@ impl Role {
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .map(ToOwned::to_owned),
+            allow_mcp: self.allow_mcp,
         }
     }
 }
@@ -1771,15 +1783,16 @@ fn claude_worker_args(
 /// Roles the ai-memory hook records as they are; any other role, or none, is `automation`.
 const AI_MEMORY_SESSION_ROLES: [&str; 3] = ["builder", "reviewer", "qa"];
 
-/// What a worker's launch adds for ai-memory. Nothing is injected at start: the recovery snapshot
-/// `no-handoff` still lets through comes from any unfinished session in the project, usually the
-/// user's own. Workers never consume or leave the user's handoff, other workers query memory
-/// through MCP when they need it, and reviewer/QA workers get no MCP either. Old ai-memory builds
-/// ignore the variables, so they are always set; capture is untouched either way.
+/// What a worker's launch adds for ai-memory and MCP access (#74). Nothing is injected at start:
+/// the recovery snapshot `no-handoff` still lets through comes from any unfinished session in the
+/// project, usually the user's own. Workers never consume or leave the user's handoff. When
+/// `allow_mcp` is false, Claude workers deny every MCP tool; when true, only reviewer/QA still lose
+/// ai-memory MCP. Old ai-memory builds ignore the variables, so they are always set.
 fn ai_memory_worker_launch(
     agent: &str,
     role: Option<&str>,
     label: &str,
+    allow_mcp: bool,
 ) -> (Vec<String>, Vec<(String, String)>) {
     let role = role
         .map(str::to_ascii_lowercase)
@@ -1792,9 +1805,14 @@ fn ai_memory_worker_launch(
         ("AI_MEMORY_SESSION_ROLE".to_string(), role),
         ("AI_MEMORY_SESSION_LABEL".to_string(), label.to_string()),
     ];
-    let args = match (no_recall, agent) {
-        (true, "claude") => vec!["--disallowedTools".to_string(), "mcp__ai-memory__*".to_string()],
-        (true, "codex") => vec!["-c".to_string(), "mcp_servers.ai-memory.enabled=false".to_string()],
+    let args = match (allow_mcp, no_recall, agent) {
+        (false, _, "claude") => vec!["--disallowedTools".to_string(), "mcp__*".to_string()],
+        (true, true, "claude") => {
+            vec!["--disallowedTools".to_string(), "mcp__ai-memory__*".to_string()]
+        }
+        (_, true, "codex") => {
+            vec!["-c".to_string(), "mcp_servers.ai-memory.enabled=false".to_string()]
+        }
         _ => Vec::new(),
     };
     (args, env)
@@ -2748,6 +2766,7 @@ impl Core {
                     &job.agent,
                     job.role.as_deref(),
                     &ai_memory_session_label(job.run_label.as_deref(), &job.id),
+                    profile.allow_mcp,
                 ),
                 profile,
             );
@@ -2781,6 +2800,7 @@ impl Core {
             effort: effort.as_deref(),
             extra_args: &profile.extra_args,
             env: &profile.env,
+            allow_mcp: profile.allow_mcp,
         };
         if runtime == WorkerRuntime::Cursor {
             if let Err(error) = self.spawn_cursor_worker(job_id, &launcher.program, &opening) {
@@ -3812,7 +3832,8 @@ mod tests {
 
     #[test]
     fn a_builder_worker_keeps_mcp_but_gets_nothing_injected_at_start() {
-        let (args, env) = ai_memory_worker_launch("codex", Some("builder"), "LOCAL - JOB-1 (job-1)");
+        let (args, env) =
+            ai_memory_worker_launch("codex", Some("builder"), "LOCAL - JOB-1 (job-1)", true);
         assert!(args.is_empty(), "{args:?}");
         assert_eq!(env_of(&env, "AI_MEMORY_HOOK_INJECT"), Some("none"));
         assert_eq!(env_of(&env, "AI_MEMORY_AUTO_HANDOFF"), Some("off"));
@@ -3823,19 +3844,27 @@ mod tests {
     #[test]
     fn a_reviewer_or_qa_worker_gets_no_recall_on_either_agent() {
         for role in ["reviewer", "QA"] {
-            let (args, env) = ai_memory_worker_launch("codex", Some(role), "job-2");
+            let (args, env) = ai_memory_worker_launch("codex", Some(role), "job-2", true);
             assert_eq!(args, ["-c", "mcp_servers.ai-memory.enabled=false"]);
             assert_eq!(env_of(&env, "AI_MEMORY_HOOK_INJECT"), Some("none"));
             assert_eq!(env_of(&env, "AI_MEMORY_SESSION_ROLE"), Some(role.to_ascii_lowercase().as_str()));
-            let (args, _) = ai_memory_worker_launch("claude", Some(role), "job-2");
+            let (args, _) = ai_memory_worker_launch("claude", Some(role), "job-2", true);
             assert_eq!(args, ["--disallowedTools", "mcp__ai-memory__*"]);
         }
     }
 
     #[test]
+    fn a_claude_worker_without_mcp_access_denies_every_mcp_tool() {
+        let (args, _) = ai_memory_worker_launch("claude", Some("builder"), "job-mcp", false);
+        assert_eq!(args, ["--disallowedTools", "mcp__*"]);
+        let (args, _) = ai_memory_worker_launch("claude", Some("reviewer"), "job-mcp", false);
+        assert_eq!(args, ["--disallowedTools", "mcp__*"]);
+    }
+
+    #[test]
     fn a_worker_without_a_known_role_runs_as_automation() {
         for role in [None, Some("architect")] {
-            let (args, env) = ai_memory_worker_launch("claude", role, "job-3");
+            let (args, env) = ai_memory_worker_launch("claude", role, "job-3", true);
             assert!(args.is_empty(), "{args:?}");
             assert_eq!(env_of(&env, "AI_MEMORY_SESSION_ROLE"), Some("automation"));
             assert_eq!(env_of(&env, "AI_MEMORY_HOOK_INJECT"), Some("none"));
@@ -4057,6 +4086,7 @@ mod tests {
             effort: None,
             extra_args: &extra,
             env: &env,
+            allow_mcp: false,
         };
         for (launcher, runtime) in [
             (

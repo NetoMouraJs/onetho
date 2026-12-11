@@ -433,11 +433,106 @@ mod tests {
                     .any(|rule| rule.as_str() == Some("Shell(git push*)")),
                 "{deny:?}"
             );
+            // Writable still denies MCP until the role opts in (#74).
+            assert!(
+                deny.iter().any(|rule| rule.as_str() == Some("Mcp(*:*)")),
+                "{deny:?}"
+            );
+            assert!(!arguments.contains(&"--approve-mcps"), "{arguments:?}");
         }
         let snapshot = core.snapshot();
         let jobs = snapshot["jobs"].as_array().unwrap();
         assert_eq!(jobs[0]["readOnly"], false);
         assert_eq!(jobs[0]["agent"], "cursor");
+    }
+
+    #[test]
+    fn a_cursor_role_with_allow_mcp_approves_mcp_and_drops_the_deny() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::cursor_headless(PathBuf::from("fake-cursor.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "mcp-reader",
+                    "agent": "cursor",
+                    "readOnly": true,
+                    "allowMcp": true
+                }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Use an MCP tool"], "role": "mcp-reader", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+
+        let run = shell(&core, "job-01");
+        #[cfg(windows)]
+        {
+            let launch: Value =
+                serde_json::from_str(&fs::read_to_string(run.dir().join("launch.json")).unwrap())
+                    .unwrap();
+            let arguments = launch["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            assert!(arguments.contains(&"--approve-mcps"), "{arguments:?}");
+            assert!(
+                arguments.windows(2).any(|pair| pair == ["--mode", "ask"]),
+                "{arguments:?}"
+            );
+            let config: Value = serde_json::from_str(
+                &fs::read_to_string(
+                    PathBuf::from(launch["configDir"].as_str().unwrap()).join("cli-config.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let deny = config["permissions"]["deny"].as_array().unwrap();
+            assert!(!deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
+            assert!(deny.iter().any(|rule| rule == "Shell(*)"), "{deny:?}");
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = run;
+        }
+    }
+
+    #[test]
+    fn a_grok_role_cannot_enable_mcp_access() {
+        let core = Core::default();
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "grok-mcp",
+                    "agent": "grok",
+                    "readOnly": true,
+                    "allowMcp": true
+                }]
+            }))
+            .unwrap(),
+        );
+        let err = call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["x"], "role": "grok-mcp", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("cannot enable MCP access") && err.contains("grok"),
+            "{err}"
+        );
     }
 
     #[test]

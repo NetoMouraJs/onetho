@@ -853,6 +853,16 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationInstructions': '指令',
   'prefs.orchestrationInstructionsFor': '{name} 的指令',
   'prefs.orchestrationInstructionsHint': '放在该角色执行的每个任务之前。',
+  'prefs.orchestrationAllowMcp': '允许 MCP 工具',
+  'prefs.orchestrationAllowMcpFor': '允许 {name} 使用 MCP 工具',
+  'prefs.orchestrationAllowMcpHint':
+    '默认关闭。对 Cursor 开启时会加上 --approve-mcps 并去掉 Mcp 拒绝规则；对 Claude 开启时保留可用的 MCP 工具。按服务器名称的白名单稍后提供。',
+  'prefs.orchestrationAllowMcpCursor':
+    '开启后，Cursor 工作者会省略 Mcp(*:*) 拒绝规则并以 --approve-mcps 启动。关闭时即使可写角色也会拒绝 MCP。',
+  'prefs.orchestrationAllowMcpClaude':
+    '关闭时，Claude 工作者会加上 --disallowedTools mcp__*。开启时保留用户配置中的 MCP 工具（reviewer/qa 仍禁用 ai-memory）。',
+  'prefs.orchestrationAllowMcpUnsupported':
+    '{agent} 工作者尚不能通过角色开启 MCP 访问。请保持关闭；按服务器名称的白名单已推迟。',
   'prefs.orchestrationOwnedFlag': 'Onetho 会为 {agent} 工作者设置 {flag}，角色不能传入它。',
   'prefs.orchestrationReservedEnv': 'Onetho 会为工作者设置 {name}，角色不能修改它。',
   'prefs.orchestrationInvalidEnvName': '{name} 不是有效的变量名。',
@@ -3643,7 +3653,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.oal.loading': '正在读取 OpenAgentLink…',
   'orchestrator.oal.stale': '正在显示上次成功读取的数据。请刷新以查看更新。',
   'orchestrator.oal.error.read': '无法读取 OpenAgentLink 时间线。',
-  'orchestrator.oal.error.link': '无法关联房间。请检查本地 OpenAgentLink 设置及房间、问题和参与者 ID。',
+  'orchestrator.oal.error.link':
+    '无法关联房间。请检查本地 OpenAgentLink 设置及房间、问题和参与者 ID。',
   'orchestrator.oal.error.validate': '无法保存决定。请刷新时间线后重试。',
   'orchestrator.oal.linkHelp': '请使用已有房间和问题的 ID。',
   'orchestrator.oal.link': '关联房间',

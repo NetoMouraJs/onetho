@@ -46,14 +46,36 @@ describe('role extras', () => {
     expect(roleProfileProblem(role({ extraArgs: ['-c', 'x=1'], env: { CODEX_HOME: 'y' } }))).toBe(
       null,
     )
+    expect(roleProfileProblem(role({ agent: 'cursor', allowMcp: true }))).toBe(null)
+    expect(roleProfileProblem(role({ agent: 'claude', allowMcp: true }))).toBe(null)
+    expect(roleProfileProblem(role({ agent: 'grok', readOnly: true, allowMcp: true }))).toEqual({
+      kind: 'mcpUnsupported',
+      value: 'grok',
+    })
+    expect(roleProfileProblem(role({ agent: 'codex', allowMcp: true }))).toEqual({
+      kind: 'mcpUnsupported',
+      value: 'codex',
+    })
   })
 
   it('keeps the extras of a stored role and drops a role whose extras are malformed', () => {
-    const kept = role({ extraArgs: ['-c', 'x=1'], env: { A: '1' }, instructions: 'Be brief.' })
+    const kept = role({
+      extraArgs: ['-c', 'x=1'],
+      env: { A: '1' },
+      instructions: 'Be brief.',
+      allowMcp: true,
+    })
     const settings = normalizeOrchestrationSettings({
       roles: [kept, role({ name: 'bad', extraArgs: 'not-a-list' as unknown as string[] })],
     })
-    expect(settings.roles).toEqual([kept])
+    expect(settings.roles).toEqual([{ ...kept, allowMcp: true }])
+  })
+
+  it('defaults allowMcp to false when a stored role omits it', () => {
+    const settings = normalizeOrchestrationSettings({
+      roles: [role({ name: 'legacy' })],
+    })
+    expect(settings.roles[0]?.allowMcp).toBe(false)
   })
 })
 
@@ -118,6 +140,19 @@ describe('isValidRole for Cursor and Grok', () => {
     expect(isValidRole({ ...base, agent: 'grok', readOnly: false })).toBe(true)
     expect(isValidRole({ ...base, agent: 'cursor', readOnly: false, effort: 'low' })).toBe(false)
     expect(isValidRole({ ...base, agent: 'grok', readOnly: true, effort: 'low' })).toBe(false)
+  })
+
+  it('accepts an allowMcp boolean and rejects a non-boolean', () => {
+    expect(isValidRole({ ...base, agent: 'cursor', readOnly: true, allowMcp: true })).toBe(true)
+    expect(isValidRole({ ...base, agent: 'cursor', readOnly: true, allowMcp: false })).toBe(true)
+    expect(
+      isValidRole({
+        ...base,
+        agent: 'cursor',
+        readOnly: true,
+        allowMcp: 'yes' as unknown as boolean,
+      }),
+    ).toBe(false)
   })
 })
 

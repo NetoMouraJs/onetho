@@ -8,16 +8,18 @@ import {
   parseRoleArgs,
   parseRoleEnv,
   roleProfileProblem,
+  roleSupportsMcpAccess,
 } from '../../../lib/orchestrationSettings'
 import type { OrchestrationRole } from '../../../lib/types'
 import controls from '../controls.module.css'
 import styles from './RoleExtras.module.css'
 
-type Patch = Pick<OrchestrationRole, 'extraArgs' | 'env' | 'instructions'>
+type Patch = Pick<OrchestrationRole, 'extraArgs' | 'env' | 'instructions' | 'allowMcp'>
 
 /**
- * A role's extra arguments, environment and instructions (#72). Each field keeps what is typed
- * until it loses focus, so a new line or a half-written NAME=value is not rewritten mid-edit.
+ * A role's extra arguments, environment, instructions and MCP access (#72 / #74). Each text field
+ * keeps what is typed until it loses focus, so a new line or a half-written NAME=value is not
+ * rewritten mid-edit.
  */
 export function RoleExtras({
   role,
@@ -29,10 +31,13 @@ export function RoleExtras({
   onSave: (patch: Patch) => void
 }) {
   const t = useT()
+  const allowMcp = role.allowMcp === true
+  const mcpSupported = roleSupportsMcpAccess(role.agent)
   const customized =
     (role.extraArgs?.length ?? 0) > 0 ||
     Object.keys(role.env ?? {}).length > 0 ||
-    !!role.instructions?.trim()
+    !!role.instructions?.trim() ||
+    allowMcp
   const [open, setOpen] = useState(customized)
   const [argsDraft, setArgsDraft] = useState<string | null>(null)
   const [envDraft, setEnvDraft] = useState<string | null>(null)
@@ -106,6 +111,34 @@ export function RoleExtras({
             />
             <span className={controls.hint}>{t('prefs.orchestrationInstructionsHint')}</span>
           </label>
+          <div className={styles.mcpRow}>
+            <span className={styles.label}>{t('prefs.orchestrationAllowMcp')}</span>
+            <button
+              type="button"
+              role="switch"
+              className={styles.switch}
+              aria-checked={allowMcp}
+              aria-label={t('prefs.orchestrationAllowMcpFor', { name: label })}
+              disabled={!mcpSupported}
+              title={
+                role.agent === 'cursor'
+                  ? t('prefs.orchestrationAllowMcpCursor')
+                  : role.agent === 'claude'
+                    ? t('prefs.orchestrationAllowMcpClaude')
+                    : t('prefs.orchestrationAllowMcpUnsupported', {
+                        agent: agentLabel(role.agent),
+                      })
+              }
+              onClick={() => onSave({ allowMcp: !allowMcp })}
+            />
+            <span className={`${controls.hint} ${styles.mcpHint}`}>
+              {mcpSupported
+                ? t('prefs.orchestrationAllowMcpHint')
+                : t('prefs.orchestrationAllowMcpUnsupported', {
+                    agent: agentLabel(role.agent),
+                  })}
+            </span>
+          </div>
           {invalidLines.length > 0 ? (
             <p className={styles.error}>
               {t('prefs.orchestrationInvalidEnvLines', { lines: invalidLines.join(', ') })}
@@ -120,7 +153,11 @@ export function RoleExtras({
                   })
                 : problem.kind === 'env'
                   ? t('prefs.orchestrationReservedEnv', { name: problem.value })
-                  : t('prefs.orchestrationInvalidEnvName', { name: problem.value })}
+                  : problem.kind === 'mcpUnsupported'
+                    ? t('prefs.orchestrationAllowMcpUnsupported', {
+                        agent: agentLabel(problem.value),
+                      })
+                    : t('prefs.orchestrationInvalidEnvName', { name: problem.value })}
             </p>
           ) : null}
         </div>

@@ -33,6 +33,8 @@ pub(super) struct WorkerOpening<'a> {
     pub extra_args: &'a [String],
     /// The role's environment variables, set on the worker process only.
     pub env: &'a [(String, String)],
+    /// Whether the worker may use MCP tools (#74). Cursor/Claude enforce; others reject enable.
+    pub allow_mcp: bool,
 }
 
 type WorkerRequest = (Arc<Mutex<ChildStdin>>, Value);
