@@ -12,6 +12,12 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Cursor and Grok Build as orchestration planners.** With orchestration enabled, Cursor and Grok
+  panes register the same `onetho` MCP bridge Claude and Codex already use, so they can call
+  `oc_*` / `alethe_*` tools (`delegate`, status, shells, and the rest) with the correct
+  `X-Alethe-Planner` identity. Cursor merges a managed entry into the project's `.cursor/mcp.json`
+  (with `--approve-mcps` on launch); Grok merges into `.grok/config.toml` (kept out of git via
+  `info/exclude`). Concurrent panes use per-planner wrappers so jobs stay attributed correctly.
 - **Cursor orchestration workers.** Planners can delegate read-only reviews to Cursor CLI
   (`agent: "cursor"` or a Cursor role), follow them on the board, and send follow-ups that continue
   the same Cursor conversation. Cursor workers cannot write files, run commands, ask for approval

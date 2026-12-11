@@ -344,6 +344,8 @@ pub fn run() {
             agent_events::agent_hooks_settings_path,
             agent_events::codex_hooks_config_write,
             agent_events::codex_mcp_config_write,
+            agent_events::cursor_mcp_config_write,
+            agent_events::grok_mcp_config_write,
             agent_events::agent_hooks_endpoint,
             agent_events::agent_hooks_token,
             agent_events::set_agent_canvas_mirror,

@@ -940,7 +940,7 @@ function Send-LocalAnswer($id, $msg, [string]$method) {
   } elseif ($method -eq 'ping') {
     Send-Message ('{"jsonrpc":"2.0","id":' + $id + ',"result":{}}')
   } else {
-    Send-RpcError $id -32601 'Alethe planner tools are only available in a Codex terminal opened by Alethe.'
+    Send-RpcError $id -32601 'Onetho planner tools are only available in a planner terminal opened by Onetho.'
   }
 }
 
@@ -1154,6 +1154,246 @@ pub async fn codex_mcp_config_write(
     let dir = codex_mcp_shared_dir(&app)?;
     run_blocking("codex_mcp_config_write", move || {
         codex_mcp_config_write_inner(&dir, repo, planner_id)
+    })
+    .await
+}
+
+/// Project Grok MCP file Onetho merges the planner bridge into (`<repo>/.grok/config.toml`).
+pub(crate) const GROK_PROJECT_CONFIG: &str = "/.grok/config.toml";
+
+fn safe_planner_file_id(planner_id: &str) -> String {
+    planner_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn cursor_server_is_onetho_managed(server: &serde_json::Value) -> bool {
+    let command = server.get("command").and_then(|value| value.as_str());
+    if command != Some("powershell.exe") && command != Some("powershell") {
+        return false;
+    }
+    server
+        .get("args")
+        .and_then(|value| value.as_array())
+        .is_some_and(|args| {
+            args.iter().filter_map(|value| value.as_str()).any(|arg| {
+                arg.contains("onetho-mcp-") || arg.contains("alethe-codex-mcp-bridge")
+            })
+        })
+}
+
+/// A tiny PowerShell wrapper that pins `ALETHE_PLANNER` / `ALETHE_INSTANCE` before the shared
+/// stdio bridge runs. Cursor and Grok MCP clients often spawn stdio servers with a whitelisted
+/// environment, so the planner id must live in the script (or in config `env`) rather than relying
+/// on inheritance from the pane. One wrapper per planner keeps concurrent panes attributed correctly
+/// even when the project config entry is overwritten by a later spawn.
+fn write_planner_mcp_wrapper(
+    dir: &Path,
+    planner_id: &str,
+    bridge_path: &Path,
+) -> Result<PathBuf, String> {
+    if !planner_id_is_header_safe(planner_id) {
+        return Err("planner id has characters the MCP bridge cannot carry".to_string());
+    }
+    let wrappers = dir.join("planner-wrappers");
+    std::fs::create_dir_all(&wrappers).map_err(|e| format!("mkdir_failed:{e}"))?;
+    let path = wrappers.join(format!(
+        "onetho-mcp-{}.ps1",
+        safe_planner_file_id(planner_id)
+    ));
+    let bridge = bridge_path.to_string_lossy().replace('\'', "''");
+    let instance = install_tag();
+    let body = format!(
+        "$ErrorActionPreference = 'Stop'\r\n\
+         $env:ALETHE_PLANNER = '{planner_id}'\r\n\
+         $env:ALETHE_INSTANCE = '{instance}'\r\n\
+         & '{bridge}'\r\n"
+    );
+    write_file_if_changed(&path, body.as_bytes())?;
+    Ok(path)
+}
+
+fn cursor_mcp_server_value(wrapper_path: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "command": "powershell.exe",
+        "args": [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            wrapper_path.to_string_lossy().to_string()
+        ]
+    })
+}
+
+fn update_cursor_mcp_config(existing: &str, wrapper_path: &Path) -> Result<String, String> {
+    let server = crate::orchestrator_core::MCP_SERVER_NAME;
+    let mut root: serde_json::Value = if existing.trim().is_empty() {
+        serde_json::json!({ "mcpServers": {} })
+    } else {
+        serde_json::from_str(existing.trim_start_matches('\u{feff}'))
+            .map_err(|_| "invalid Cursor MCP configuration".to_string())?
+    };
+    let servers = root
+        .as_object_mut()
+        .ok_or_else(|| "invalid Cursor MCP configuration".to_string())?
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}));
+    let map = servers
+        .as_object_mut()
+        .ok_or_else(|| "invalid Cursor MCP mcpServers map".to_string())?;
+    if let Some(existing_server) = map.get(server) {
+        if !cursor_server_is_onetho_managed(existing_server) {
+            return Err(format!(
+                "the Cursor MCP server '{server}' is already configured outside Onetho's managed entry"
+            ));
+        }
+    }
+    map.insert(server.to_string(), cursor_mcp_server_value(wrapper_path));
+    serde_json::to_string_pretty(&root).map_err(|error| error.to_string())
+}
+
+fn cursor_mcp_config_write_inner(
+    dir: &Path,
+    repo: String,
+    planner_id: String,
+) -> Result<(), String> {
+    let port = wait_for_listener_port()
+        .ok_or_else(|| "the agent listener is not available yet".to_string())?;
+    let bridge_path = write_codex_mcp_bridge(dir, install_tag(), port, init_token())?;
+    let wrapper_path = write_planner_mcp_wrapper(dir, &planner_id, &bridge_path)?;
+
+    let root = crate::git_control::repository_root(&repo)?;
+    let cursor_dir = root.join(".cursor");
+    std::fs::create_dir_all(&cursor_dir).map_err(|e| format!("mkdir_failed:{e}"))?;
+    let path = cursor_dir.join("mcp.json");
+    let existing = if path.is_file() {
+        std::fs::read_to_string(&path).map_err(|e| format!("read_failed:{e}"))?
+    } else {
+        String::new()
+    };
+    let body = update_cursor_mcp_config(&existing, &wrapper_path)?;
+    std::fs::write(&path, body).map_err(|e| format!("write_failed:{e}"))
+}
+
+/// Registers this Cursor terminal as an orchestrator planner via the shared stdio→HTTP bridge,
+/// writing a managed `onetho` entry into the project's `.cursor/mcp.json`.
+#[tauri::command]
+pub async fn cursor_mcp_config_write(
+    app: tauri::AppHandle,
+    repo: String,
+    planner_id: String,
+    planner_label: String,
+    planner_agent: String,
+) -> Result<(), String> {
+    let state = app.state::<crate::orchestrator::OrchestratorState>();
+    state
+        .core()
+        .register_planner(crate::orchestrator_core::Planner {
+            id: planner_id.clone(),
+            label: planner_label,
+            agent: planner_agent,
+            cwd: Some(repo.clone()),
+        });
+    let dir = codex_mcp_shared_dir(&app)?;
+    run_blocking("cursor_mcp_config_write", move || {
+        cursor_mcp_config_write_inner(&dir, repo, planner_id)
+    })
+    .await
+}
+
+fn grok_mcp_server_block(wrapper_path: &Path) -> String {
+    let script_toml = toml_string(&wrapper_path.to_string_lossy());
+    let server = crate::orchestrator_core::MCP_SERVER_NAME;
+    format!(
+        "\n{CODEX_MCP_MARK_START}\n[mcp_servers.{server}]\ncommand = \"powershell.exe\"\nargs = [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", {script_toml}]\n{CODEX_MCP_MARK_END}\n",
+    )
+}
+
+fn update_grok_mcp_config(existing: &str, wrapper_path: &Path) -> Result<String, String> {
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == CODEX_MCP_MARK_START {
+            skipping = true;
+            continue;
+        }
+        if trimmed == CODEX_MCP_MARK_END {
+            skipping = false;
+            continue;
+        }
+        if !skipping {
+            kept_lines.push(line);
+        }
+    }
+    let kept = kept_lines.join("\n");
+    let config = kept
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|_| "invalid Grok project configuration".to_string())?;
+    let server = crate::orchestrator_core::MCP_SERVER_NAME;
+    if config
+        .get("mcp_servers")
+        .and_then(|servers| servers.get(server))
+        .is_some()
+    {
+        return Err(format!(
+            "the Grok MCP server '{server}' is already configured outside Onetho's managed block"
+        ));
+    }
+
+    let mut body = kept.trim_end_matches('\n').to_string();
+    body.push_str(&grok_mcp_server_block(wrapper_path));
+    Ok(body)
+}
+
+fn grok_mcp_config_write_inner(
+    dir: &Path,
+    repo: String,
+    planner_id: String,
+) -> Result<(), String> {
+    let port = wait_for_listener_port()
+        .ok_or_else(|| "the agent listener is not available yet".to_string())?;
+    let bridge_path = write_codex_mcp_bridge(dir, install_tag(), port, init_token())?;
+    let wrapper_path = write_planner_mcp_wrapper(dir, &planner_id, &bridge_path)?;
+
+    let root = crate::git_control::repository_root(&repo)?;
+    let grok_dir = root.join(".grok");
+    std::fs::create_dir_all(&grok_dir).map_err(|e| format!("mkdir_failed:{e}"))?;
+    let path = grok_dir.join("config.toml");
+    let existing = if path.is_file() {
+        std::fs::read_to_string(&path).map_err(|e| format!("read_failed:{e}"))?
+    } else {
+        String::new()
+    };
+    let body = update_grok_mcp_config(&existing, &wrapper_path)?;
+    let _ = crate::orchestrator_core::exclude_locally(&root, GROK_PROJECT_CONFIG);
+    std::fs::write(&path, body).map_err(|e| format!("write_failed:{e}"))
+}
+
+/// Registers this Grok Build terminal as an orchestrator planner via the shared stdio→HTTP bridge,
+/// writing a managed `onetho` entry into the project's `.grok/config.toml`.
+#[tauri::command]
+pub async fn grok_mcp_config_write(
+    app: tauri::AppHandle,
+    repo: String,
+    planner_id: String,
+    planner_label: String,
+    planner_agent: String,
+) -> Result<(), String> {
+    let state = app.state::<crate::orchestrator::OrchestratorState>();
+    state
+        .core()
+        .register_planner(crate::orchestrator_core::Planner {
+            id: planner_id.clone(),
+            label: planner_label,
+            agent: planner_agent,
+            cwd: Some(repo.clone()),
+        });
+    let dir = codex_mcp_shared_dir(&app)?;
+    run_blocking("grok_mcp_config_write", move || {
+        grok_mcp_config_write_inner(&dir, repo, planner_id)
     })
     .await
 }
@@ -2106,6 +2346,92 @@ command = "custom-server"
 "#;
         let script = std::path::Path::new("bridge.ps1");
         assert!(super::update_codex_mcp_config(existing, script).is_err());
+    }
+
+    #[test]
+    fn cursor_mcp_config_upserts_managed_onetho_and_preserves_others() {
+        let existing = r#"{
+  "mcpServers": {
+    "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] }
+  }
+}"#;
+        let wrapper = std::path::Path::new(r"C:\Temp\onetho-mcp-pty-1.ps1");
+        let body = super::update_cursor_mcp_config(existing, wrapper).expect("merged");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["playwright"]["command"],
+            "npx"
+        );
+        assert_eq!(
+            parsed["mcpServers"]["onetho"]["command"],
+            "powershell.exe"
+        );
+        assert!(super::cursor_server_is_onetho_managed(
+            &parsed["mcpServers"]["onetho"]
+        ));
+        assert!(parsed["mcpServers"]["onetho"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value.as_str() == Some(r"C:\Temp\onetho-mcp-pty-1.ps1")));
+        let again = super::update_cursor_mcp_config(&body, wrapper).expect("idempotent");
+        assert_eq!(again, body);
+    }
+
+    #[test]
+    fn cursor_mcp_config_rejects_a_user_owned_onetho_registration() {
+        let existing = r#"{
+  "mcpServers": {
+    "onetho": { "command": "custom-server" }
+  }
+}"#;
+        let wrapper = std::path::Path::new("bridge.ps1");
+        assert!(super::update_cursor_mcp_config(existing, wrapper).is_err());
+    }
+
+    #[test]
+    fn grok_mcp_config_migrates_managed_block_and_preserves_user_entries() {
+        let existing = r#"[mcp_servers.custom]
+command = "custom-server"
+
+# alethe-managed-mcp-start
+[mcp_servers.onetho]
+command = "old-bridge"
+# alethe-managed-mcp-end
+"#;
+        let wrapper = std::path::Path::new("wrapper.ps1");
+        let body = super::update_grok_mcp_config(existing, wrapper).expect("migrated");
+        let config = body.parse::<toml_edit::DocumentMut>().expect("valid TOML");
+        assert_eq!(
+            config["mcp_servers"]["custom"]["command"].as_str(),
+            Some("custom-server")
+        );
+        assert_eq!(
+            config["mcp_servers"]["onetho"]["command"].as_str(),
+            Some("powershell.exe")
+        );
+    }
+
+    #[test]
+    fn grok_mcp_config_rejects_a_user_owned_onetho_registration() {
+        let existing = r#"[mcp_servers.onetho]
+command = "custom-server"
+"#;
+        let wrapper = std::path::Path::new("wrapper.ps1");
+        assert!(super::update_grok_mcp_config(existing, wrapper).is_err());
+    }
+
+    #[test]
+    fn planner_mcp_wrapper_pins_planner_and_instance() {
+        let dir = bridge_scratch();
+        let bridge = super::write_codex_mcp_bridge(&dir, "0a1b2c3d", 8123, "tok").unwrap();
+        let wrapper =
+            super::write_planner_mcp_wrapper(&dir, "pty-planner-1", &bridge).expect("wrapper");
+        let body = std::fs::read_to_string(&wrapper).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(body.contains("$env:ALETHE_PLANNER = 'pty-planner-1'"));
+        assert!(body.contains("$env:ALETHE_INSTANCE = '"));
+        assert!(body.contains(bridge.file_name().unwrap().to_str().unwrap()));
     }
 
     fn legacy_hooks(script: &str) -> String {

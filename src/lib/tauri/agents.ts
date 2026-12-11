@@ -106,6 +106,26 @@ export async function codexMcpConfigWrite(
   await invoke('codex_mcp_config_write', { repo, plannerId, plannerLabel, plannerAgent })
 }
 
+/** Registers this Cursor terminal as an orchestrator planner via the shared stdio→HTTP bridge. */
+export async function cursorMcpConfigWrite(
+  repo: string,
+  plannerId: string,
+  plannerLabel: string,
+  plannerAgent: string,
+): Promise<void> {
+  await invoke('cursor_mcp_config_write', { repo, plannerId, plannerLabel, plannerAgent })
+}
+
+/** Registers this Grok Build terminal as an orchestrator planner via the shared stdio→HTTP bridge. */
+export async function grokMcpConfigWrite(
+  repo: string,
+  plannerId: string,
+  plannerLabel: string,
+  plannerAgent: string,
+): Promise<void> {
+  await invoke('grok_mcp_config_write', { repo, plannerId, plannerLabel, plannerAgent })
+}
+
 export type InstalledAgent = { name: string; from_alethe: boolean }
 
 export async function listInstalledAgents(folder: string): Promise<InstalledAgent[]> {

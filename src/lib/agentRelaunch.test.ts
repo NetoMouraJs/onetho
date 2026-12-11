@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useProjectsStore } from '../stores/projectsStore'
 import { relaunchAgentPty } from './agentRelaunch'
 import { hasOrchestratorTools, recordClaudeLaunch } from './claudeMcpConfigs'
-import { restartPty } from './tauri'
+import { cursorMcpConfigWrite, grokMcpConfigWrite, restartPty } from './tauri'
 
 vi.mock('./tauri', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./tauri')>()),
@@ -12,6 +12,9 @@ vi.mock('./tauri', async (importOriginal) => ({
   orchestratorMcpConfigPath: vi.fn(async () => 'C:\\Temp\\orchestrator-mcp.json'),
   playwrightMcpConfigPath: vi.fn(async () => 'C:\\Temp\\playwright-mcp.json'),
   aiMemoryDetect: vi.fn(async () => ({ installed: false })),
+  codexMcpConfigWrite: vi.fn(async () => undefined),
+  cursorMcpConfigWrite: vi.fn(async () => undefined),
+  grokMcpConfigWrite: vi.fn(async () => undefined),
 }))
 
 beforeEach(() => {
@@ -63,5 +66,29 @@ describe('relaunchAgentPty', () => {
     ).rejects.toThrow('spawn failed')
 
     expect(hasOrchestratorTools('pty-1')).toBe(false)
+  })
+
+  it('registers Cursor planner MCP and auto-approves MCP servers', async () => {
+    await relaunchAgentPty({ ptyId: 'pty-1', agent: 'cursor', cwd: 'C:\\repo' })
+
+    expect(vi.mocked(cursorMcpConfigWrite)).toHaveBeenCalledWith(
+      'C:\\repo',
+      'pty-1',
+      expect.any(String),
+      'cursor',
+    )
+    const args = vi.mocked(restartPty).mock.calls[0][0].extraArgs ?? []
+    expect(args).toEqual(expect.arrayContaining(['--approve-mcps']))
+  })
+
+  it('registers Grok planner MCP on relaunch', async () => {
+    await relaunchAgentPty({ ptyId: 'pty-1', agent: 'grok', cwd: 'C:\\repo' })
+
+    expect(vi.mocked(grokMcpConfigWrite)).toHaveBeenCalledWith(
+      'C:\\repo',
+      'pty-1',
+      expect.any(String),
+      'grok',
+    )
   })
 })
