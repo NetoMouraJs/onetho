@@ -34,6 +34,8 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Changed
 
+- **Onetho orchestration MCP.** Agent sessions register the server as `onetho` and discover tools with
+  the `oc_` prefix, such as `onetho.oc_shell_output` in Codex. Existing `alethe_*` calls still work.
 - **ai-memory for orchestrator workers.** Workers no longer read or leave the handoff meant for your
   next session, and start with nothing from ai-memory injected, not even another session's recovery
   snapshot. Builders query memory on demand; reviewer/QA workers get no ai-memory at all. Capture

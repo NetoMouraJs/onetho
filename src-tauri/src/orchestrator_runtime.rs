@@ -265,7 +265,7 @@ impl WorkerRuntime {
             .ok_or_else(|| format!("unknown job {job_id}"))?;
         if self == Self::Cursor {
             return Err(
-                "Cursor workers cannot be steered mid-turn. Use alethe_send to queue a follow-up."
+                "Cursor workers cannot be steered mid-turn. Use oc_send to queue a follow-up."
                     .into(),
             );
         }

@@ -308,7 +308,12 @@ pub struct McpServerRecordView {
     pub managed_by_alethe: bool,
 }
 
-pub const ALETHE_MANAGED_SERVERS: [&str; 3] = ["alethe", "graphify", "ai-memory"];
+pub const ALETHE_MANAGED_SERVERS: [&str; 4] = [
+    crate::orchestrator_core::MCP_SERVER_NAME,
+    "alethe",
+    "graphify",
+    "ai-memory",
+];
 
 pub fn is_alethe_managed(name: &str) -> bool {
     ALETHE_MANAGED_SERVERS
@@ -578,6 +583,7 @@ mod tests {
 
     #[test]
     fn alethe_written_servers_are_marked_managed() {
+        assert!(is_alethe_managed("onetho"));
         assert!(is_alethe_managed("alethe"));
         assert!(is_alethe_managed("Graphify"));
         assert!(is_alethe_managed("ai-memory"));

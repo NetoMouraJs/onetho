@@ -1286,7 +1286,7 @@ pub fn delegation(
     spent_usd: f64,
 ) -> Result<(Map<String, Value>, PhaseRun), String> {
     let playbook = name_argument(arguments, "playbook")?
-        .ok_or("playbook must name a playbook from alethe_playbooks")?;
+        .ok_or("playbook must name a playbook from oc_playbooks")?;
     if arguments.get("role").is_some_and(|value| !value.is_null()) {
         return Err(
             "pass a playbook phase or a role, not both: the phase decides what a role would"
@@ -1798,7 +1798,7 @@ mod tests {
         core.set_playbooks(document);
         let error = call_tool(
             &core,
-            "alethe_delegate",
+            "oc_delegate",
             &arguments(json!({ "tasks": ["read"], "playbook": "scout", "phase": "read" })),
             None,
         )
@@ -1910,7 +1910,7 @@ mod tests {
         let core = core_with_playbooks();
         let response = call_tool(
             &core,
-            "alethe_delegate",
+            "oc_delegate",
             &arguments(json!({
                 "tasks": ["map the parser", "map the lexer", "map the tests"],
                 "cwd": std::env::temp_dir().to_string_lossy(),
@@ -1959,7 +1959,7 @@ mod tests {
     fn a_playbook_call_refuses_a_role_a_missing_phase_and_an_unloaded_catalog() {
         let core = core_with_playbooks();
         let call = |value: Value| {
-            call_tool(&core, "alethe_delegate", &arguments(value), None).unwrap_err()
+            call_tool(&core, "oc_delegate", &arguments(value), None).unwrap_err()
         };
         let role = call(
             json!({ "tasks": ["x"], "playbook": "scout", "phase": "read", "role": "reviewer" }),
@@ -1973,7 +1973,7 @@ mod tests {
 
         let unloaded = call_tool(
             &Core::default(),
-            "alethe_delegate",
+            "oc_delegate",
             &arguments(json!({ "tasks": ["x"], "playbook": "scout", "phase": "read" })),
             None,
         )
@@ -1989,7 +1989,7 @@ mod tests {
         let core = core_with_playbooks();
         call_tool(
             &core,
-            "alethe_delegate",
+            "oc_delegate",
             &arguments(json!({
                 "tasks": ["map the parser"],
                 "cwd": std::env::temp_dir().to_string_lossy(),
@@ -2016,7 +2016,7 @@ mod tests {
     #[test]
     fn the_playbooks_tool_lists_them_and_resolves_one() {
         let core = core_with_playbooks();
-        let listed = call_tool(&core, "alethe_playbooks", &Map::new(), None).expect("listed");
+        let listed = call_tool(&core, "oc_playbooks", &Map::new(), None).expect("listed");
         assert_eq!(listed["profile"], json!("base"));
         assert_eq!(listed["providers"], json!(["claude", "codex"]));
         assert_eq!(listed["pickOrder"][0]["playbook"], json!("scout"));
@@ -2030,7 +2030,7 @@ mod tests {
 
         let one = call_tool(
             &core,
-            "alethe_playbooks",
+            "oc_playbooks",
             &arguments(json!({ "id": "scout" })),
             None,
         )

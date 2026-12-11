@@ -93,7 +93,7 @@ from the catalogue. A pane whose plugin is disabled says so instead of opening.
 **Multi-Agent & Telemetry** is also where the rule sets live — the engineering rules Alethe prefixes
 to a worker's first message. General always applies; the person edits it, adds sets of their own, and
 restores Alethe's with a button. You name the set a task needs in `rules` when you delegate, and read
-one with alethe_rules before writing code yourself.
+one with oc_rules before writing code yourself.
 
 **9router** (Integrations) is a local proxy that spreads Claude Code, Codex and OpenCode traffic
 across providers with fallback. The page installs or detects it, starts and stops it, opens its

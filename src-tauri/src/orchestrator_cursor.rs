@@ -568,7 +568,7 @@ mod tests {
         call(
             &core,
             None,
-            "alethe_delegate",
+            "oc_delegate",
             json!({ "tasks": ["Read a file"], "role": "review", "cwd": std::env::temp_dir() }),
         )
         .unwrap();
@@ -627,7 +627,7 @@ mod tests {
             let receipt = call(
                 &core,
                 Some(agent),
-                "alethe_delegate",
+                "oc_delegate",
                 json!({ "tasks": ["Read a file"], "role": "review", "cwd": std::env::temp_dir() }),
             )
             .unwrap();
@@ -640,7 +640,7 @@ mod tests {
             call(
                 &core,
                 Some("claude"),
-                "alethe_send",
+                "oc_send",
                 json!({ "jobId": "job-01", "message": "Follow up" })
             )
             .unwrap()["waiting"],
@@ -672,7 +672,7 @@ mod tests {
         assert_eq!(jobs[0]["threadId"], "cursor-session");
         assert_eq!(jobs[0]["summary"], "follow-up answer");
         assert_eq!(jobs[1]["status"], "cancelled");
-        let delivery = call(&core, Some("claude"), "alethe_check", json!({})).unwrap();
+        let delivery = call(&core, Some("claude"), "oc_check", json!({})).unwrap();
         assert!(delivery["deliveries"]
             .as_array()
             .unwrap()
@@ -697,7 +697,7 @@ mod tests {
                 "effort",
             ),
         ] {
-            assert!(call(&core, None, "alethe_delegate", parameters)
+            assert!(call(&core, None, "oc_delegate", parameters)
                 .unwrap_err()
                 .contains(error));
         }
@@ -713,7 +713,7 @@ mod tests {
         call(
             &core,
             None,
-            "alethe_delegate",
+            "oc_delegate",
             json!({ "tasks": ["wait"], "agent": "cursor", "readOnly": true, "timeoutSeconds": 1 }),
         )
         .unwrap();
@@ -721,7 +721,7 @@ mod tests {
         let checked = call(
             &core,
             None,
-            "alethe_check",
+            "oc_check",
             json!({
                 "wait": true, "untilAllSettled": true, "timeoutMs": 5000
             }),
