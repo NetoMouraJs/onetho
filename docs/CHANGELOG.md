@@ -35,6 +35,8 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   adds extra command-line arguments, environment variables and instructions for the workers it
   starts, on Codex, Claude, Cursor and Grok. Flags and variables Onetho sets itself cannot be overridden,
   and environment values never appear on the board or in status responses.
+- **OpenAgentLink pilot.** Link a managed job to a local OAL room from its report, follow the
+  question and replies, and record a validation decision with an evidence reference.
 - **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
   keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks

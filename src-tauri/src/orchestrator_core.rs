@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -2643,6 +2643,24 @@ impl Core {
 
     pub fn snapshot(&self) -> Value {
         guard(&self.inner).snapshot()
+    }
+
+    pub(crate) fn has_stored_job(&self, path: &Path, job_id: &str) -> bool {
+        let matches_profile = guard(&self.store).as_deref() == Some(path);
+        matches_profile && guard(&self.inner).jobs.contains_key(job_id)
+    }
+
+    pub(crate) fn save_oal_decision<T>(
+        &self,
+        job_id: &str,
+        save: impl FnOnce(u64) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let inner = guard(&self.inner);
+        let job = inner.jobs.get(job_id).ok_or("Onetho job unavailable.")?;
+        if job.status == STATUS_CANCELLED || job.outcome.as_deref() == Some(STATUS_CANCELLED) {
+            return Err("A cancelled Onetho job cannot validate an OpenAgentLink reply.".into());
+        }
+        save(now_ms())
     }
 
     /// Running and queued counts, for tests and for the UI.

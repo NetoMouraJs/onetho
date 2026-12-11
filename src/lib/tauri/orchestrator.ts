@@ -20,6 +20,55 @@ export type OrchestratorJobStatus =
 
 export type OrchestratorApprovalKind = 'command' | 'fileChange'
 
+export type OrchestratorOalLink = {
+  roomId: string
+  questionId: string
+  architectId: string
+  developerId: string
+}
+
+export type OrchestratorOalMessage = {
+  eventId: string
+  messageId: string
+  senderId: string
+  recipientId: string | null
+  recipientRole: string | null
+  timestamp: string
+  sequence: number
+  receipt: { eventId: string; participantId: string; timestamp: string } | null
+}
+
+export type OrchestratorOalTimeline = {
+  link: OrchestratorOalLink
+  question: OrchestratorOalMessage
+  replies: OrchestratorOalMessage[]
+  validation: (OrchestratorOalValidationInput & { decidedAtMs: number }) | null
+}
+
+export type OrchestratorOalValidationInput = {
+  replyId: string
+  decision: 'accepted' | 'rejected'
+  evidence: string
+}
+
+export function orchestratorOalLink(
+  jobId: string,
+  link: OrchestratorOalLink,
+): Promise<OrchestratorOalTimeline> {
+  return invoke('orchestrator_oal_link', { jobId, link })
+}
+
+export function orchestratorOalTimeline(jobId: string): Promise<OrchestratorOalTimeline | null> {
+  return invoke('orchestrator_oal_timeline', { jobId })
+}
+
+export function orchestratorOalValidate(
+  jobId: string,
+  input: OrchestratorOalValidationInput,
+): Promise<OrchestratorOalTimeline> {
+  return invoke('orchestrator_oal_validate', { jobId, input })
+}
+
 /** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
 export type OrchestratorPendingApproval = {
   rpcId: string | number
