@@ -238,8 +238,8 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
     return false
   }
   // The headless Claude launch bypasses permissions and has no read-only mode.
-  // Cursor and Grok workers are always read-only in v1 (#11 / #83).
-  if (agent === 'cursor' || agent === 'grok') return readOnly && !effort
+  // Cursor and Grok accept an explicit readOnly toggle (#85); they still reject effort.
+  if (agent === 'cursor' || agent === 'grok') return !effort
   return agent === 'codex' || !readOnly
 }
 

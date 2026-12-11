@@ -12,6 +12,11 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Writable Cursor and Grok orchestration workers.** Preferences → Orchestration can turn off
+  read-only on a Cursor or Grok role (still defaults on). Writable Cursor launches with `--force`
+  (never `--yolo` by default); writable Grok uses `--permission-mode bypassPermissions`. Bare
+  `oc_delegate` without a role still cannot start a writable Cursor/Grok worker, and
+  `askForApproval` stays unsupported for those runtimes. The board labels those jobs as writable.
 - **Grok Build orchestration workers.** Planners can delegate read-only reviews to Grok Build
   (`agent: "grok"` or a Grok role), follow them on the board, and send follow-ups that continue the
   same Grok session. Grok workers run with `--permission-mode plan` (and without Write/StrReplace/Shell),

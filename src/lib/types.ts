@@ -668,7 +668,11 @@ export type OrchestrationRole = {
   model: string | null
   /** Reasoning effort, as the chosen CLI names it; null keeps the CLI's setting. */
   effort: string | null
-  /** Codex read-only sandbox. Always false for Claude. */
+  /**
+   * Read-only sandbox / ask-mode for Codex, Cursor and Grok. Always false for Claude.
+   * Cursor and Grok default to true when the agent is first chosen; writable requires an
+   * explicit toggle (#85).
+   */
   readOnly: boolean
   /** null uses the default budget; 0 lets the worker run without a limit. */
   timeoutSeconds: number | null

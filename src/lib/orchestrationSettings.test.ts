@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   formatRoleEnv,
+  isValidRole,
   normalizeOrchestrationSettings,
   normalizeRoutingSettings,
   parseRoleArgs,
@@ -100,6 +101,23 @@ describe('normalizeRoutingSettings', () => {
     expect(normalizeRoutingSettings({ criticalThreshold: 75 }).criticalThreshold).toBe(75)
     expect(normalizeRoutingSettings({ preset: 'wild' }).preset).toBe('balanced')
     expect(normalizeRoutingSettings({ onBothCritical: 'yolo' }).onBothCritical).toBe('ask')
+  })
+})
+
+describe('isValidRole for Cursor and Grok', () => {
+  const base = {
+    name: 'r',
+    model: null,
+    effort: null,
+    timeoutSeconds: null,
+  }
+
+  it('accepts an explicit writable Cursor or Grok role and still rejects effort', () => {
+    expect(isValidRole({ ...base, agent: 'cursor', readOnly: true })).toBe(true)
+    expect(isValidRole({ ...base, agent: 'cursor', readOnly: false })).toBe(true)
+    expect(isValidRole({ ...base, agent: 'grok', readOnly: false })).toBe(true)
+    expect(isValidRole({ ...base, agent: 'cursor', readOnly: false, effort: 'low' })).toBe(false)
+    expect(isValidRole({ ...base, agent: 'grok', readOnly: true, effort: 'low' })).toBe(false)
   })
 })
 

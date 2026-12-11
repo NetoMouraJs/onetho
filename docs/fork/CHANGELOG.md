@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Writable Cursor and Grok workers as an explicit role option (#85): Preferences can unlock
+  read-only for those roles; launches map to Cursor `--force` / Grok `--permission-mode
+  bypassPermissions` (never `--yolo` by default). Writable still requires a named role; a redirected
+  Cursor→Grok launcher fails with a clear error.
 - Grok Build as an orchestration worker runtime (`agent: "grok"`): planners can `oc_delegate` /
   `alethe_delegate` to a Grok role, follow jobs on the board, and resume with `oc_send`. Workers are
   read-only (`--permission-mode plan`); missing CLI/auth fails clearly without exposing credentials.

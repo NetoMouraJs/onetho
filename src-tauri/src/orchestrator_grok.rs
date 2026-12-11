@@ -1,8 +1,9 @@
 //! Grok Build's one-process-per-turn transport. Completion is reported by the shell host.
 //!
-//! `readOnly` maps to `--permission-mode plan` (verified on Grok 2.0.15 / agent-host: a write
-//! request exits without creating files). Write/StrReplace/Shell are also removed via
-//! `--disallowed-tools`. Never map readOnly to `--yolo` / `--always-approve`.
+//! Permission mapping (#85; verified against `grok --help` permission-mode values):
+//! - read-only → `--permission-mode plan` plus `--disallowed-tools Write,StrReplace,Shell`
+//! - writable → `--permission-mode bypassPermissions` (edits + shell without an approval channel)
+//! Never map either mode to `--yolo` / `--always-approve`.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -58,7 +59,8 @@ impl GrokRun {
         let prompt = opening.prompt;
         let output = self.dir.join("turn.json");
         let stderr = self.dir.join("stderr.txt");
-        let args = self.args(opening.cwd, opening.model, opening.extra_args, prompt);
+        let read_only = opening.sandbox == "read-only";
+        let args = self.args(opening.cwd, opening.model, opening.extra_args, prompt, read_only);
         #[cfg(windows)]
         {
             // Prefer a native executable. A `.cmd` / `.bat` PATH shim may be Cursor's grok wrapper;
@@ -132,6 +134,7 @@ impl GrokRun {
         model: Option<&str>,
         extra_args: &[String],
         prompt: &str,
+        read_only: bool,
     ) -> Vec<String> {
         // `-p` + prompt first so the rest of the argv is only flags Onetho owns or the role adds.
         let mut args = vec![
@@ -139,15 +142,28 @@ impl GrokRun {
             prompt.into(),
             "--output-format".into(),
             "json".into(),
+        ];
+        if read_only {
             // Plan mode blocks writes (verified). Also strip the write/shell tools so a role cannot
             // re-enable them with a conflicting flag Onetho does not own.
-            "--permission-mode".into(),
-            "plan".into(),
-            "--disallowed-tools".into(),
-            "Write,StrReplace,Shell".into(),
-            "--cwd".into(),
-            cwd.into(),
-        ];
+            args.extend([
+                "--permission-mode".into(),
+                "plan".into(),
+                "--disallowed-tools".into(),
+                "Write,StrReplace,Shell".into(),
+            ]);
+        } else {
+            // Headless writable: bypassPermissions covers edits + shell without an ACP answer path.
+            // Do not use --yolo / --always-approve (#85).
+            args.extend(["--permission-mode".into(), "bypassPermissions".into()]);
+            args.extend([
+                "--deny".into(),
+                "Shell(git push*)".into(),
+                "--deny".into(),
+                "Shell(git reset --hard*)".into(),
+            ]);
+        }
+        args.extend(["--cwd".into(), cwd.into()]);
         if let Some(model) = model {
             args.extend(["--model".into(), model.into()]);
         }
@@ -648,6 +664,10 @@ mod tests {
                 "require readOnly",
             ),
             (
+                json!({ "tasks": ["test"], "agent": "grok", "readOnly": false }),
+                "explicit role",
+            ),
+            (
                 json!({ "tasks": ["test"], "agent": "grok", "readOnly": true, "askForApproval": true }),
                 "interactive approvals",
             ),
@@ -661,6 +681,60 @@ mod tests {
                 .contains(error));
         }
         assert!(core.snapshot()["jobs"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_writable_grok_role_launches_with_bypass_permissions_not_yolo() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "writer",
+                    "agent": "grok",
+                    "readOnly": false
+                }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Edit a file"], "role": "writer", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+
+        let run = shell(&core, "job-01");
+        #[cfg(windows)]
+        {
+            let launch: Value =
+                serde_json::from_str(&fs::read_to_string(run.dir().join("launch.json")).unwrap())
+                    .unwrap();
+            let arguments = launch["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--permission-mode", "bypassPermissions"]),
+                "{arguments:?}"
+            );
+            assert!(!arguments.contains(&"plan"), "{arguments:?}");
+            assert!(!arguments.contains(&"--yolo"), "{arguments:?}");
+            assert!(!arguments.contains(&"--always-approve"), "{arguments:?}");
+            assert!(!arguments.contains(&"--disallowed-tools"), "{arguments:?}");
+        }
+        let snapshot = core.snapshot();
+        let jobs = snapshot["jobs"].as_array().unwrap();
+        assert_eq!(jobs[0]["readOnly"], false);
+        assert_eq!(jobs[0]["agent"], "grok");
     }
 
     #[test]

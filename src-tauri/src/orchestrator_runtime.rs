@@ -56,9 +56,15 @@ impl WorkerRuntime {
         }
     }
 
-    /// Cursor and Grok Build workers are one process per turn and require read-only access.
-    pub fn is_read_only_shell_worker(self) -> bool {
+    /// Cursor and Grok Build workers are one process per turn (no mid-run steer / approvals).
+    /// Read-only is the default; writable is an explicit role toggle (#85).
+    pub fn is_one_process_shell_worker(self) -> bool {
         matches!(self, Self::Cursor | Self::Grok)
+    }
+
+    /// Kept for call sites that still use the older name.
+    pub fn is_read_only_shell_worker(self) -> bool {
+        self.is_one_process_shell_worker()
     }
 
     pub fn accepts_approvals(self) -> bool {
