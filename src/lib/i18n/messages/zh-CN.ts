@@ -1386,12 +1386,26 @@ export const zhCN: Record<MessageKey, string> = {
   'whatsNew.fork.v010.note10':
     '包含上游 Alethe 自 1.7.0 以来的更新：语音设置、Playbooks 编辑器、最小化终端、用鼠标中键关闭标签页以及通知铃铛。',
   'whatsNew.fork.v010.note11':
-    '包含上游 Alethe 1.7.5：每个委派的 worker 都可以在其规划器旁作为独立的实时窗格打开，规划器可通过编排工具应用偏好设置中的 Playbooks，并修复了编排、Playbooks 编辑器和 MCP 健康检查的问题。',
+    '包含上游 Alethe 1.7.7：终端使用 GPU 渲染，代理工作时窗口重绘更少，Windows 启动和关闭更快，代理面板更易浏览，低内存缓解再次生效。',
   'whatsNew.fork.v010.note12': '可在偏好设置中启动或停止 AI Memory 服务，并查看其是否在运行。',
   'whatsNew.fork.v010.note13': '可从 Onetho 在 VS Code 或 Cursor 中打开项目文件夹。',
   'whatsNew.fork.v010.note14':
     'Codex 会遵循 CODEX_HOME，保持会话标题同步，并缓存会话读取，使窗格打开更快。',
   'whatsNew.fork.v010.note15': '编排器卡片支持选择和复制文本；Codex 用量在限速时会干净地退避。',
+  'whatsNew.fork.v010.note16':
+    '规划器可以将只读审阅委派给 Cursor，并在看板上跟踪，后续消息延续同一段对话。',
+  'whatsNew.fork.v010.note17':
+    'Onetho 不认识的 worker 运行时会在委派时失败，而不会被当作 Codex 启动。',
+  'whatsNew.fork.v010.note18':
+    '已经在运行的 ai-memory 服务会保持原样，Codex 和 OpenCode 继续使用全局配置。',
+  'whatsNew.fork.v010.note19':
+    'Codex 规划器脚本放在应用数据中，不再放在临时文件夹，也不再包含编排器令牌。',
+  'whatsNew.fork.v010.note20':
+    '编排 worker 启动时不会注入 ai-memory 文本，包括其他会话的恢复快照。',
+  'whatsNew.fork.v010.note21': '编排检查器中打开的 shell 在没有工作区标签时仍会显示输入的内容。',
+  'whatsNew.fork.v010.note22': '编排角色可以为它启动的 worker 设置额外参数、环境变量和说明。',
+  'whatsNew.fork.v010.note23':
+    '在 Windows 上，当其他进程短暂占用历史文件时，已完成 worker 的结果仍会保存。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',
