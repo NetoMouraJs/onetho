@@ -1,5 +1,6 @@
 import { useProjectsStore } from '../stores/projectsStore'
 import { hasOrchestratorTools, waitForOrchestratorTools } from './claudeMcpConfigs'
+import { findProjectOrchestratorBoard } from './orchestratorSessionFocus'
 import { enableOrchestratorFeature } from './orchestratorUsageAccess'
 
 /** How long a restarted (or resumed) Claude gets to come back with the orchestrator tools. */
@@ -21,6 +22,28 @@ function hasBoard(projectId: string, terminalId: string): boolean {
   ).some((group) => group.kind === 'orchestration' && group.paneIds.includes(terminalId))
 }
 
+function attachBoard(
+  projectId: string,
+  terminalId: string,
+  cwd: string,
+  boardTerminalId?: string,
+): boolean {
+  const project = useProjectsStore.getState().projects.find((entry) => entry.id === projectId)
+  if (!project?.terminals.some((terminal) => terminal.id === terminalId)) return false
+  if (hasBoard(projectId, terminalId)) return true
+
+  const { createOrchestratorPane, groupPanes } = useProjectsStore.getState()
+  const existing =
+    (boardTerminalId
+      ? project.terminals.find(
+          (terminal) => terminal.id === boardTerminalId && terminal.kind === 'orchestrator',
+        )
+      : null) ?? findProjectOrchestratorBoard(project)
+  const board = existing ?? createOrchestratorPane(projectId, cwd)
+  groupPanes(projectId, [terminalId, board.id], { kind: 'orchestration', plannerId: terminalId })
+  return true
+}
+
 /**
  * Puts an orchestration board next to a Claude terminal that is already open, turning its
  * conversation into a planner (#248). The board is only useful when that Claude has the
@@ -35,6 +58,7 @@ export async function startOrchestrationOn({
   cwd,
   confirmRestart,
   restart,
+  boardTerminalId,
 }: {
   projectId: string
   terminalId: string
@@ -43,6 +67,8 @@ export async function startOrchestrationOn({
   confirmRestart: () => Promise<boolean>
   /** Restarts the terminal's agent, or schedules its resume; false when it could not. */
   restart: () => Promise<boolean>
+  /** Prefer this existing board instead of creating another (#33). */
+  boardTerminalId?: string
 }): Promise<OrchestrationStart> {
   if (hasBoard(projectId, terminalId)) return 'ready'
   if (starting.has(terminalId)) return 'busy'
@@ -59,15 +85,33 @@ export async function startOrchestrationOn({
       if (!(await waitForOrchestratorTools(ptyId, TOOLS_TIMEOUT_MS))) return 'failed'
     }
 
-    // The terminal may have been grouped, or closed, while this waited.
-    const project = useProjectsStore.getState().projects.find((entry) => entry.id === projectId)
-    if (!project?.terminals.some((terminal) => terminal.id === terminalId)) return 'failed'
-    if (hasBoard(projectId, terminalId)) return 'ready'
+    return attachBoard(projectId, terminalId, cwd, boardTerminalId) ? 'ready' : 'failed'
+  } finally {
+    starting.delete(terminalId)
+  }
+}
 
-    const { createOrchestratorPane, groupPanes } = useProjectsStore.getState()
-    const board = createOrchestratorPane(projectId, cwd)
-    groupPanes(projectId, [terminalId, board.id], { kind: 'orchestration', plannerId: terminalId })
-    return 'ready'
+/**
+ * Links a Codex (or already-tooled) agent terminal to the project's orchestration board without
+ * the Claude restart path. Reuses an existing board when one is named or already in the project.
+ */
+export async function linkOrchestrationBoard({
+  projectId,
+  terminalId,
+  cwd,
+  boardTerminalId,
+}: {
+  projectId: string
+  terminalId: string
+  cwd: string
+  boardTerminalId?: string
+}): Promise<OrchestrationStart> {
+  if (hasBoard(projectId, terminalId)) return 'ready'
+  if (starting.has(terminalId)) return 'busy'
+  starting.add(terminalId)
+  try {
+    enableOrchestratorFeature()
+    return attachBoard(projectId, terminalId, cwd, boardTerminalId) ? 'ready' : 'failed'
   } finally {
     starting.delete(terminalId)
   }

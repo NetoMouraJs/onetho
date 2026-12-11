@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 import type { AgentFitness } from '../agentFitness'
 import type { OrchestrationRole, OrchestrationSettings, RuleSet } from '../types'
@@ -423,6 +423,26 @@ export async function orchestratorRestart(jobId: string): Promise<unknown> {
 /** Opens an orchestration pane's board in its own window, or brings back the one already open. */
 export async function openOrchestrationWindow(terminalId: string): Promise<void> {
   await invoke('open_orchestration_window', { terminalId })
+}
+
+const FOCUS_PLANNER_EVENT = 'orchestrator://focus-planner'
+
+export type OrchestratorFocusPlanner = {
+  boardTerminalId: string
+  plannerPtyId: string
+}
+
+/** Asks every open board (main or detached) to select this planner flow (#33). */
+export async function emitOrchestratorFocusPlanner(
+  payload: OrchestratorFocusPlanner,
+): Promise<void> {
+  await emit(FOCUS_PLANNER_EVENT, payload)
+}
+
+export async function listenOrchestratorFocusPlanner(
+  handler: (payload: OrchestratorFocusPlanner) => void,
+): Promise<UnlistenFn> {
+  return listen<OrchestratorFocusPlanner>(FOCUS_PLANNER_EVENT, (event) => handler(event.payload))
 }
 
 export async function listenOrchestratorJobs(

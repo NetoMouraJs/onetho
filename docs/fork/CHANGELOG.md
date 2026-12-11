@@ -10,6 +10,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Focus in orchestrator (#33).** Claude/Codex terminal actions focus the project's board planner by
+  `ptyId`, or link/create a board without duplicating one already open.
 - **Two shared Cargo caches.** Documented in [`BUILD_CACHE.md`](BUILD_CACHE.md): **Normal**
   (`src-tauri/target`) for day-to-day and official builds, **buildTest**
   (`.ai/.local/build/buildTest`) for QA/E2E and cargo tests while `tauri dev` holds the Normal

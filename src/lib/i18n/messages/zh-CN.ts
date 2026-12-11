@@ -2552,6 +2552,8 @@ export const zhCN: Record<MessageKey, string> = {
   'ui.terminal.orchestrationStartFailed': '无法启动编排',
   'ui.terminal.orchestrationStartFailedBody': 'Claude 重启后没有获得编排器工具。',
   'ui.terminal.openOrchestration': '打开编排',
+  'ui.terminal.focusOrchestrator': '在编排中聚焦',
+  'ui.terminal.linkOrchestrator': '链接到编排',
   'ui.terminal.orchestrationRestartTitle': '为编排重启 Claude？',
   'ui.terminal.orchestrationRestartBody':
     '此对话启动时没有编排器工具。Claude 会在同一对话上重启以获取这些工具，并且代理编排会对你之后打开的 Claude 和 Codex 终端保持开启。',

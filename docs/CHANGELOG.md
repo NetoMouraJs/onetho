@@ -12,6 +12,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Focus in orchestrator from an agent terminal.** A Claude or Codex tab can jump to this project's
+  existing orchestration board and select that session's planner by its `ptyId` (not the tab title).
+  When no board exists yet, Link to orchestrator creates or attaches one — reusing a board already in
+  the project instead of opening a duplicate. Detached boards follow the same planner selection.
 - **Per-job capabilities on the board and MCP.** Every job snapshot includes a `capabilities`
   object (`send`, `resume`, `steer`, `answer`, `readOnly`, `askForApproval`, `isolate`) derived from
   the worker runtime and current state. Unsupported `oc_send` / `oc_steer` / `oc_answer` calls and

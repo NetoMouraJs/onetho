@@ -2952,6 +2952,8 @@ export const en = {
   'ui.terminal.orchestrationStartFailedBody':
     'Claude did not come back with the orchestrator tools.',
   'ui.terminal.openOrchestration': 'Open orchestration',
+  'ui.terminal.focusOrchestrator': 'Focus in orchestrator',
+  'ui.terminal.linkOrchestrator': 'Link to orchestrator',
   'ui.terminal.orchestrationRestartTitle': 'Restart Claude for orchestration?',
   'ui.terminal.orchestrationRestartBody':
     'This conversation was started without the orchestrator tools. Claude restarts on the same conversation to get them, and Agent orchestration stays on for the Claude and Codex terminals you open next.',
