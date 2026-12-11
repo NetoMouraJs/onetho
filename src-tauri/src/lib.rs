@@ -386,6 +386,7 @@ pub fn run() {
             orchestrator::orchestrator_job_activity,
             orchestrator::orchestrator_cancel_job,
             orchestrator::orchestrator_clear_finished,
+            orchestrator::orchestrator_attach_codex_session,
             orchestrator::orchestrator_shell_output,
             orchestrator::orchestrator_shell_stop,
             orchestrator::orchestrator_shell_restart,

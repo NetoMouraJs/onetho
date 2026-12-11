@@ -2726,6 +2726,18 @@ export const ptBR: Record<MessageKey, string> = {
   'diff.error.tooLarge': 'Diff muito grande para exibir (> 2MB)',
   'diff.error.generic': 'Não foi possível carregar o diff',
   'orchestrator.addPlannerTitle': 'Abrir outro terminal de agente para orquestrar',
+  'orchestrator.attachCodex.actionTitle': 'Anexar uma sessão Codex existente a este quadro',
+  'orchestrator.attachCodex.title': 'Anexar sessão Codex',
+  'orchestrator.attachCodex.hint':
+    'Liga uma sessão Codex ociosa deste projeto a um novo job no quadro. Nenhum turno começa até enviares um follow-up.',
+  'orchestrator.attachCodex.labelOptional': 'Rótulo do job (opcional)',
+  'orchestrator.attachCodex.labelPlaceholder': 'ex.: Continuar revisão',
+  'orchestrator.attachCodex.empty': 'Nenhuma sessão Codex encontrada para esta pasta do projeto.',
+  'orchestrator.attachCodex.attach': 'Anexar',
+  'orchestrator.attachCodex.attaching': 'A anexar…',
+  'orchestrator.attachCodex.attachedTitle': 'Sessão Codex anexada',
+  'orchestrator.attachCodex.attachedBody':
+    'O job {jobId} está pronto para continuar a sessão {sessionId}. Envia um follow-up no quadro ou via oc_send.',
   'orchestrator.title': 'Orquestração',
   'orchestrator.running': '{count} rodando',
   'orchestrator.queued': '{count} na fila',

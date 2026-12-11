@@ -12,6 +12,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Attach an existing Codex session to the orchestration board.** From the board, pick a project-
+  scoped idle Codex session and link it to a new interrupted job that keeps the same thread ID. No
+  turn starts on attach; the first follow-up (`oc_send` or board continue) resumes that thread.
+  Duplicate attach of the same session is refused; Codex files are never rewritten.
 - **Interactive shell terminal on the orchestration card.** Clicking a shell card opens a live xterm
   preview aligned to the card but rendered outside the scaled canvas, so TUI menus, selection and
   typing stay correct at any zoom. Escape or the close control returns to the text preview; Open

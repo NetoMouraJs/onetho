@@ -567,6 +567,23 @@ pub fn orchestrator_clear_finished(
     json!({ "removed": state.core.clear_settled_jobs(planner_id.as_deref()) })
 }
 
+/// Links an idle Codex session from disk to a new board job without starting a turn (#18).
+#[tauri::command]
+pub fn orchestrator_attach_codex_session(
+    state: tauri::State<'_, OrchestratorState>,
+    session_id: String,
+    cwd: String,
+    label: Option<String>,
+    planner_id: Option<String>,
+) -> Result<Value, String> {
+    state.core.attach_codex_session(
+        &session_id,
+        &cwd,
+        label.as_deref(),
+        planner_id.as_deref(),
+    )
+}
+
 /// The label of the detached board window for one orchestration pane. The frontend reads the pane
 /// back from it, and `capabilities/orchestration-window.json` covers exactly `orchestration-*`.
 fn orchestration_window_label(terminal_id: &str) -> String {

@@ -10,6 +10,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Attach existing Codex session (#18).** Board action links an idle project Codex session to a new
+  interrupted job with the same `threadId`; first follow-up resumes that thread. No turn on attach,
+  no invented tokens/cost, no Codex file rewrite; duplicate attach refused.
 - **Interactive shell card preview (#38).** Shell cards open a live xterm overlay outside `.world`,
   so agent TUI menus work on the canvas without zoom breaking clicks; pan/zoom stay intact.
 - **Focus in orchestrator (#33).** Claude/Codex terminal actions focus the project's board planner by

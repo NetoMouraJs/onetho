@@ -2680,6 +2680,18 @@ export const en = {
   'diff.error.tooLarge': 'Diff is too large to display (> 2MB)',
   'diff.error.generic': 'Could not load the diff',
   'orchestrator.addPlannerTitle': 'Open another agent terminal to orchestrate from',
+  'orchestrator.attachCodex.actionTitle': 'Attach an existing Codex session to this board',
+  'orchestrator.attachCodex.title': 'Attach Codex session',
+  'orchestrator.attachCodex.hint':
+    'Link an idle Codex session from this project to a new board job. No turn starts until you send a follow-up.',
+  'orchestrator.attachCodex.labelOptional': 'Job label (optional)',
+  'orchestrator.attachCodex.labelPlaceholder': 'e.g. Continue review',
+  'orchestrator.attachCodex.empty': 'No Codex sessions found for this project folder.',
+  'orchestrator.attachCodex.attach': 'Attach',
+  'orchestrator.attachCodex.attaching': 'Attaching…',
+  'orchestrator.attachCodex.attachedTitle': 'Codex session attached',
+  'orchestrator.attachCodex.attachedBody':
+    'Job {jobId} is ready to continue session {sessionId}. Send a follow-up from the board or via oc_send.',
   'orchestrator.title': 'Orchestration',
   'orchestrator.running': '{count} running',
   'orchestrator.queued': '{count} queued',

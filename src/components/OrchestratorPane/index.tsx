@@ -9,6 +9,7 @@ import {
   FilePen,
   GitBranch,
   LayoutGrid,
+  Link2,
   Minus,
   Network,
   Plus,
@@ -915,6 +916,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     () => projects.find((p) => p.id === projectId) ?? null,
     [projects, projectId],
   )
+  const attachCodexSession = useCallback(() => {
+    openModal('attachCodexSession', {
+      projectId,
+      cwd: project?.defaultCwd ?? null,
+      plannerId: selectedPlanner,
+    })
+  }, [openModal, project?.defaultCwd, projectId, selectedPlanner])
   const projectPtyIds = useMemo(() => {
     const ids = new Set<string>()
     if (!project) return ids
@@ -1538,6 +1546,16 @@ export const OrchestratorPane = memo(function OrchestratorPane({
             </span>
           </div>
           <div className={styles.actions}>
+            <button
+              type="button"
+              className={styles.action}
+              title={t('orchestrator.attachCodex.actionTitle')}
+              aria-label={t('orchestrator.attachCodex.actionTitle')}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={attachCodexSession}
+            >
+              <Link2 size={14} />
+            </button>
             {!detached && (
               <button
                 type="button"

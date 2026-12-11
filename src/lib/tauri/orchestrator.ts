@@ -394,6 +394,21 @@ export async function orchestratorClearFinished(
   return invoke<{ removed: string[] }>('orchestrator_clear_finished', { plannerId })
 }
 
+/** Links an idle Codex session from disk to a new board job without starting a turn (#18). */
+export async function orchestratorAttachCodexSession(input: {
+  sessionId: string
+  cwd: string
+  label?: string | null
+  plannerId?: string | null
+}): Promise<OrchestratorJob> {
+  return invoke<OrchestratorJob>('orchestrator_attach_codex_session', {
+    sessionId: input.sessionId,
+    cwd: input.cwd,
+    label: input.label ?? null,
+    plannerId: input.plannerId ?? null,
+  })
+}
+
 export async function orchestratorShellOutput(
   shellId: string,
   lines: number,
