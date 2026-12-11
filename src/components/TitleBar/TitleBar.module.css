@@ -495,6 +495,7 @@
 }
 .openrouterUsage {
   box-shadow: inset 0 0 0 1px var(--accent-soft);
+}
 .grokUsage {
   box-shadow: inset 0 0 0 1px var(--agent-grok-soft);
 }
