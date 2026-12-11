@@ -4305,7 +4305,7 @@ pub fn tools() -> Value {
                     "agent": {
                         "type": "string",
                         "enum": ["codex", "claude", "cursor", "grok"],
-                        "description": "Which CLI runs the worker. Defaults to codex. Cursor and Grok only accept readOnly tasks and support queued follow-ups via oc_send (no mid-run steer). A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
+                        "description": "Which CLI runs the worker. Defaults to codex. Cursor and Grok support queued follow-ups via oc_send (no mid-run steer) and require an explicit readOnly boolean (or a role that sets it). Writable Cursor/Grok is only allowed through a role with readOnly: false — never by omitting readOnly. A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
                     },
                     "cwd": { "type": "string", "description": "Working directory. Defaults to your own terminal's folder; pass it when Alethe does not know that folder." },
                     "rules": {
@@ -4345,7 +4345,7 @@ pub fn tools() -> Value {
                     },
                     "readOnly": {
                         "type": "boolean",
-                        "description": "Start each Codex worker in a read-only sandbox: it can read files and run commands, but cannot write. Use it for reviews and audits that must not change anything. Cursor and Grok require readOnly and deny file writes and shell commands. Cannot be combined with askForApproval, and not available for Claude workers."
+                        "description": "Start the worker read-only. Codex uses a read-only sandbox; Cursor uses Ask mode; Grok uses permission-mode plan. Cursor and Grok require this field (or a role that sets it). Writable Cursor/Grok needs a role with readOnly: false. Cannot be combined with askForApproval, and not available for Claude workers."
                     },
                     "timeoutSeconds": {
                         "type": "number",
@@ -4886,7 +4886,7 @@ fn dispatch_tool(
             // The headless Claude launch bypasses permissions. Dropping readOnly silently would
             // hand a worker meant to only read the right to write.
             let runtime = WorkerRuntime::for_agent(&agent)?;
-            if runtime.is_read_only_shell_worker() {
+            if runtime.is_one_process_shell_worker() {
                 let label = match runtime {
                     WorkerRuntime::Cursor => "Cursor",
                     WorkerRuntime::Grok => "Grok",
@@ -4897,8 +4897,21 @@ fn dispatch_tool(
                         "{label} workers do not support interactive approvals"
                     ));
                 }
-                if !read_only {
-                    return Err(format!("{label} workers require readOnly: true"));
+                // Omitting readOnly must not become writable. Writable Cursor/Grok requires an
+                // explicit role with readOnly: false — never a bare agent + readOnly: false (#85).
+                let read_only_explicit = matches!(
+                    arguments.get("readOnly"),
+                    Some(Value::Bool(_))
+                );
+                if !read_only_explicit {
+                    return Err(format!(
+                        "{label} workers require readOnly: true, or a role that sets readOnly"
+                    ));
+                }
+                if !read_only && role.is_none() {
+                    return Err(format!(
+                        "writable {label} workers need an explicit role with readOnly: false"
+                    ));
                 }
                 if effort.is_some() || web_search {
                     return Err(format!(
@@ -4907,7 +4920,7 @@ fn dispatch_tool(
                 }
             }
             if runtime == WorkerRuntime::Claude && read_only {
-                return Err("readOnly applies to Codex workers only".into());
+                return Err("readOnly is not available for Claude workers".into());
             }
             // A read-only worker gives up on a write instead of asking, so it would never ask.
             if read_only && ask {

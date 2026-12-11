@@ -956,8 +956,10 @@ export const en = {
     'Could not list the Codex models ({error}). You can still type a model name.',
   'prefs.orchestrationCustomModel': 'Use "{value}"',
   'prefs.orchestrationCodexOnly': 'Codex workers only',
-  'prefs.orchestrationCursorReadOnly': 'Cursor workers are always read-only',
-  'prefs.orchestrationGrokReadOnly': 'Grok workers are always read-only',
+  'prefs.orchestrationCursorReadOnly':
+    'On by default: Ask mode blocks writes and shell. Turn off for an explicit writable Cursor worker (--force; never --yolo by default).',
+  'prefs.orchestrationGrokReadOnly':
+    'On by default: plan mode blocks writes and shell. Turn off for an explicit writable Grok worker (permission-mode bypassPermissions; never --yolo by default).',
   'prefs.orchestrationRoleMore': 'More options',
   'prefs.orchestrationRoleLess': 'Fewer options',
   'prefs.orchestrationExtraArgs': 'Extra arguments',
@@ -2676,6 +2678,9 @@ export const en = {
   'orchestrator.readOnly': 'read-only',
   'orchestrator.readOnlyTitle':
     'Started in a read-only sandbox: it reads files and runs commands but cannot write',
+  'orchestrator.writable': 'writable',
+  'orchestrator.writableTitle':
+    'This job can write files and run shell commands in its working directory',
   'orchestrator.status.queued': 'waiting for a slot',
   'orchestrator.status.running': 'running',
   'orchestrator.status.done': 'done',

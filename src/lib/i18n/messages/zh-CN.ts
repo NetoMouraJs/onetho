@@ -838,8 +838,10 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationModelsFailed': '无法列出 Codex 模型（{error}）。你仍然可以输入模型名称。',
   'prefs.orchestrationCustomModel': '使用“{value}”',
   'prefs.orchestrationCodexOnly': '仅限 Codex 工作者',
-  'prefs.orchestrationCursorReadOnly': 'Cursor 工作者始终以只读模式运行',
-  'prefs.orchestrationGrokReadOnly': 'Grok 工作者始终以只读模式运行',
+  'prefs.orchestrationCursorReadOnly':
+    '默认开启：Ask 模式禁止写入和 Shell。关闭后才是显式可写的 Cursor 工作者（--force；默认绝不用 --yolo）。',
+  'prefs.orchestrationGrokReadOnly':
+    '默认开启：plan 模式禁止写入和 Shell。关闭后才是显式可写的 Grok 工作者（permission-mode bypassPermissions；默认绝不用 --yolo）。',
   'prefs.orchestrationRoleMore': '更多选项',
   'prefs.orchestrationRoleLess': '收起选项',
   'prefs.orchestrationExtraArgs': '额外参数',
@@ -2355,6 +2357,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.effortSourceTitle': '推理强度：{source}',
   'orchestrator.readOnly': '只读',
   'orchestrator.readOnlyTitle': '在只读沙箱中启动：可以读取文件和运行命令，但不能写入',
+  'orchestrator.writable': '可写',
+  'orchestrator.writableTitle': '此任务可以在工作目录中写入文件并运行 Shell 命令',
   'orchestrator.status.queued': '等待空位',
   'orchestrator.status.running': '跑步',
   'orchestrator.status.done': '完成',

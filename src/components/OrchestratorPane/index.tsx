@@ -443,6 +443,11 @@ function WorkerNode({
               {t('orchestrator.readOnly')}
             </span>
           )}
+          {!job.readOnly && (job.agent === 'cursor' || job.agent === 'grok') && (
+            <span className={styles.metaIcon} title={t('orchestrator.writableTitle')}>
+              {t('orchestrator.writable')}
+            </span>
+          )}
           {share !== null && (
             <span title={t('orchestrator.contextTitle', { percent: share })}>
               {t('orchestrator.contextChip', { value: share })}

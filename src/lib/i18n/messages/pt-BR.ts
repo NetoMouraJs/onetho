@@ -975,8 +975,10 @@ export const ptBR: Record<MessageKey, string> = {
     'Não foi possível listar os modelos do Codex ({error}). Você ainda pode digitar o nome de um modelo.',
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
   'prefs.orchestrationCodexOnly': 'Só para workers Codex',
-  'prefs.orchestrationCursorReadOnly': 'Workers Cursor sempre executam em modo somente leitura',
-  'prefs.orchestrationGrokReadOnly': 'Workers Grok sempre executam em modo somente leitura',
+  'prefs.orchestrationCursorReadOnly':
+    'Ligado por padrão: o modo Ask bloqueia gravações e shell. Desligue para um worker Cursor gravável explícito (--force; nunca --yolo por padrão).',
+  'prefs.orchestrationGrokReadOnly':
+    'Ligado por padrão: o modo plan bloqueia gravações e shell. Desligue para um worker Grok gravável explícito (permission-mode bypassPermissions; nunca --yolo por padrão).',
   'prefs.orchestrationRoleMore': 'Mais opções',
   'prefs.orchestrationRoleLess': 'Menos opções',
   'prefs.orchestrationExtraArgs': 'Argumentos extras',
@@ -2721,6 +2723,9 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.readOnly': 'somente leitura',
   'orchestrator.readOnlyTitle':
     'Iniciado em sandbox somente leitura: lê arquivos e roda comandos, mas não escreve',
+  'orchestrator.writable': 'gravável',
+  'orchestrator.writableTitle':
+    'Este job pode gravar arquivos e executar comandos de shell no diretório de trabalho',
   'orchestrator.status.queued': 'esperando vaga',
   'orchestrator.status.running': 'rodando',
   'orchestrator.status.done': 'concluído',

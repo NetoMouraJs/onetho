@@ -1,4 +1,9 @@
 //! Cursor's one-process-per-turn transport. Completion is reported by the shell host.
+//!
+//! Permission mapping (#85):
+//! - read-only → `--mode ask` plus cli-config deny of Write/Shell/Mcp
+//! - writable → omit ask mode, pass `--force` (never `--yolo`), keep a narrow Shell deny list
+//! Interactive approvals are unsupported (no ACP answer path).
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -65,8 +70,9 @@ impl CursorRun {
         fs::create_dir_all(config_dir)
             .map_err(|error| format!("cannot create the Cursor session directory: {error}"))?;
         let config = config_dir.join("cli-config.json");
-        let args = self.args(opening.cwd, opening.model, opening.extra_args);
-        let config_value = read_only_config()?;
+        let read_only = opening.sandbox == "read-only";
+        let args = self.args(opening.cwd, opening.model, opening.extra_args, read_only);
+        let config_value = permission_config(read_only)?;
         fs::write(&config, config_value.to_string())
             .map_err(|error| format!("cannot write Cursor permission configuration: {error}"))?;
         #[cfg(windows)]
@@ -80,9 +86,13 @@ impl CursorRun {
                     if !ps1.is_file() {
                         return Err("Cursor requires its PowerShell or native executable launcher on Windows".into());
                     }
+                    reject_redirected_cursor_launcher(&ps1)?;
                     ps1
                 }
-                _ => program.to_owned(),
+                _ => {
+                    reject_redirected_cursor_launcher(program)?;
+                    program.to_owned()
+                }
             };
             let manifest = self.dir.join("launch.json");
             let env = opening
@@ -136,22 +146,33 @@ impl CursorRun {
         }
     }
 
-    fn args(&self, cwd: &str, model: Option<&str>, extra_args: &[String]) -> Vec<String> {
-        let mut args = [
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--mode",
-            "ask",
-            // The planner already chose this folder; without it a folder Cursor has never seen
-            // stops at an interactive trust prompt that a headless turn cannot answer.
-            "--trust",
-            "--workspace",
-            cwd,
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
+    fn args(
+        &self,
+        cwd: &str,
+        model: Option<&str>,
+        extra_args: &[String],
+        read_only: bool,
+    ) -> Vec<String> {
+        let mut args = vec![
+            "-p".into(),
+            "--output-format".into(),
+            "stream-json".into(),
+        ];
+        if read_only {
+            // Ask mode is Q&A / read-only; writable headless turns use agent mode (CLI default)
+            // plus --force so print mode may apply edits.
+            args.extend(["--mode".into(), "ask".into()]);
+        } else {
+            // Explicit writable switch. --yolo is an alias; never pass it by default (#85).
+            args.push("--force".into());
+        }
+        // The planner already chose this folder; without it a folder Cursor has never seen
+        // stops at an interactive trust prompt that a headless turn cannot answer.
+        args.extend([
+            "--trust".into(),
+            "--workspace".into(),
+            cwd.into(),
+        ]);
         if let Some(model) = model {
             args.extend(["--model".into(), model.into()]);
         }
@@ -232,7 +253,27 @@ fn decode_stderr(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn read_only_config() -> Result<Value, String> {
+/// Refuse a PATH shim that the Grok installer rewrote to launch `agent-host` (#85).
+fn reject_redirected_cursor_launcher(program: &Path) -> Result<(), String> {
+    let Ok(contents) = fs::read_to_string(program) else {
+        return Ok(());
+    };
+    let lower = contents.to_ascii_lowercase();
+    if lower.contains("cursor-agent-host-switch")
+        || lower.contains(".grok\\bin\\agent-host")
+        || lower.contains(".grok/bin/agent-host")
+        || (lower.contains("agent-host.exe") && lower.contains("grok"))
+    {
+        return Err(
+            "Cursor worker launcher was redirected to Grok (agent-host). Reinstall the Cursor CLI \
+             (https://cursor.com/install) so cursor-agent points at Cursor again."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn permission_config(read_only: bool) -> Result<Value, String> {
     let existing = std::env::var_os("CURSOR_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -268,7 +309,19 @@ fn read_only_config() -> Result<Value, String> {
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or("invalid Cursor deny rules")?;
-    for rule in ["Write(**)", "Write(**/*)", "Shell(*)", "Mcp(*:*)"] {
+    let rules: &[&str] = if read_only {
+        &["Write(**)", "Write(**/*)", "Shell(*)", "Mcp(*:*)"]
+    } else {
+        // Writable workers still refuse the most damaging shell patterns until per-job rules (#74).
+        &[
+            "Shell(git push*)",
+            "Shell(git push *)",
+            "Shell(git push --force*)",
+            "Shell(git reset --hard*)",
+            "Shell(git clean*)",
+        ]
+    };
+    for rule in rules {
         let rule = json!(rule);
         if !deny.contains(&rule) {
             deny.push(rule);
@@ -689,6 +742,10 @@ mod tests {
                 "require readOnly",
             ),
             (
+                json!({ "tasks": ["test"], "agent": "cursor", "readOnly": false }),
+                "explicit role",
+            ),
+            (
                 json!({ "tasks": ["test"], "agent": "cursor", "readOnly": true, "askForApproval": true }),
                 "interactive approvals",
             ),
@@ -702,6 +759,89 @@ mod tests {
                 .contains(error));
         }
         assert!(core.snapshot()["jobs"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_writable_cursor_role_launches_with_force_and_without_ask_mode() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::cursor_headless(PathBuf::from("fake-cursor.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "writer",
+                    "agent": "cursor",
+                    "readOnly": false
+                }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Edit a file"], "role": "writer", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+
+        let run = shell(&core, "job-01");
+        #[cfg(windows)]
+        {
+            let launch: Value =
+                serde_json::from_str(&fs::read_to_string(run.dir.join("launch.json")).unwrap())
+                    .unwrap();
+            let arguments = launch["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            assert!(arguments.contains(&"--force"), "{arguments:?}");
+            assert!(!arguments.contains(&"--yolo"), "{arguments:?}");
+            assert!(!arguments.windows(2).any(|pair| pair == ["--mode", "ask"]), "{arguments:?}");
+            let config: Value = serde_json::from_str(
+                &fs::read_to_string(
+                    PathBuf::from(launch["configDir"].as_str().unwrap()).join("cli-config.json"),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let deny = config["permissions"]["deny"].as_array().unwrap();
+            assert!(
+                !deny.iter().any(|rule| rule == "Shell(*)"),
+                "{deny:?}"
+            );
+            assert!(
+                deny.iter().any(|rule| rule.as_str() == Some("Shell(git push*)")),
+                "{deny:?}"
+            );
+        }
+        let snapshot = core.snapshot();
+        let jobs = snapshot["jobs"].as_array().unwrap();
+        assert_eq!(jobs[0]["readOnly"], false);
+        assert_eq!(jobs[0]["agent"], "cursor");
+    }
+
+    #[test]
+    fn cursor_rejects_a_launcher_redirected_to_grok_agent_host() {
+        let dir = std::env::temp_dir().join(format!(
+            "alethe-cursor-redirect-{}-{}",
+            std::process::id(),
+            super::super::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let ps1 = dir.join("cursor-agent.ps1");
+        fs::write(
+            &ps1,
+            "# cursor-agent-host-switch\n$exe = 'C:\\Users\\x\\.grok\\bin\\agent-host.exe'\n& $exe @args\n",
+        )
+        .unwrap();
+        let err = reject_redirected_cursor_launcher(&ps1).unwrap_err();
+        assert!(err.contains("redirected to Grok"), "{err}");
+        let _ = fs::remove_file(&ps1);
+        let _ = fs::remove_dir(&dir);
     }
 
     #[test]
