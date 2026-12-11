@@ -658,6 +658,7 @@ export const en = {
   'features.mcp.keywords': 'mcp skills servers tools context protocol',
   'features.playwright.keywords': 'playwright browser automation e2e testing',
   'features.orchestrator.keywords': 'orchestration workers parallel codex claude swarm',
+  'features.openAgentLink.keywords': 'openagentlink oal hub rooms replies acknowledgment',
   'features.aiMemory.keywords': 'memory recall long term context shared',
   'features.gsdSync.keywords': 'gsd sync opencode child session planning watcher',
   'features.todos.title': 'Todo list',
@@ -700,6 +701,10 @@ export const en = {
   'features.mcp.title': 'MCP & Skills',
   'features.mcp.description':
     'Inspect and manage the MCP servers and skills of every coding agent from one panel.',
+  'features.openAgentLink.title': 'OpenAgentLink',
+  'features.openAgentLink.launchFailed': 'Could not prepare OpenAgentLink for this terminal.',
+  'features.openAgentLink.description':
+    'Link managed orchestration jobs to OpenAgentLink rooms and follow their replies.',
   'features.gsdSync.title': 'GSD Sync',
   'features.gsdSync.description':
     'Tracks the isolated child sessions OpenCode runs while planning, and shows their activity live. Only appears in projects with an OpenCode terminal.',

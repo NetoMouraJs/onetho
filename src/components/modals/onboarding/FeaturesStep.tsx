@@ -16,6 +16,7 @@ const GROUP_OF: Record<FeatureId, GroupId> = {
   mcp: 'agents',
   playwright: 'agents',
   orchestrator: 'agents',
+  openAgentLink: 'agents',
   graphify: 'others',
   aiMemory: 'others',
   gsdSync: 'agents',

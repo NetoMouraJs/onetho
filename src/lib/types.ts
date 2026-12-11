@@ -178,6 +178,7 @@ export type FeatureId =
   | 'mcp'
   | 'playwright'
   | 'orchestrator'
+  | 'openAgentLink'
   | 'prs'
   | 'gsdSync'
   | 'wsl'
@@ -1101,6 +1102,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     mcp: true,
     playwright: false,
     orchestrator: false,
+    openAgentLink: false,
     prs: true,
     wsl: true,
     agentsPanel: true,

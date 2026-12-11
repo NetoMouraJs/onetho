@@ -1160,6 +1160,7 @@ pub async fn codex_mcp_config_write(
 
 /// Project Grok MCP file Onetho merges the planner bridge into (`<repo>/.grok/config.toml`).
 pub(crate) const GROK_PROJECT_CONFIG: &str = "/.grok/config.toml";
+pub(crate) static GROK_PROJECT_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn safe_planner_file_id(planner_id: &str) -> String {
     planner_id
@@ -1359,6 +1360,9 @@ fn grok_mcp_config_write_inner(
     let wrapper_path = write_planner_mcp_wrapper(dir, &planner_id, &bridge_path)?;
 
     let root = crate::git_control::repository_root(&repo)?;
+    let _guard = GROK_PROJECT_CONFIG_LOCK
+        .lock()
+        .map_err(|_| "Grok project configuration unavailable.")?;
     let grok_dir = root.join(".grok");
     std::fs::create_dir_all(&grok_dir).map_err(|e| format!("mkdir_failed:{e}"))?;
     let path = grok_dir.join("config.toml");

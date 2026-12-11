@@ -607,6 +607,7 @@ export const zhCN: Record<MessageKey, string> = {
   'features.mcp.keywords': 'mcp 技能 服务器 工具 上下文 协议',
   'features.playwright.keywords': 'Playwright 浏览器自动化端到端测试',
   'features.orchestrator.keywords': '编排工作者 并行 代码 Claude 群',
+  'features.openAgentLink.keywords': 'openagentlink oal 中心 房间 回复 确认',
   'features.aiMemory.keywords': '记忆回忆 长期 共享的上下文',
   'features.gsdSync.keywords': 'gsd 同步 opencode 子会话计划观察器',
   'features.todos.title': '待办事项列表',
@@ -647,6 +648,9 @@ export const zhCN: Record<MessageKey, string> = {
   'features.wsl.keywords': 'WSL Linux 发行版 Ubuntu Windows 子系统 UNC',
   'features.mcp.title': 'MCP 与技能',
   'features.mcp.description': '从一个面板检查和管理每个编码代理的MCP服务器和技能。',
+  'features.openAgentLink.title': 'OpenAgentLink',
+  'features.openAgentLink.launchFailed': '无法为此终端配置 OpenAgentLink。',
+  'features.openAgentLink.description': '将编排任务关联到 OpenAgentLink 房间并跟踪回复。',
   'features.gsdSync.title': 'GSD 同步',
   'features.gsdSync.description':
     '跟踪 OpenCode 在计划时运行的孤立子会话，并实时显示它们的活动。仅在具有 OpenCode 终端的项目中显示。',

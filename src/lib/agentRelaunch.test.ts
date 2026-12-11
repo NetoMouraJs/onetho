@@ -4,6 +4,12 @@ import { useProjectsStore } from '../stores/projectsStore'
 import { relaunchAgentPty } from './agentRelaunch'
 import { hasOrchestratorTools, recordClaudeLaunch } from './claudeMcpConfigs'
 import { cursorMcpConfigWrite, grokMcpConfigWrite, restartPty } from './tauri'
+import { openAgentLinkTerminalSetup } from './tauri/orchestrator'
+
+vi.mock('./tauri/orchestrator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./tauri/orchestrator')>()),
+  openAgentLinkTerminalSetup: vi.fn(async () => []),
+}))
 
 vi.mock('./tauri', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./tauri')>()),
@@ -19,12 +25,17 @@ vi.mock('./tauri', async (importOriginal) => ({
 
 beforeEach(() => {
   vi.mocked(restartPty).mockClear()
+  vi.mocked(openAgentLinkTerminalSetup).mockClear()
   recordClaudeLaunch('pty-1', false)
   const { preferences } = useProjectsStore.getState()
   useProjectsStore.setState({
     preferences: {
       ...preferences,
-      enabledFeatures: { ...preferences.enabledFeatures, orchestrator: true },
+      enabledFeatures: {
+        ...preferences.enabledFeatures,
+        orchestrator: true,
+        openAgentLink: false,
+      },
     },
   })
 })
@@ -90,5 +101,37 @@ describe('relaunchAgentPty', () => {
       expect.any(String),
       'grok',
     )
+    expect(vi.mocked(openAgentLinkTerminalSetup)).toHaveBeenCalledWith(
+      'grok',
+      'C:\\repo',
+      false,
+    )
+  })
+
+  it('passes the OpenAgentLink override before the Codex resume subcommand', async () => {
+    const { preferences } = useProjectsStore.getState()
+    useProjectsStore.setState({
+      preferences: {
+        ...preferences,
+        enabledFeatures: { ...preferences.enabledFeatures, openAgentLink: true },
+      },
+    })
+    const override = 'mcp_servers.openagentlink={command="node.exe"}'
+    vi.mocked(openAgentLinkTerminalSetup).mockResolvedValueOnce(['-c', override])
+
+    await relaunchAgentPty({
+      ptyId: 'pty-1',
+      agent: 'codex',
+      cwd: 'C:\\repo',
+      sessionId: 'session-1',
+    })
+
+    expect(vi.mocked(openAgentLinkTerminalSetup)).toHaveBeenCalledWith('codex', 'C:\\repo', true)
+    expect(vi.mocked(restartPty).mock.calls[0][0].extraArgs).toEqual([
+      '-c',
+      override,
+      'resume',
+      'session-1',
+    ])
   })
 })

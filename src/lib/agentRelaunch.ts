@@ -3,6 +3,7 @@ import { useTerminalsStore } from '../stores/terminalsStore'
 import { preparePtyRuntimeLaunch } from './agentRuntimeAdapter'
 import { aiMemoryTerminalArgs } from './aiMemoryLaunch'
 import { claudeLaunchExtras, plannerLabelFor, recordClaudeLaunch } from './claudeMcpConfigs'
+import { openAgentLinkTerminalArgs } from './openAgentLinkLaunch'
 import { ptyLaunchTarget } from './ptyLaunchTarget'
 import { type AgentLaunch, buildAgentLaunch } from './sessionLaunch'
 import {
@@ -57,6 +58,7 @@ export async function relaunchAgentPty({
     }
   }
 
+  const openAgentLinkArgs = await openAgentLinkTerminalArgs(agent, cwd)
   const launchArgs =
     agent === 'cursor' && orchestratorEnabled && !prepared.args.includes('--approve-mcps')
       ? [...prepared.args, '--approve-mcps']
@@ -79,7 +81,7 @@ export async function relaunchAgentPty({
     ...ptyLaunchTarget(agent),
     cwd: cwd || undefined,
     // Codex's `-c` overrides are root options, so they go before any subcommand (`resume`).
-    extraArgs: [...memoryArgs, ...launch.args],
+    extraArgs: [...memoryArgs, ...openAgentLinkArgs, ...launch.args],
     runAsAdmin: agent === 'shell' && runAsAdmin,
     env: { ...(prepared.env ?? {}), ALETHE_PLANNER: ptyId },
   })
