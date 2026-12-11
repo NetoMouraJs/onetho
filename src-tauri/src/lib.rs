@@ -55,6 +55,7 @@ mod opencode_bridge;
 mod opencode_gsd_plugin;
 mod opencode_sessions;
 mod openrouter_usage;
+mod openagentlink;
 pub mod orchestrator;
 pub mod orchestrator_core;
 mod orchestrator_shell_host;
@@ -362,6 +363,9 @@ pub fn run() {
             voice_hud::voice_shortcut_set,
             orchestrator::orchestrator_mcp_config_path,
             orchestrator::orchestrator_jobs,
+            orchestrator::orchestrator_oal_link,
+            orchestrator::orchestrator_oal_timeline,
+            orchestrator::orchestrator_oal_validate,
             orchestrator::orchestrator_set_concurrency,
             orchestrator::orchestrator_apply_settings,
             orchestrator::orchestrator_codex_models,

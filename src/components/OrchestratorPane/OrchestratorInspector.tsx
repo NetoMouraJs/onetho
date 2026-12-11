@@ -36,6 +36,7 @@ import {
   playbookChip,
   statusTitle,
 } from './nodeFormat'
+import { OpenAgentLinkSection } from './OpenAgentLinkSection'
 import styles from './OrchestratorInspector.module.css'
 
 export type InspectorTarget =
@@ -259,6 +260,14 @@ function WorkerBody({
               <MarkdownRenderer content={report} dark={theme === 'dark'} />
             ) : (
               <p>{t('orchestrator.noReport')}</p>
+            )}
+            {!job.native && (
+              <OpenAgentLinkSection
+                key={job.id}
+                jobId={job.id}
+                cancelled={job.status === 'cancelled' || job.outcome === 'cancelled'}
+                t={t}
+              />
             )}
             {remainingMedia.length > 0 && (
               <div className={styles.mediaStrip}>

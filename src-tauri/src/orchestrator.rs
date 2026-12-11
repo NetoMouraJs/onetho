@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::cli_resolver;
+use crate::openagentlink::{self, Link as OalLink, Timeline as OalTimeline, ValidationInput};
 use crate::orchestrator_core::{Core, Launcher, OrchestrationSettings, Planner};
 
 const JOBS_EVENT: &str = "orchestrator://jobs";
@@ -60,6 +61,65 @@ fn restore(app: &AppHandle, state: &OrchestratorState) {
     core.set_activity_observer(Arc::new(move |activity: Value| {
         let _ = handle.emit(JOB_ACTIVITY_EVENT, activity);
     }));
+}
+
+fn oal_job_profile(
+    app: &AppHandle,
+    state: &OrchestratorState,
+    job_id: &str,
+) -> Result<PathBuf, String> {
+    let path = crate::paths::orchestrator_store_path(app)?;
+    if !state.core.has_stored_job(&path, job_id) {
+        return Err("The job is not available in the active Onetho orchestrator profile.".into());
+    }
+    path.parent().map(Path::to_path_buf).ok_or("Onetho profile directory unavailable.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn orchestrator_oal_link(
+    app: AppHandle,
+    state: tauri::State<'_, OrchestratorState>,
+    job_id: String,
+    link: OalLink,
+) -> Result<OalTimeline, String> {
+    restore(&app, &state);
+    let profile = oal_job_profile(&app, &state, &job_id)?;
+    let validated = openagentlink::validate_link(&profile, link).await?;
+    if profile != oal_job_profile(&app, &state, &job_id)? {
+        return Err("The active Onetho profile changed during the request.".into());
+    }
+    validated.save(&profile, job_id)
+}
+
+#[tauri::command]
+pub(crate) async fn orchestrator_oal_timeline(
+    app: AppHandle,
+    state: tauri::State<'_, OrchestratorState>,
+    job_id: String,
+) -> Result<Option<OalTimeline>, String> {
+    restore(&app, &state);
+    let profile = oal_job_profile(&app, &state, &job_id)?;
+    let timeline = openagentlink::timeline(&profile, &job_id).await?;
+    if profile != oal_job_profile(&app, &state, &job_id)? {
+        return Err("The active Onetho profile changed during the request.".into());
+    }
+    Ok(timeline)
+}
+
+#[tauri::command]
+pub(crate) async fn orchestrator_oal_validate(
+    app: AppHandle,
+    state: tauri::State<'_, OrchestratorState>,
+    job_id: String,
+    input: ValidationInput,
+) -> Result<OalTimeline, String> {
+    restore(&app, &state);
+    let profile = oal_job_profile(&app, &state, &job_id)?;
+    let pending = openagentlink::prepare_validation(&profile, &job_id, input).await?;
+    if profile != oal_job_profile(&app, &state, &job_id)? {
+        return Err("The active Onetho profile changed during the request.".into());
+    }
+    state.core.save_oal_decision(&job_id, |now_ms| pending.save(&profile, &job_id, now_ms))
 }
 
 /// Resolving the launcher lazily keeps a missing Codex install from blocking app start; the
