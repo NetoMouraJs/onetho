@@ -692,6 +692,13 @@ export type OrchestrationRole = {
   env?: Record<string, string>
   /** Text put ahead of every task the role runs. */
   instructions?: string | null
+  /**
+   * Whether the worker may use MCP tools (#74). Default false keeps today's restrictive Cursor
+   * read-only deny of `Mcp(*:*)` and avoids `--approve-mcps` by surprise. Cursor and Claude enforce
+   * this at launch; enabling it for Grok or Codex is refused until those runtimes grow a verified
+   * path. Named MCP server allowlists are deferred.
+   */
+  allowMcp?: boolean
 }
 
 export type OrchestrationStrategy =

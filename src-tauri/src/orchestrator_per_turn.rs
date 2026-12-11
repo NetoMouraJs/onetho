@@ -287,7 +287,7 @@ impl PerTurnRun {
                 format!("cannot create the Cursor session directory: {error}")
             })?;
             let config = config_dir.join("cli-config.json");
-            let config_value = cursor_permission_config(read_only)?;
+            let config_value = cursor_permission_config(read_only, opening.allow_mcp)?;
             fs::write(&config, config_value.to_string())
                 .map_err(|error| format!("cannot write Cursor permission configuration: {error}"))?;
             env.push((
@@ -296,7 +296,7 @@ impl PerTurnRun {
             ));
         }
 
-        let args = expand_args(
+        let mut args = expand_args(
             if read_only {
                 self.manifest.args_read_only
             } else {
@@ -305,6 +305,15 @@ impl PerTurnRun {
             opening,
             self.previous_session.as_deref(),
         );
+        // Cursor owns --approve-mcps; roles cannot pass it (#72). Inject it only when the role
+        // explicitly allows MCP tools (#74).
+        if opening.allow_mcp && self.manifest.agent == "cursor" {
+            if let Some(pos) = args.iter().position(|arg| arg == "--") {
+                args.insert(pos, "--approve-mcps".into());
+            } else {
+                args.push("--approve-mcps".into());
+            }
+        }
 
         #[cfg(windows)]
         {
@@ -676,7 +685,7 @@ pub fn reject_redirected_cursor_launcher(program: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn cursor_permission_config(read_only: bool) -> Result<Value, String> {
+pub fn cursor_permission_config(read_only: bool, allow_mcp: bool) -> Result<Value, String> {
     let existing = std::env::var_os("CURSOR_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -712,11 +721,12 @@ pub fn cursor_permission_config(read_only: bool) -> Result<Value, String> {
         .or_insert_with(|| json!([]))
         .as_array_mut()
         .ok_or("invalid Cursor deny rules")?;
-    let rules: &[&str] = if read_only {
-        &["Write(**)", "Write(**/*)", "Shell(*)", "Mcp(*:*)"]
+    let mut rules: Vec<&str> = if read_only {
+        vec!["Write(**)", "Write(**/*)", "Shell(*)"]
     } else {
-        // Writable workers still refuse the most damaging shell patterns until per-job rules (#74).
-        &[
+        // Writable workers still refuse the most damaging shell patterns; finer allow/deny
+        // editors and named MCP servers remain a follow-up for #74.
+        vec![
             "Shell(git push*)",
             "Shell(git push *)",
             "Shell(git push --force*)",
@@ -724,6 +734,9 @@ pub fn cursor_permission_config(read_only: bool) -> Result<Value, String> {
             "Shell(git clean*)",
         ]
     };
+    if !allow_mcp {
+        rules.push("Mcp(*:*)");
+    }
     for rule in rules {
         let rule = json!(rule);
         if !deny.contains(&rule) {
@@ -787,6 +800,7 @@ mod tests {
             effort: None,
             extra_args: &["--add-dir".into(), "../docs".into()],
             env: &[],
+            allow_mcp: false,
         };
         let cursor = expand_args(CURSOR.args_read_only, &opening, opening.resume_thread);
         let sep = cursor.iter().position(|arg| arg == "--").unwrap();
@@ -827,5 +841,27 @@ mod tests {
         assert!(parse_output(&GROK, "{\"type\":\"error\",\"error\":\"please run `grok login`\"}".as_bytes())
             .unwrap_err()
             .contains("authentication"));
+    }
+
+    #[test]
+    fn cursor_permission_config_denies_mcp_unless_allowed() {
+        let denied = cursor_permission_config(true, false).unwrap();
+        let deny = denied["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
+        assert!(deny.iter().any(|rule| rule == "Shell(*)"), "{deny:?}");
+
+        let allowed = cursor_permission_config(true, true).unwrap();
+        let deny = allowed["permissions"]["deny"].as_array().unwrap();
+        assert!(!deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
+        assert!(deny.iter().any(|rule| rule == "Write(**)"), "{deny:?}");
+
+        let writable = cursor_permission_config(false, false).unwrap();
+        let deny = writable["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
+        assert!(
+            deny.iter()
+                .any(|rule| rule.as_str() == Some("Shell(git push*)")),
+            "{deny:?}"
+        );
     }
 }

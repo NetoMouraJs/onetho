@@ -992,6 +992,16 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationInstructions': 'Instruções',
   'prefs.orchestrationInstructionsFor': 'Instruções de {name}',
   'prefs.orchestrationInstructionsHint': 'Colocadas antes de cada tarefa que este papel executa.',
+  'prefs.orchestrationAllowMcp': 'Permitir ferramentas MCP',
+  'prefs.orchestrationAllowMcpFor': 'Permitir ferramentas MCP para {name}',
+  'prefs.orchestrationAllowMcpHint':
+    'Desligado por padrão. No Cursor, ligado adiciona --approve-mcps e remove a negação de Mcp; no Claude, mantém as ferramentas MCP disponíveis. Listas por servidor nomeado vêm depois.',
+  'prefs.orchestrationAllowMcpCursor':
+    'Ligado: workers Cursor omitem a negação Mcp(*:*) e lançam com --approve-mcps. Desligado: MCP continua negado mesmo em papéis graváveis.',
+  'prefs.orchestrationAllowMcpClaude':
+    'Desligado: workers Claude recebem --disallowedTools mcp__*. Ligado: as ferramentas MCP da configuração do utilizador ficam disponíveis (exceto ai-memory para reviewer/qa).',
+  'prefs.orchestrationAllowMcpUnsupported':
+    'Workers {agent} ainda não podem ativar acesso MCP a partir de um papel. Deixe desligado; a allowlist por servidor nomeado está adiada.',
   'prefs.orchestrationOwnedFlag':
     'O Onetho define {flag} para workers {agent}, então um papel não pode passá-lo.',
   'prefs.orchestrationReservedEnv':
@@ -2848,10 +2858,13 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.oal.title': 'OpenAgentLink',
   'orchestrator.oal.refresh': 'Atualizar',
   'orchestrator.oal.loading': 'Carregando OpenAgentLink…',
-  'orchestrator.oal.stale': 'Exibindo a última leitura bem-sucedida. Atualize para verificar mudanças.',
+  'orchestrator.oal.stale':
+    'Exibindo a última leitura bem-sucedida. Atualize para verificar mudanças.',
   'orchestrator.oal.error.read': 'Não foi possível ler a linha do tempo do OpenAgentLink.',
-  'orchestrator.oal.error.link': 'Não foi possível vincular a sala. Verifique a configuração local do OpenAgentLink e os IDs da sala, da pergunta e dos participantes.',
-  'orchestrator.oal.error.validate': 'Não foi possível salvar a decisão. Atualize a linha do tempo e tente novamente.',
+  'orchestrator.oal.error.link':
+    'Não foi possível vincular a sala. Verifique a configuração local do OpenAgentLink e os IDs da sala, da pergunta e dos participantes.',
+  'orchestrator.oal.error.validate':
+    'Não foi possível salvar a decisão. Atualize a linha do tempo e tente novamente.',
   'orchestrator.oal.linkHelp': 'Use os IDs de uma sala e de uma pergunta existentes.',
   'orchestrator.oal.link': 'Vincular sala',
   'orchestrator.oal.room': 'ID da sala',
@@ -2865,7 +2878,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.oal.awaitingReceipt': 'Aguardando confirmação de recebimento',
   'orchestrator.oal.awaitingReply': 'Aguardando resposta.',
   'orchestrator.oal.pending': 'Validação pendente',
-  'orchestrator.oal.cancelled': 'Este job foi cancelado. A conversa continua disponível para consulta.',
+  'orchestrator.oal.cancelled':
+    'Este job foi cancelado. A conversa continua disponível para consulta.',
   'orchestrator.oal.selectReply': 'Resposta a validar',
   'orchestrator.oal.selectPrompt': 'Selecione uma resposta',
   'orchestrator.oal.evidence': 'Referência da evidência',

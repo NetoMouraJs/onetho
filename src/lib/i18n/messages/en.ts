@@ -972,6 +972,16 @@ export const en = {
   'prefs.orchestrationInstructions': 'Instructions',
   'prefs.orchestrationInstructionsFor': 'Instructions for {name}',
   'prefs.orchestrationInstructionsHint': 'Put ahead of every task this role runs.',
+  'prefs.orchestrationAllowMcp': 'Allow MCP tools',
+  'prefs.orchestrationAllowMcpFor': 'Allow MCP tools for {name}',
+  'prefs.orchestrationAllowMcpHint':
+    'Off by default. On for Cursor adds --approve-mcps and drops the Mcp deny rule; on for Claude keeps MCP tools available. Named server allowlists come later.',
+  'prefs.orchestrationAllowMcpCursor':
+    'When on, Cursor workers omit the Mcp(*:*) deny and launch with --approve-mcps. When off, MCP stays denied even for writable roles.',
+  'prefs.orchestrationAllowMcpClaude':
+    'When off, Claude workers get --disallowedTools mcp__*. When on, MCP tools from the user config stay available (except ai-memory for reviewer/qa).',
+  'prefs.orchestrationAllowMcpUnsupported':
+    '{agent} workers cannot enable MCP access from a role yet. Leave this off; named MCP allowlisting is deferred.',
   'prefs.orchestrationOwnedFlag':
     'Onetho sets {flag} for {agent} workers, so a role cannot pass it.',
   'prefs.orchestrationReservedEnv': 'Onetho sets {name} for workers, so a role cannot change it.',
@@ -2805,8 +2815,10 @@ export const en = {
   'orchestrator.oal.loading': 'Loading OpenAgentLink…',
   'orchestrator.oal.stale': 'Showing the last successful read. Refresh to check for updates.',
   'orchestrator.oal.error.read': 'Could not read the OpenAgentLink timeline.',
-  'orchestrator.oal.error.link': 'Could not link the room. Check the local OpenAgentLink setup and the room, question and participant IDs.',
-  'orchestrator.oal.error.validate': 'Could not save the decision. Refresh the timeline and try again.',
+  'orchestrator.oal.error.link':
+    'Could not link the room. Check the local OpenAgentLink setup and the room, question and participant IDs.',
+  'orchestrator.oal.error.validate':
+    'Could not save the decision. Refresh the timeline and try again.',
   'orchestrator.oal.linkHelp': 'Use the IDs from an existing room and question.',
   'orchestrator.oal.link': 'Link room',
   'orchestrator.oal.room': 'Room ID',
@@ -2820,7 +2832,8 @@ export const en = {
   'orchestrator.oal.awaitingReceipt': 'Awaiting receipt',
   'orchestrator.oal.awaitingReply': 'Awaiting a reply.',
   'orchestrator.oal.pending': 'Validation pending',
-  'orchestrator.oal.cancelled': 'This job was cancelled. The exchange remains available for reference.',
+  'orchestrator.oal.cancelled':
+    'This job was cancelled. The exchange remains available for reference.',
   'orchestrator.oal.selectReply': 'Reply to validate',
   'orchestrator.oal.selectPrompt': 'Select a reply',
   'orchestrator.oal.evidence': 'Evidence reference',

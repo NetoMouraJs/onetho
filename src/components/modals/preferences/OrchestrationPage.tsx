@@ -183,6 +183,8 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
       model: null,
       effort: null,
       readOnly: agent === 'cursor' || agent === 'grok',
+      // MCP enable is only enforced for Cursor and Claude (#74).
+      allowMcp: false,
     })
 
   const setModel = (index: number, role: OrchestrationRole, value: string) => {
