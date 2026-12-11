@@ -1161,13 +1161,26 @@ pub async fn codex_mcp_config_write(
 /// Project Grok MCP file Onetho merges the planner bridge into (`<repo>/.grok/config.toml`).
 pub(crate) const GROK_PROJECT_CONFIG: &str = "/.grok/config.toml";
 
-const CURSOR_MANAGED_MARKER: &str = "_onethoManaged";
-
 fn safe_planner_file_id(planner_id: &str) -> String {
     planner_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+fn cursor_server_is_onetho_managed(server: &serde_json::Value) -> bool {
+    let command = server.get("command").and_then(|value| value.as_str());
+    if command != Some("powershell.exe") && command != Some("powershell") {
+        return false;
+    }
+    server
+        .get("args")
+        .and_then(|value| value.as_array())
+        .is_some_and(|args| {
+            args.iter().filter_map(|value| value.as_str()).any(|arg| {
+                arg.contains("onetho-mcp-") || arg.contains("alethe-codex-mcp-bridge")
+            })
+        })
 }
 
 /// A tiny PowerShell wrapper that pins `ALETHE_PLANNER` / `ALETHE_INSTANCE` before the shared
@@ -1210,8 +1223,7 @@ fn cursor_mcp_server_value(wrapper_path: &Path) -> serde_json::Value {
             "Bypass",
             "-File",
             wrapper_path.to_string_lossy().to_string()
-        ],
-        CURSOR_MANAGED_MARKER: true
+        ]
     })
 }
 
@@ -1232,11 +1244,7 @@ fn update_cursor_mcp_config(existing: &str, wrapper_path: &Path) -> Result<Strin
         .as_object_mut()
         .ok_or_else(|| "invalid Cursor MCP mcpServers map".to_string())?;
     if let Some(existing_server) = map.get(server) {
-        let managed = existing_server
-            .get(CURSOR_MANAGED_MARKER)
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        if !managed {
+        if !cursor_server_is_onetho_managed(existing_server) {
             return Err(format!(
                 "the Cursor MCP server '{server}' is already configured outside Onetho's managed entry"
             ));
@@ -2358,10 +2366,9 @@ command = "custom-server"
             parsed["mcpServers"]["onetho"]["command"],
             "powershell.exe"
         );
-        assert_eq!(
-            parsed["mcpServers"]["onetho"]["_onethoManaged"],
-            true
-        );
+        assert!(super::cursor_server_is_onetho_managed(
+            &parsed["mcpServers"]["onetho"]
+        ));
         assert!(parsed["mcpServers"]["onetho"]["args"]
             .as_array()
             .unwrap()
