@@ -719,7 +719,8 @@ export const ptBR: Record<MessageKey, string> = {
   'features.mcp.description':
     'Inspecione e gerencie os servidores MCP e as skills de cada agente em um só painel.',
   'features.openAgentLink.title': 'OpenAgentLink',
-  'features.openAgentLink.launchFailed': 'Não foi possível preparar o OpenAgentLink para este terminal.',
+  'features.openAgentLink.launchFailed':
+    'Não foi possível preparar o OpenAgentLink para este terminal.',
   'features.openAgentLink.description':
     'Vincule jobs de orquestração a salas do OpenAgentLink e acompanhe as respostas.',
   'features.gsdSync.title': 'GSD Sync',
@@ -2998,6 +2999,8 @@ export const ptBR: Record<MessageKey, string> = {
   'ui.terminal.orchestrationStartFailedBody':
     'O Claude não voltou com as ferramentas do orquestrador.',
   'ui.terminal.openOrchestration': 'Abrir orquestração',
+  'ui.terminal.focusOrchestrator': 'Focar no orquestrador',
+  'ui.terminal.linkOrchestrator': 'Ligar ao orquestrador',
   'ui.terminal.orchestrationRestartTitle': 'Reiniciar o Claude para a orquestração?',
   'ui.terminal.orchestrationRestartBody':
     'Esta conversa foi iniciada sem as ferramentas do orquestrador. O Claude reinicia na mesma conversa para recebê-las, e a orquestração de agentes fica ligada para os próximos terminais Claude e Codex.',

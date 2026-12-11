@@ -77,6 +77,7 @@ import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
 import { canAnswerJob } from '../../lib/jobCapabilities'
 import { basename } from '../../lib/paths'
 import {
+  listenOrchestratorFocusPlanner,
   openOrchestrationWindow,
   orchestratorAnswer,
   orchestratorCancelJob,
@@ -1168,6 +1169,32 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     }
     setInspecting(null)
   }
+  const openPlannerRef = useRef(openPlanner)
+  openPlannerRef.current = openPlanner
+
+  // Focus from an agent terminal (#33): same-window pulse and cross-window Tauri event (detached).
+  const orchestratorFocusRequest = useUiStore((state) => state.orchestratorFocusRequest)
+  useEffect(() => {
+    if (!orchestratorFocusRequest) return
+    if (orchestratorFocusRequest.boardTerminalId !== terminal.id) return
+    openPlannerRef.current(orchestratorFocusRequest.plannerPtyId)
+  }, [orchestratorFocusRequest, terminal.id])
+
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void listenOrchestratorFocusPlanner((payload) => {
+      if (payload.boardTerminalId !== terminal.id) return
+      openPlannerRef.current(payload.plannerPtyId)
+    }).then((off) => {
+      if (cancelled) off()
+      else unlisten = off
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [terminal.id])
 
   const bind = useCallback<BindNode>((id, element) => {
     if (element) nodes.current.set(id, element)
