@@ -9,7 +9,6 @@ import {
   pendingCodexInitialPrompt,
 } from '../../lib/agentPromptDelivery'
 import { plannerLabelFor } from '../../lib/claudeMcpConfigs'
-import { plannerLabelFor } from '../../lib/claudeMcpConfigs'
 import {
   resetCodexSessionTrackingForTests,
   trackCodexRollout,
@@ -17,6 +16,7 @@ import {
 import { resetSessionClaimsForTests } from '../../lib/sessionDiscovery'
 import { peekSession, saveSession } from '../../lib/sessionResume'
 import * as tauri from '../../lib/tauri'
+import { openAgentLinkTerminalSetup } from '../../lib/tauri/orchestrator'
 import { EMPTY_PROJECTS_FILE } from '../../lib/types'
 import type { AgentHookPayload } from '../../stores/agentCanvasStore'
 import { useProjectsStore } from '../../stores/projectsStore'
@@ -123,6 +123,10 @@ vi.mock('@xterm/addon-webgl', () => ({
 }))
 vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }))
 vi.mock('../../lib/ptyVisibility', () => ({ usePtyPanelVisible: () => pane.visible }))
+vi.mock('../../lib/tauri/orchestrator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/tauri/orchestrator')>()),
+  openAgentLinkTerminalSetup: vi.fn(async () => []),
+}))
 vi.mock('../../lib/tauri', async (importOriginal) => ({
   ...(await importOriginal<typeof tauri>()),
   ptyExists: vi.fn(async () => false),
@@ -389,6 +393,28 @@ describe('Codex terminal session lifecycle', () => {
     await waitFor(() => expect(input.setBootPhase).toHaveBeenCalledWith('ready'))
     expect(vi.mocked(tauri.spawnPty).mock.calls[0][0].extraArgs ?? []).not.toContain('resume')
     expect(tauri.snapshotCodexSessions).not.toHaveBeenCalled()
+  })
+
+  it('prepares the enabled OpenAgentLink connector before spawning Codex', async () => {
+    const { input } = codexPane()
+    const { preferences } = useProjectsStore.getState()
+    useProjectsStore.setState({
+      preferences: {
+        ...preferences,
+        enabledFeatures: { ...preferences.enabledFeatures, openAgentLink: true },
+      },
+    })
+    const override = 'mcp_servers.openagentlink={command="node.exe"}'
+    vi.mocked(openAgentLinkTerminalSetup).mockResolvedValueOnce(['-c', override])
+    renderHook(() => useXtermSession(input))
+    await waitFor(() => expect(input.setBootPhase).toHaveBeenCalledWith('ready'))
+    expect(openAgentLinkTerminalSetup).toHaveBeenCalledWith('codex', 'D:/repo', true)
+    expect(tauri.spawnPty).toHaveBeenCalledWith(
+      expect.objectContaining({ extraArgs: expect.arrayContaining(['-c', override]) }),
+    )
+    expect(vi.mocked(openAgentLinkTerminalSetup).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(tauri.spawnPty).mock.invocationCallOrder[0],
+    )
   })
 
   it('adopts the conversation the watcher reports, then the one created by /new', async () => {

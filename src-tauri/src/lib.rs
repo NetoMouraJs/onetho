@@ -56,6 +56,7 @@ mod opencode_gsd_plugin;
 mod opencode_sessions;
 mod openrouter_usage;
 mod openagentlink;
+mod openagentlink_terminal;
 pub mod orchestrator;
 pub mod orchestrator_core;
 mod orchestrator_shell_host;
@@ -366,6 +367,7 @@ pub fn run() {
             orchestrator::orchestrator_oal_link,
             orchestrator::orchestrator_oal_timeline,
             orchestrator::orchestrator_oal_validate,
+            openagentlink_terminal::openagentlink_terminal_setup,
             orchestrator::orchestrator_set_concurrency,
             orchestrator::orchestrator_apply_settings,
             orchestrator::orchestrator_codex_models,

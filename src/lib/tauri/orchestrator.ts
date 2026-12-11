@@ -69,6 +69,14 @@ export function orchestratorOalValidate(
   return invoke('orchestrator_oal_validate', { jobId, input })
 }
 
+export function openAgentLinkTerminalSetup(
+  runtime: 'codex' | 'grok',
+  cwd: string,
+  enabled: boolean,
+): Promise<string[]> {
+  return invoke('openagentlink_terminal_setup', { runtime, cwd, enabled })
+}
+
 /** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
 export type OrchestratorPendingApproval = {
   rpcId: string | number

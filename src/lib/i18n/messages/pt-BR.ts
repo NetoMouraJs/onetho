@@ -675,6 +675,7 @@ export const ptBR: Record<MessageKey, string> = {
   'features.mcp.keywords': 'mcp skills servidores ferramentas contexto',
   'features.playwright.keywords': 'playwright navegador automacao teste e2e',
   'features.orchestrator.keywords': 'orquestracao workers paralelo codex claude',
+  'features.openAgentLink.keywords': 'openagentlink oal hub salas respostas confirmação',
   'features.aiMemory.keywords': 'memoria longo prazo contexto compartilhada',
   'features.gsdSync.keywords': 'gsd sync opencode sessao filha planejamento watcher',
   'features.todos.title': 'Lista de tarefas',
@@ -717,6 +718,10 @@ export const ptBR: Record<MessageKey, string> = {
   'features.mcp.title': 'MCP e Skills',
   'features.mcp.description':
     'Inspecione e gerencie os servidores MCP e as skills de cada agente em um só painel.',
+  'features.openAgentLink.title': 'OpenAgentLink',
+  'features.openAgentLink.launchFailed': 'Não foi possível preparar o OpenAgentLink para este terminal.',
+  'features.openAgentLink.description':
+    'Vincule jobs de orquestração a salas do OpenAgentLink e acompanhe as respostas.',
   'features.gsdSync.title': 'GSD Sync',
   'features.gsdSync.description':
     'Acompanha as sessões filhas isoladas que o OpenCode roda durante o planejamento e mostra a atividade delas ao vivo. Só aparece em projetos com um terminal OpenCode.',

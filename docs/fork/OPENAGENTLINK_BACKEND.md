@@ -17,9 +17,39 @@ must be the account that can decrypt it, and that Architect must belong to the r
 The stock launcher reports an unavailable Hub, invalid credentials and inaccessible
 rooms through the same error.
 
-Open the managed job's report and expand **OpenAgentLink**. Paste the room, question,
-Architect and Developer IDs from the existing exchange to link it to the job. The
-section refreshes every 20 seconds while open, with **Refresh** available on demand.
+## Terminal roles
+
+To load the connector when an agent terminal starts or resumes, enable the
+OpenAgentLink feature and add `terminalRoles` to the profile's existing
+`openagentlink.json`:
+
+```json
+{
+  "launcherPath": "C:/Tools/OpenAgentLink/OpenAgentLink.ps1",
+  "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink",
+  "terminalRoles": {
+    "codex": "architect",
+    "grok": "developer"
+  }
+}
+```
+
+An agent without an assigned role starts without a managed connector. Codex
+receives the connector for its current launch. Grok loads it from a managed
+entry in the Git project's local `.grok/config.toml`, so terminals in that
+project share the configured Grok role. The app preserves any user-owned
+OpenAgentLink entry. If you disable the feature or remove the Grok role, the
+next Grok launch removes the managed entry. Restart existing terminals to
+apply changes. The connector uses the installed OAL package and the local
+Hub profile's Windows-protected credentials.
+
+## Job report
+
+Enable **OpenAgentLink** in **Preferences → Features → Agents** for the active profile.
+The option is off by default. Open the managed job's report and expand **OpenAgentLink**.
+Paste the room, question, Architect and Developer IDs from the existing exchange
+to link it to the job. The section refreshes every 20 seconds while open, with
+**Refresh** available on demand.
 If a refresh fails, the last successful timeline stays visible with a stale notice.
 Select a reply and record an acceptance or rejection with an evidence reference.
 

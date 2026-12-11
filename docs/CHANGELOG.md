@@ -53,7 +53,8 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   report, follow the question, the linked reply and receipt acknowledgements, and record a
   validation decision with an evidence reference
   ([#82](https://github.com/NetoMouraJs/onetho/issues/82)). The Windows pilot and forwarding a reply
-  to a reviewer are still to come.
+  to a reviewer are still to come. Assign terminal roles (Preferences → Features) to load the
+  OpenAgentLink connector when Codex or Grok starts.
 - **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
   keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks

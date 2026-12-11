@@ -43,6 +43,7 @@ import {
   onCodexSessionAdopted,
 } from '../../lib/codexSessionTracking'
 import { getLocale, translate } from '../../lib/i18n'
+import { openAgentLinkTerminalArgs } from '../../lib/openAgentLinkLaunch'
 import { isOrchestratorShellPty } from '../../lib/orchestratorShells'
 import { isWindows } from '../../lib/platform'
 import { ptyLaunchTarget } from '../../lib/ptyLaunchTarget'
@@ -1548,6 +1549,9 @@ export function useXtermSession(params: {
           if (disposed) return
         }
 
+        const openAgentLinkArgs = wslTarget ? [] : await openAgentLinkTerminalArgs(command, cwd)
+        if (disposed) return
+
         const { preferences } = useProjectsStore.getState()
         if (
           command === 'opencode' &&
@@ -1584,7 +1588,7 @@ export function useXtermSession(params: {
             )
           : { args: cursorLaunchArgs, sessionId: undefined, createdSession: false }
         // Codex's `-c` overrides are root options, so they go before any subcommand (`resume`).
-        const launchArgs = [...aiMemoryArgs, ...launch.args, ...router9Args]
+        const launchArgs = [...aiMemoryArgs, ...openAgentLinkArgs, ...launch.args, ...router9Args]
         const spawnArgs = launchArgs.length > 0 ? launchArgs : undefined
         attachedSessionId = launch.sessionId
         if (command && command !== 'shell') {
