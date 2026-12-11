@@ -957,6 +957,7 @@ export const en = {
   'prefs.orchestrationCustomModel': 'Use "{value}"',
   'prefs.orchestrationCodexOnly': 'Codex workers only',
   'prefs.orchestrationCursorReadOnly': 'Cursor workers are always read-only',
+  'prefs.orchestrationGrokReadOnly': 'Grok workers are always read-only',
   'prefs.orchestrationRoleMore': 'More options',
   'prefs.orchestrationRoleLess': 'Fewer options',
   'prefs.orchestrationExtraArgs': 'Extra arguments',

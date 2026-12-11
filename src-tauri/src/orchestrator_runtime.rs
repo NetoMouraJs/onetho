@@ -15,6 +15,7 @@ pub(super) enum WorkerRuntime {
     Codex,
     Claude,
     Cursor,
+    Grok,
     #[cfg(test)]
     Fixture,
 }
@@ -48,10 +49,16 @@ impl WorkerRuntime {
             "codex" => Ok(Self::Codex),
             "claude" => Ok(Self::Claude),
             "cursor" => Ok(Self::Cursor),
+            "grok" => Ok(Self::Grok),
             #[cfg(test)]
             "fixture" => Ok(Self::Fixture),
             _ => Err(format!("unsupported worker runtime: {agent}")),
         }
+    }
+
+    /// Cursor and Grok Build workers are one process per turn and require read-only access.
+    pub fn is_read_only_shell_worker(self) -> bool {
+        matches!(self, Self::Cursor | Self::Grok)
     }
 
     pub fn accepts_approvals(self) -> bool {
@@ -95,6 +102,33 @@ impl WorkerRuntime {
                 "--sandbox",
                 "--approve-mcps",
             ],
+            Self::Grok => &[
+                "-p",
+                "--single",
+                "--output-format",
+                "--prompt-file",
+                "--prompt-json",
+                "-r",
+                "--resume",
+                "-c",
+                "--continue",
+                "-s",
+                "--session-id",
+                "-m",
+                "--model",
+                "--permission-mode",
+                "--always-approve",
+                "--yolo",
+                "--cwd",
+                "--sandbox",
+                "--disallowed-tools",
+                "--deny",
+                "--allow",
+                "--tools",
+                "--max-turns",
+                "--reasoning-effort",
+                "--effort",
+            ],
             #[cfg(test)]
             Self::Fixture => &[],
         }
@@ -102,7 +136,7 @@ impl WorkerRuntime {
 
     pub fn configure_command(self, command: &mut Command, opening: &WorkerOpening<'_>) {
         match self {
-            Self::Codex | Self::Cursor => {}
+            Self::Codex | Self::Cursor | Self::Grok => {}
             #[cfg(test)]
             Self::Fixture => {}
             Self::Claude => {
@@ -119,7 +153,7 @@ impl WorkerRuntime {
         match self {
             #[cfg(test)]
             Self::Fixture => {}
-            Self::Cursor => {}
+            Self::Cursor | Self::Grok => {}
             Self::Claude => {
                 let _ = send_rpc(stdin, &claude_turn(opening.prompt));
             }
@@ -182,7 +216,7 @@ impl WorkerRuntime {
         match self {
             Self::Codex => core.on_codex_message(job_id, stdin, prompt, message),
             Self::Claude => core.on_claude_message(job_id, message),
-            Self::Cursor => {}
+            Self::Cursor | Self::Grok => {}
             #[cfg(test)]
             Self::Fixture => {
                 if let Some(result) = message.get("fixtureResult").and_then(Value::as_str) {
@@ -209,6 +243,7 @@ impl WorkerRuntime {
             #[cfg(test)]
             Self::Fixture => Err("fixture workers do not accept follow-ups".into()),
             Self::Cursor => Err("Cursor follow-ups run in a new shell".into()),
+            Self::Grok => Err("Grok follow-ups run in a new shell".into()),
             Self::Codex => stage_turn_start(inner, job_id, thread_id, &message),
             Self::Claude => {
                 let stdin = inner
@@ -247,7 +282,7 @@ impl WorkerRuntime {
                 job.awaiting_steer = false;
                 claude_interrupt(job, true)
             }
-            Self::Claude | Self::Cursor => None,
+            Self::Claude | Self::Cursor | Self::Grok => None,
             #[cfg(test)]
             Self::Fixture => None,
         }
@@ -266,6 +301,12 @@ impl WorkerRuntime {
         if self == Self::Cursor {
             return Err(
                 "Cursor workers cannot be steered mid-turn. Use oc_send to queue a follow-up."
+                    .into(),
+            );
+        }
+        if self == Self::Grok {
+            return Err(
+                "Grok workers cannot be steered mid-turn. Use oc_send to queue a follow-up."
                     .into(),
             );
         }
@@ -306,7 +347,7 @@ impl WorkerRuntime {
             }
             #[cfg(test)]
             Self::Fixture => Err("fixture workers cannot be steered".into()),
-            Self::Cursor => unreachable!("checked above"),
+            Self::Cursor | Self::Grok => unreachable!("checked above"),
         }
     }
 }

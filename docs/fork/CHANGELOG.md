@@ -10,6 +10,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Grok Build as an orchestration worker runtime (`agent: "grok"`): planners can `oc_delegate` /
+  `alethe_delegate` to a Grok role, follow jobs on the board, and resume with `oc_send`. Workers are
+  read-only (`--permission-mode plan`); missing CLI/auth fails clearly without exposing credentials.
 - Fork branch guide ([`BRANCHES.md`](BRANCHES.md)): features PR to `dev`, bugfixes to `main` with
   merge-back into `dev`, and naming for branches/worktrees.
 - Cursor and Grok Build planner panes attach the Onetho orchestration MCP (same `onetho` / `oc_*`

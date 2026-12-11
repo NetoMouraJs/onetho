@@ -12,6 +12,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Grok Build orchestration workers.** Planners can delegate read-only reviews to Grok Build
+  (`agent: "grok"` or a Grok role), follow them on the board, and send follow-ups that continue the
+  same Grok session. Grok workers run with `--permission-mode plan` (and without Write/StrReplace/Shell),
+  cannot ask for approval or be steered mid-turn, and surface clear errors when the CLI or login is missing.
 - **Cursor and Grok Build as orchestration planners.** With orchestration enabled, Cursor and Grok
   panes register the same `onetho` MCP bridge Claude and Codex already use, so they can call
   `oc_*` / `alethe_*` tools (`delegate`, status, shells, and the rest) with the correct
@@ -24,7 +28,7 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   or be steered mid-turn. The folder the planner delegates to is trusted for Cursor CLI on its behalf.
 - **Customizable orchestration roles.** In Preferences → Orchestration, **More options** on a role
   adds extra command-line arguments, environment variables and instructions for the workers it
-  starts, on Codex, Claude and Cursor. Flags and variables Onetho sets itself cannot be overridden,
+  starts, on Codex, Claude, Cursor and Grok. Flags and variables Onetho sets itself cannot be overridden,
   and environment values never appear on the board or in status responses.
 - **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which

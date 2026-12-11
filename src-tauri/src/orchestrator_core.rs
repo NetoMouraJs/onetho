@@ -32,7 +32,18 @@ use runtime::{WorkerOpening, WorkerRuntime, WorkerSteer};
 #[path = "orchestrator_cursor.rs"]
 mod cursor;
 use cursor::{CursorCompletion, CursorRun};
+
+#[path = "orchestrator_grok.rs"]
+mod grok;
+use grok::{GrokCompletion, GrokRun};
+pub use grok::find_worker_program as find_grok_worker_program;
 pub use rules::{default_rule_sets, find_set, rules_block, unknown_set_error, RuleSet, GENERAL_ID};
+
+/// Completion of a one-process-per-turn worker (Cursor or Grok).
+enum OneProcessCompletion {
+    Cursor(CursorCompletion),
+    Grok(GrokCompletion),
+}
 
 #[path = "orchestrator_activity.rs"]
 mod activity;
@@ -82,6 +93,15 @@ impl Launcher {
     pub fn cursor_headless(program: PathBuf) -> Self {
         Self {
             kind: "cursor".into(),
+            program,
+            args: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+
+    pub fn grok_headless(program: PathBuf) -> Self {
+        Self {
+            kind: "grok".into(),
             program,
             args: Vec::new(),
             env: Vec::new(),
@@ -1117,6 +1137,7 @@ struct Inner {
     shells: Vec<Shell>,
     shell_counter: u64,
     cursor_runs: HashMap<String, Arc<CursorRun>>,
+    grok_runs: HashMap<String, Arc<GrokRun>>,
 }
 
 const DELIVERY_DONE: &str = "worker_done";
@@ -2287,6 +2308,10 @@ impl Core {
             self.cursor_shell_exited(job_id, run, code);
             return;
         }
+        if let Some(job_id) = shell_id.strip_prefix(grok::SHELL_PREFIX) {
+            self.grok_shell_exited(job_id, run, code);
+            return;
+        }
         let is_current = |entry: &Shell| {
             entry.id == shell_id && entry.run == run && entry.status == SHELL_RUNNING
         };
@@ -2740,6 +2765,12 @@ impl Core {
             }
             return;
         }
+        if runtime == WorkerRuntime::Grok {
+            if let Err(error) = self.spawn_grok_worker(job_id, &launcher.program, &opening) {
+                self.settle(job_id, STATUS_FAILED, "failed", &error);
+            }
+            return;
+        }
 
         let mut command = worker_command(&launcher, runtime, &opening, memory);
         #[cfg(windows)]
@@ -2834,12 +2865,24 @@ impl Core {
         let core = self.clone();
         let job_id = job_id.to_string();
         // Each turn that gets a budget is armed again, so this watchdog answers only for its own.
-        let Some((turn, timeout_ms, cursor_run)) = ({
+        let Some((turn, timeout_ms, shell_completion)) = ({
             let inner = guard(&self.inner);
             inner.jobs.get(&job_id).and_then(|job| {
                 job.timeout_ms.map(|timeout_ms| {
-                    let cursor_run = inner.cursor_runs.get(&job_id).map(|run| run.serial);
-                    (job.turn, timeout_ms, cursor_run)
+                    let shell_completion = if let Some(run) = inner.cursor_runs.get(&job_id) {
+                        Some(OneProcessCompletion::Cursor(CursorCompletion {
+                            serial: run.serial,
+                            turn: None,
+                        }))
+                    } else {
+                        inner.grok_runs.get(&job_id).map(|run| {
+                            OneProcessCompletion::Grok(GrokCompletion {
+                                serial: run.serial,
+                                turn: None,
+                            })
+                        })
+                    };
+                    (job.turn, timeout_ms, shell_completion)
                 })
             })
         }) else {
@@ -2891,7 +2934,7 @@ impl Core {
                 },
                 true,
                 true,
-                cursor_run.map(|serial| CursorCompletion { serial, turn: None }),
+                shell_completion,
             );
         });
     }
@@ -2975,8 +3018,15 @@ impl Core {
                 .get_mut(job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
             let runtime = WorkerRuntime::for_agent(&job.agent)?;
-            if runtime == WorkerRuntime::Cursor {
-                return Err("Cursor workers do not support interactive approvals".into());
+            if runtime.is_read_only_shell_worker() {
+                return Err(format!(
+                    "{} workers do not support interactive approvals",
+                    match runtime {
+                        WorkerRuntime::Cursor => "Cursor",
+                        WorkerRuntime::Grok => "Grok",
+                        _ => "These",
+                    }
+                ));
             }
             if !runtime.accepts_approvals() {
                 return Err(format!("job {job_id} is not waiting on anything"));
@@ -3471,18 +3521,27 @@ impl Core {
         text: String,
         terminal: bool,
         announce: bool,
-        completion: Option<CursorCompletion>,
+        completion: Option<OneProcessCompletion>,
     ) {
         let staged;
-        let shell;
+        let mut cursor_shell = None;
+        let mut grok_shell = None;
         {
             let mut inner = guard(&self.inner);
-            if completion.as_ref().is_some_and(|completion| {
-                !inner
+            let serial_matches = |completion: &OneProcessCompletion| match completion {
+                OneProcessCompletion::Cursor(completion) => inner
                     .cursor_runs
                     .get(job_id)
-                    .is_some_and(|run| run.serial == completion.serial)
-            }) {
+                    .is_some_and(|run| run.serial == completion.serial),
+                OneProcessCompletion::Grok(completion) => inner
+                    .grok_runs
+                    .get(job_id)
+                    .is_some_and(|run| run.serial == completion.serial),
+            };
+            if completion
+                .as_ref()
+                .is_some_and(|completion| !serial_matches(completion))
+            {
                 return;
             }
             let Some(job) = inner.jobs.get_mut(job_id) else {
@@ -3491,20 +3550,36 @@ impl Core {
             if job.settled() {
                 return;
             }
-            if let Some(result) = completion
-                .as_ref()
-                .and_then(|completion| completion.turn.as_ref())
-            {
-                job.thread_id = Some(result.session.clone());
-                if let Some(last) = &result.usage {
-                    let total = job
-                        .tokens
-                        .as_ref()
-                        .and_then(|tokens| tokens.get("total"))
-                        .map_or_else(|| last.clone(), |total| add_token_counts(total, last));
-                    job.tokens = Some(json!({ "last": last, "total": total }));
+            match &completion {
+                Some(OneProcessCompletion::Cursor(CursorCompletion {
+                    turn: Some(result), ..
+                })) => {
+                    job.thread_id = Some(result.session.clone());
+                    if let Some(last) = &result.usage {
+                        let total = job
+                            .tokens
+                            .as_ref()
+                            .and_then(|tokens| tokens.get("total"))
+                            .map_or_else(|| last.clone(), |total| add_token_counts(total, last));
+                        job.tokens = Some(json!({ "last": last, "total": total }));
+                    }
+                    job.reply = text.clone();
                 }
-                job.reply = text.clone();
+                Some(OneProcessCompletion::Grok(GrokCompletion {
+                    turn: Some(result), ..
+                })) => {
+                    job.thread_id = Some(result.session.clone());
+                    if let Some(last) = &result.usage {
+                        let total = job
+                            .tokens
+                            .as_ref()
+                            .and_then(|tokens| tokens.get("total"))
+                            .map_or_else(|| last.clone(), |total| add_token_counts(total, last));
+                        job.tokens = Some(json!({ "last": last, "total": total }));
+                    }
+                    job.reply = text.clone();
+                }
+                _ => {}
             }
             job.status = status.to_string();
             job.pending = None;
@@ -3518,22 +3593,21 @@ impl Core {
             if terminal {
                 job.teardown();
             }
-            // A Cursor turn is one process: a follow-up that waited for it starts the next one.
-            let continue_cursor =
+            // A Cursor/Grok turn is one process: a follow-up that waited for it starts the next one.
+            let continue_shell =
                 completion.is_some() && status == STATUS_DONE && !job.inbox.is_empty();
-            if continue_cursor {
+            if continue_shell {
                 job.status = STATUS_QUEUED.to_string();
-            } else if job.agent == "cursor" && status != STATUS_DONE {
+            } else if matches!(job.agent.as_str(), "cursor" | "grok") && status != STATUS_DONE {
                 job.inbox.clear();
             }
-            shell = if terminal {
-                inner.cursor_runs.remove(job_id)
-            } else {
-                None
-            };
+            if terminal {
+                cursor_shell = inner.cursor_runs.remove(job_id);
+                grok_shell = inner.grok_runs.remove(job_id);
+            }
             // A queued worker that ends here must not be started by the queue later.
             inner.queue.retain(|queued| queued != job_id);
-            if continue_cursor {
+            if continue_shell {
                 inner.queue.push_back(job_id.to_string());
             }
             inner.deliveries.retain(|delivery| {
@@ -3574,10 +3648,17 @@ impl Core {
             }
             self.notify(&inner);
         }
-        if let Some(run) = shell {
+        if let Some(run) = cursor_shell {
             if *guard(&run.started) {
                 if let Ok(host) = self.shell_host() {
                     let _ = host.stop(&cursor::pty_id(job_id, run.serial));
+                }
+            }
+        }
+        if let Some(run) = grok_shell {
+            if *guard(&run.started) {
+                if let Ok(host) = self.shell_host() {
+                    let _ = host.stop(&grok::pty_id(job_id, run.serial));
                 }
             }
         }
@@ -3855,6 +3936,9 @@ mod tests {
             ("claude", "--model=opus"),
             ("cursor", "--mode=agent"),
             ("cursor", "--yolo"),
+            ("grok", "--permission-mode"),
+            ("grok", "--yolo"),
+            ("grok", "--output-format"),
         ] {
             let role = role_from(json!({ "name": "r", "agent": agent, "extraArgs": [arg] }));
             let problem = role_profile_problem(&role).expect(arg);
@@ -4209,7 +4293,7 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "oc_delegate",
-            "description": "Hand independent units of work to Codex, Claude or Cursor workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with oc_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see oc_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe.",
+            "description": "Hand independent units of work to Codex, Claude, Cursor or Grok workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with oc_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see oc_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4220,8 +4304,8 @@ pub fn tools() -> Value {
                     },
                     "agent": {
                         "type": "string",
-                        "enum": ["codex", "claude", "cursor"],
-                        "description": "Which CLI runs the worker. Defaults to codex. Cursor only accepts readOnly tasks and supports queued follow-ups via oc_send. A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
+                        "enum": ["codex", "claude", "cursor", "grok"],
+                        "description": "Which CLI runs the worker. Defaults to codex. Cursor and Grok only accept readOnly tasks and support queued follow-ups via oc_send (no mid-run steer). A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
                     },
                     "cwd": { "type": "string", "description": "Working directory. Defaults to your own terminal's folder; pass it when Alethe does not know that folder." },
                     "rules": {
@@ -4261,7 +4345,7 @@ pub fn tools() -> Value {
                     },
                     "readOnly": {
                         "type": "boolean",
-                        "description": "Start each Codex worker in a read-only sandbox: it can read files and run commands, but cannot write. Use it for reviews and audits that must not change anything. Cursor requires readOnly and denies file writes and shell commands. Cannot be combined with askForApproval, and not available for Claude workers."
+                        "description": "Start each Codex worker in a read-only sandbox: it can read files and run commands, but cannot write. Use it for reviews and audits that must not change anything. Cursor and Grok require readOnly and deny file writes and shell commands. Cannot be combined with askForApproval, and not available for Claude workers."
                     },
                     "timeoutSeconds": {
                         "type": "number",
@@ -4802,17 +4886,24 @@ fn dispatch_tool(
             // The headless Claude launch bypasses permissions. Dropping readOnly silently would
             // hand a worker meant to only read the right to write.
             let runtime = WorkerRuntime::for_agent(&agent)?;
-            if runtime == WorkerRuntime::Cursor {
+            if runtime.is_read_only_shell_worker() {
+                let label = match runtime {
+                    WorkerRuntime::Cursor => "Cursor",
+                    WorkerRuntime::Grok => "Grok",
+                    _ => "These",
+                };
                 if ask {
-                    return Err("Cursor workers do not support interactive approvals".into());
+                    return Err(format!(
+                        "{label} workers do not support interactive approvals"
+                    ));
                 }
                 if !read_only {
-                    return Err("Cursor workers require readOnly: true".into());
+                    return Err(format!("{label} workers require readOnly: true"));
                 }
                 if effort.is_some() || web_search {
-                    return Err(
-                        "Cursor workers do not support effort or webSearch overrides".into(),
-                    );
+                    return Err(format!(
+                        "{label} workers do not support effort or webSearch overrides"
+                    ));
                 }
             }
             if runtime == WorkerRuntime::Claude && read_only {
@@ -5255,9 +5346,16 @@ fn dispatch_tool(
                 .jobs
                 .get(&job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
-            if WorkerRuntime::for_agent(&job.agent)? == WorkerRuntime::Cursor {
-                drop(inner);
-                return core.send_cursor(&job_id, message);
+            match WorkerRuntime::for_agent(&job.agent)? {
+                WorkerRuntime::Cursor => {
+                    drop(inner);
+                    return core.send_cursor(&job_id, message);
+                }
+                WorkerRuntime::Grok => {
+                    drop(inner);
+                    return core.send_grok(&job_id, message);
+                }
+                _ => {}
             }
             let thread_id = job
                 .thread_id
