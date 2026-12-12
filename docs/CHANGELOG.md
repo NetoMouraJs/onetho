@@ -12,6 +12,9 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Shared usage request throttle.** Claude and Grok usage reads share one throttle helper (minimum
+  gap, persisted 429 cooldown, held-back signal) and a per-provider `usageStatus` map in the UI
+  store. `loadUsage('claude'|'grok')` is the first common entry point; other providers follow.
 - **Attach an existing Codex session to the orchestration board.** From the board, pick a project-
   scoped idle Codex session and link it to a new `attached` job that keeps the same thread ID. No
   turn starts on attach; the first follow-up (`oc_send` or board continue) resumes that thread.
