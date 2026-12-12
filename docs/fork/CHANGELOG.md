@@ -10,6 +10,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Generic usage throttle (#14, first slice).** Shared `usageThrottle` + `usageStatus` for Claude
+  and Grok; `loadUsage` entry point. Codex/Antigravity/Kimi/OpenRouter and a shared card shell
+  remain follow-ups.
 - **Attach existing Codex session (#18).** Board action links an idle project Codex session to a new
   `attached` job with the same `threadId`; first follow-up resumes that thread. Survives clear
   finished. No turn on attach, no invented tokens/cost, no Codex file rewrite; duplicate attach
