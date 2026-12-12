@@ -54,6 +54,7 @@ type ModalKind =
   | 'devDiagnostics'
   | 'fsBrowser'
   | 'recentChats'
+  | 'attachCodexSession'
   | 'handoff'
   | 'mcpManager'
   | 'mcpIntro'

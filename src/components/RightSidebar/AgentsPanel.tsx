@@ -58,7 +58,11 @@ import { AgentsSettingsModal } from './AgentsSettingsModal'
 
 const LIVE_STATUSES: ReadonlySet<OrchestratorJobStatus> = new Set(['queued', 'running', 'blocked'])
 
-const TIMELESS_STATUSES: ReadonlySet<OrchestratorJobStatus> = new Set(['interrupted', 'queued'])
+const TIMELESS_STATUSES: ReadonlySet<OrchestratorJobStatus> = new Set([
+  'interrupted',
+  'attached',
+  'queued',
+])
 
 function jobTitle(job: OrchestratorJob): string {
   const firstLine = job.spec
@@ -448,7 +452,9 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
   const canStop = live && !job.native
   const canRestart = !live && !job.native
   const restartLabel =
-    job.status === 'interrupted' ? t('agentsPanel.resume') : t('orchestrator.menuRestart')
+    job.status === 'interrupted' || job.status === 'attached'
+      ? t('agentsPanel.resume')
+      : t('orchestrator.menuRestart')
 
   const run = async (action: () => Promise<unknown>, failure: string) => {
     setActing(true)

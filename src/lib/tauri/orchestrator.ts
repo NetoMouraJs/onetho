@@ -14,6 +14,8 @@ export type OrchestratorJobStatus =
   // The process died with the app, but the thread survived on disk, so the work can be picked up
   // again. Neither a failure nor a result.
   | 'interrupted'
+  // Idle link to an on-disk Codex thread started outside Onetho (#18). Ready for oc_send revive.
+  | 'attached'
   // Stopped on a question only a person can answer, still holding its slot. Neither settled nor a
   // failure.
   | 'blocked'
@@ -392,6 +394,21 @@ export async function orchestratorClearFinished(
   plannerId: string | null,
 ): Promise<{ removed: string[] }> {
   return invoke<{ removed: string[] }>('orchestrator_clear_finished', { plannerId })
+}
+
+/** Links an idle Codex session from disk to a new board job without starting a turn (#18). */
+export async function orchestratorAttachCodexSession(input: {
+  sessionId: string
+  cwd: string
+  label?: string | null
+  plannerId?: string | null
+}): Promise<OrchestratorJob> {
+  return invoke<OrchestratorJob>('orchestrator_attach_codex_session', {
+    sessionId: input.sessionId,
+    cwd: input.cwd,
+    label: input.label ?? null,
+    plannerId: input.plannerId ?? null,
+  })
 }
 
 export async function orchestratorShellOutput(

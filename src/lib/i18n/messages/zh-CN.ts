@@ -2359,6 +2359,18 @@ export const zhCN: Record<MessageKey, string> = {
   'diff.error.tooLarge': '差异过大，无法显示（> 2MB）',
   'diff.error.generic': '无法加载差异',
   'orchestrator.addPlannerTitle': '打开另一个代理终端进行协调',
+  'orchestrator.attachCodex.actionTitle': '将已有 Codex 会话挂到此看板',
+  'orchestrator.attachCodex.title': '挂接 Codex 会话',
+  'orchestrator.attachCodex.hint':
+    '将本项目中空闲的 Codex 会话关联为新的看板任务。在发送跟进消息之前不会开始任何回合。',
+  'orchestrator.attachCodex.labelOptional': '任务标签（可选）',
+  'orchestrator.attachCodex.labelPlaceholder': '例如：继续审查',
+  'orchestrator.attachCodex.empty': '在此项目文件夹下未找到 Codex 会话。',
+  'orchestrator.attachCodex.attach': '挂接',
+  'orchestrator.attachCodex.attaching': '正在挂接…',
+  'orchestrator.attachCodex.attachedTitle': '已挂接 Codex 会话',
+  'orchestrator.attachCodex.attachedBody':
+    '任务 {jobId} 已准备好继续会话 {sessionId}。可在看板或通过 oc_send 发送跟进。',
   'orchestrator.title': '编排',
   'orchestrator.running': '{count} 正在运行',
   'orchestrator.queued': '{count} 个排队',
@@ -2394,6 +2406,7 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.status.cancelled': '已取消',
   'orchestrator.status.released': '发布',
   'orchestrator.status.interrupted': '打断的',
+  'orchestrator.status.attached': '已挂接',
   'orchestrator.status.blocked': '等你',
   'orchestrator.interruptedTitle':
     '它的进程随着应用程序而终止。线程仍然在磁盘上，所以工作可以再次继续。',

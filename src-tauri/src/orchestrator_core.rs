@@ -77,6 +77,9 @@ pub const STATUS_RELEASED: &str = "released";
 /// Its process died with the app, but Codex keeps the thread on disk, so the worker can be brought
 /// back with everything it had read still in context.
 pub const STATUS_INTERRUPTED: &str = "interrupted";
+/// Idle board link to an on-disk Codex thread that was started outside Onetho (#18).
+/// Settled for revive/`oc_send`, but not cleared by "clear finished".
+pub const STATUS_ATTACHED: &str = "attached";
 /// Holding its slot, but stopped on a question only a person can answer.
 pub const STATUS_BLOCKED: &str = "blocked";
 
@@ -1170,7 +1173,12 @@ impl Job {
     fn settled(&self) -> bool {
         matches!(
             self.status.as_str(),
-            STATUS_DONE | STATUS_FAILED | STATUS_CANCELLED | STATUS_RELEASED | STATUS_INTERRUPTED
+            STATUS_DONE
+                | STATUS_FAILED
+                | STATUS_CANCELLED
+                | STATUS_RELEASED
+                | STATUS_INTERRUPTED
+                | STATUS_ATTACHED
         )
     }
 
@@ -3195,6 +3203,128 @@ impl Core {
         activity::Hub::set_observer(&self.activity, observer);
     }
 
+    /// Links an idle Codex rollout session to a new board job without starting a turn (#18).
+    /// The first `oc_send` resumes the same `threadId` through the normal revive path.
+    pub fn attach_codex_session(
+        &self,
+        session_id: &str,
+        project_cwd: &str,
+        label: Option<&str>,
+        planner_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let session_id = session_id.trim();
+        if session_id.is_empty() {
+            return Err("sessionId is required".into());
+        }
+        let project_cwd = crate::provider_common::normalize_cwd(project_cwd);
+        if project_cwd.is_empty() {
+            return Err("cwd is required".into());
+        }
+
+        let path = crate::codex_sessions::find_codex_session_file(session_id)
+            .ok_or_else(|| format!("Codex session {session_id} was not found under CODEX_HOME"))?;
+        let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+        let session = crate::codex_sessions::parse_codex_session(&path, &metadata)
+            .ok_or_else(|| format!("Codex session {session_id} could not be read"))?;
+
+        let scope = crate::codex_sessions::codex_provider_scope(&project_cwd)
+            .ok_or_else(|| "Could not resolve the Codex sessions folder for this project".to_string())?;
+        if scope.normalize(&session.cwd) != scope.match_key() {
+            return Err(
+                "That Codex session belongs to a different project folder than this board".into(),
+            );
+        }
+
+        let label = label
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let short_id = session_id
+            .get(..8)
+            .unwrap_or(session_id)
+            .to_string();
+        let spec = label
+            .clone()
+            .unwrap_or_else(|| format!("Attached Codex session {short_id}"));
+        let planner_id = planner_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+
+        let snapshot = {
+            let mut inner = guard(&self.inner);
+            for job in inner.jobs.values() {
+                if job.agent == "codex"
+                    && job.thread_id.as_deref() == Some(session_id)
+                    && !matches!(
+                        job.status.as_str(),
+                        STATUS_RELEASED | STATUS_CANCELLED
+                    )
+                {
+                    return Err(format!(
+                        "Codex session {session_id} is already attached as job {}",
+                        job.id
+                    ));
+                }
+            }
+
+            inner.run_counter += 1;
+            inner.job_counter += 1;
+            let run_id = format!("run-{:02}", inner.run_counter);
+            let job_id = format!("job-{:02}", inner.job_counter);
+            let job = Job {
+                id: job_id.clone(),
+                planner_id,
+                agent: "codex".into(),
+                run_id,
+                run_label: Some(label.unwrap_or_else(|| "Attached".into())),
+                spec,
+                rules_name: None,
+                playbook: None,
+                cwd: session.cwd.clone(),
+                status: STATUS_ATTACHED.to_string(),
+                thread_id: Some(session_id.to_string()),
+                active_turn_id: None,
+                reply: String::new(),
+                report: String::new(),
+                plan: Vec::new(),
+                diff: None,
+                tokens: None,
+                cost_usd: None,
+                quota: None,
+                outcome: Some("attached".into()),
+                started_at: None,
+                ended_at: None,
+                worktree: None,
+                timeout_ms: inner.default_timeout_ms,
+                approval_policy: "never".into(),
+                sandbox: "workspace-write".into(),
+                web_search: false,
+                role: None,
+                profile: None,
+                model: None,
+                effort: None,
+                pending: None,
+                child: None,
+                stdin: None,
+                inbox: VecDeque::new(),
+                routing: None,
+                awaiting_steer: false,
+                next_request_id: 10,
+                superseded_by: None,
+                turn: 0,
+                turn_request_id: None,
+            };
+            let snapshot = job.snapshot();
+            inner.jobs.insert(job_id.clone(), job);
+            inner.order.push(job_id);
+            self.notify(&inner);
+            snapshot
+        };
+        self.persist();
+        Ok(snapshot)
+    }
+
     /// Drops settled jobs the planner can see and tears their workers down.
     pub fn clear_settled_jobs(&self, planner: Option<&str>) -> Vec<String> {
         let removed = {
@@ -3205,7 +3335,9 @@ impl Core {
                 .iter()
                 .filter(|id| {
                     inner.jobs.get(*id).is_some_and(|job| {
-                        job.settled() && visible_to(planner, job.planner_id.as_deref())
+                        job.settled()
+                            && job.status != STATUS_ATTACHED
+                            && visible_to(planner, job.planner_id.as_deref())
                     })
                 })
                 .cloned()
@@ -7011,5 +7143,167 @@ mod lifecycle_tests {
             "steer is not supported for codex jobs in state done",
             "{error}"
         );
+    }
+}
+
+#[cfg(test)]
+mod attach_codex_tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static ATTACH_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: Option<&str>) -> Self {
+            let previous = std::env::var_os(key);
+            match value {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn write_session(codex_home: &Path, session_id: &str, cwd: &str) -> PathBuf {
+        let dir = codex_home
+            .join("sessions")
+            .join("2099")
+            .join("12")
+            .join("31");
+        fs::create_dir_all(&dir).expect("session dir");
+        let path = dir.join(format!("rollout-2099-12-31T00-00-00-{session_id}.jsonl"));
+        let line = serde_json::json!({
+            "type": "session_meta",
+            "payload": {
+                "id": session_id,
+                "cwd": cwd,
+                "originator": "codex-tui",
+                "source": "cli",
+                "timestamp": "2099-12-31T00:00:00.000Z"
+            }
+        });
+        fs::write(&path, format!("{line}\n")).expect("session file");
+        path
+    }
+
+    #[test]
+    fn attach_rejects_an_empty_session_id() {
+        let core = Core::default();
+        let error = core
+            .attach_codex_session("", "/tmp/project", None, None)
+            .expect_err("empty id");
+        assert_eq!(error, "sessionId is required");
+    }
+
+    #[test]
+    fn attach_rejects_an_empty_cwd() {
+        let core = Core::default();
+        let error = core
+            .attach_codex_session("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "  ", None, None)
+            .expect_err("empty cwd");
+        assert_eq!(error, "cwd is required");
+    }
+
+    #[test]
+    fn attach_rejects_a_missing_session() {
+        let _lock = ATTACH_ENV_LOCK.lock().expect("env lock");
+        crate::codex_sessions::reset_codex_session_file_cache();
+        let home = std::env::temp_dir().join(format!(
+            "alethe-attach-missing-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("sessions")).expect("codex home");
+        let _codex_home = EnvGuard::set("CODEX_HOME", Some(home.to_str().expect("utf-8")));
+
+        let core = Core::default();
+        let error = core
+            .attach_codex_session(
+                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                home.to_str().expect("utf-8"),
+                None,
+                None,
+            )
+            .expect_err("missing session");
+        assert!(
+            error.contains("was not found"),
+            "unexpected error: {error}"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn attach_creates_an_attached_job_with_the_same_thread_id() {
+        let _lock = ATTACH_ENV_LOCK.lock().expect("env lock");
+        crate::codex_sessions::reset_codex_session_file_cache();
+        let home = std::env::temp_dir().join(format!(
+            "alethe-attach-ok-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        let project = home.join("project");
+        fs::create_dir_all(&project).expect("project");
+        let cwd = project.to_string_lossy().replace('\\', "/");
+        let session_id = "cccccccc-dddd-eeee-ffff-000000000001";
+        write_session(&home, session_id, &cwd);
+        let _codex_home = EnvGuard::set("CODEX_HOME", Some(home.to_str().expect("utf-8")));
+
+        let core = Core::default();
+        let snapshot = core
+            .attach_codex_session(session_id, &cwd, Some("Review thread"), Some("planner-1"))
+            .expect("attach");
+
+        assert_eq!(snapshot["agent"], json!("codex"));
+        assert_eq!(snapshot["status"], json!(STATUS_ATTACHED));
+        assert_eq!(snapshot["threadId"], json!(session_id));
+        assert_eq!(snapshot["plannerId"], json!("planner-1"));
+        assert_eq!(snapshot["spec"], json!("Review thread"));
+        assert_eq!(snapshot["runLabel"], json!("Review thread"));
+        assert_eq!(snapshot["outcome"], json!("attached"));
+        assert!(snapshot["playbook"].is_null(), "{snapshot}");
+        assert!(
+            snapshot["summary"].as_str().unwrap_or("").is_empty(),
+            "attached jobs must not invent a summary: {snapshot}"
+        );
+        assert!(snapshot["tokens"].is_null(), "{snapshot}");
+        assert!(snapshot["costUsd"].is_null(), "{snapshot}");
+        assert_eq!(snapshot["capabilities"]["send"], json!(true));
+        assert_eq!(snapshot["capabilities"]["resume"], json!(true));
+
+        let cleared = core.clear_settled_jobs(Some("planner-1"));
+        assert!(
+            cleared.is_empty(),
+            "attached jobs must survive clear finished: {cleared:?}"
+        );
+        assert_eq!(
+            guard(&core.inner).jobs.values().next().map(|job| job.status.as_str()),
+            Some(STATUS_ATTACHED)
+        );
+
+        let again = core
+            .attach_codex_session(session_id, &cwd, None, None)
+            .expect_err("duplicate");
+        assert!(
+            again.contains("already attached"),
+            "unexpected error: {again}"
+        );
+        let _ = fs::remove_dir_all(&home);
     }
 }

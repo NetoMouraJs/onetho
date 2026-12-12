@@ -30,6 +30,7 @@ import { NewTerminalModal } from './components/modals/NewTerminalModal'
 import { OnboardingModal } from './components/modals/OnboardingModal'
 import { ProfilesModal } from './components/modals/ProfilesModal'
 import { ProjectGridModal } from './components/modals/ProjectGridModal'
+import { AttachCodexSessionModal } from './components/modals/AttachCodexSessionModal'
 import { RecentChatsModal } from './components/modals/RecentChatsModal'
 import { ResetCreditModal } from './components/modals/ResetCreditModal'
 import { SuspendGroupModal } from './components/modals/SuspendGroupModal'
@@ -758,6 +759,7 @@ export default function App() {
           </Suspense>
         ) : null}
         {openModal === 'recentChats' ? <RecentChatsModal /> : null}
+        {openModal === 'attachCodexSession' ? <AttachCodexSessionModal /> : null}
         {openModal === 'handoff' ? <HandoffModal /> : null}
         <McpManagerModal />
         <ContributedModals />
