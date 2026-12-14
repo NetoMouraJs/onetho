@@ -22,16 +22,18 @@ pub(crate) struct TerminalRoles {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Role {
-    Architect,
-    Developer,
+    #[serde(alias = "architect")]
+    Master,
+    #[serde(alias = "developer")]
+    Slave,
 }
 
 #[cfg(windows)]
 impl Role {
     fn name(self) -> &'static str {
         match self {
-            Self::Architect => "architect",
-            Self::Developer => "developer",
+            Self::Master => "master",
+            Self::Slave => "slave",
         }
     }
 }

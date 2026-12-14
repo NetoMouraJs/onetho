@@ -6,6 +6,11 @@ Architect and Cursor as Developer. The first release of the pilot shows the exch
 supports an explicit validation decision. Forwarding to a reviewer is a separate step.
 [OAL roadmap, milestone 3](https://github.com/OwnerCode/oc-open-agent-link/blob/v0.2.0/ROADMAP.md#marco-3--integra%C3%A7%C3%A3o-no-onetho)
 
+**Role rename (post Marco 2.1).** OAL Hub roles are now `master` / `slave` / `reviewer`. Onetho
+stores `masterId` / `slaveId`, calls Timeline with `-Role master`, and accepts exclusive
+`topology: local | lan | off` in `openagentlink.json` (see [OPENAGENTLINK_BACKEND.md](OPENAGENTLINK_BACKEND.md)).
+Historical text below may still say Architect/Developer; treat them as Master/Slave.
+
 ## User flow
 
 The worker inspector gains an **OpenAgentLink** section for the selected job. **Link room**

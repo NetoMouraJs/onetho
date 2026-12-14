@@ -25,18 +25,22 @@ static LINKS_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) struct Link {
     room_id: String,
     question_id: String,
-    architect_id: String,
-    developer_id: String,
+    /// Master participant (OAL role `master`). Accepts legacy `architectId` on read.
+    #[serde(alias = "architectId")]
+    master_id: String,
+    /// Slave participant (OAL role `slave`). Accepts legacy `developerId` on read.
+    #[serde(alias = "developerId")]
+    slave_id: String,
 }
 
 impl Link {
     fn validate(&self) -> Result<(), String> {
-        if self.architect_id == self.developer_id
+        if self.master_id == self.slave_id
             || ![
                 &self.room_id,
                 &self.question_id,
-                &self.architect_id,
-                &self.developer_id,
+                &self.master_id,
+                &self.slave_id,
             ]
             .into_iter()
             .all(|id| valid_id(id))
@@ -61,11 +65,33 @@ fn valid_id(id: &str) -> bool {
         })
 }
 
+/// Exclusive Hub topology for timeline reads. Omitted in config defaults to `local`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Topology {
+    #[default]
+    Local,
+    Lan,
+    Off,
+}
+
+impl Topology {
+    fn launcher_arg(self) -> Result<&'static str, String> {
+        match self {
+            Self::Local => Ok("Local"),
+            Self::Lan => Ok("LanHost"),
+            Self::Off => Err("OpenAgentLink is disabled for this Onetho profile.".into()),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Config {
     pub(crate) launcher_path: PathBuf,
     pub(crate) state_root: PathBuf,
+    #[serde(default)]
+    topology: Topology,
     #[cfg(windows)]
     #[serde(default)]
     pub(crate) terminal_roles: crate::openagentlink_terminal::TerminalRoles,
@@ -81,6 +107,10 @@ impl Config {
         let Some(config) = read_json::<Self>(&profile.join(CONFIG_FILE))? else {
             return Ok(None);
         };
+        if matches!(config.topology, Topology::Off) {
+            return Ok(None);
+        }
+        let _ = config.topology.launcher_arg()?;
         if !config.launcher_path.is_absolute()
             || !config.state_root.is_absolute()
             || !config
@@ -305,8 +335,8 @@ where
 }
 
 fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
-    let mut architect_joined = false;
-    let mut developer_joined = false;
+    let mut master_joined = false;
+    let mut slave_joined = false;
     let mut receipts = HashMap::new();
     let mut question = None;
     let mut replies = Vec::new();
@@ -322,8 +352,8 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
                 participant_id,
                 role,
             } => {
-                architect_joined |= participant_id == link.architect_id && role == "architect";
-                developer_joined |= participant_id == link.developer_id && role == "developer";
+                master_joined |= participant_id == link.master_id && role == "master";
+                slave_joined |= participant_id == link.slave_id && role == "slave";
             }
             EventData::Send {
                 message_id,
@@ -334,18 +364,18 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
                 in_reply_to,
                 sequence,
             } => {
-                let addresses_developer = match recipient_id.as_deref() {
-                    Some(id) => id == link.developer_id,
-                    None => recipient_role.as_deref() == Some("developer"),
+                let addresses_slave = match recipient_id.as_deref() {
+                    Some(id) => id == link.slave_id,
+                    None => recipient_role.as_deref() == Some("slave"),
                 };
                 let is_question = kind == "question"
                     && message_id == link.question_id
-                    && sender_id == link.architect_id
-                    && addresses_developer;
+                    && sender_id == link.master_id
+                    && addresses_slave;
                 let is_reply = kind == "reply"
                     && in_reply_to.as_deref() == Some(link.question_id.as_str())
-                    && sender_id == link.developer_id
-                    && recipient_id.as_deref() == Some(link.architect_id.as_str())
+                    && sender_id == link.slave_id
+                    && recipient_id.as_deref() == Some(link.master_id.as_str())
                     && valid_id(&message_id);
                 let message = Message {
                     event_id: id,
@@ -379,11 +409,11 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
         }
     }
     let mut question = question
-        .filter(|_| architect_joined && developer_joined)
+        .filter(|_| master_joined && slave_joined)
         .ok_or("The linked OpenAgentLink question or participants were not found in this room.")?;
-    question.receipt = receipts.remove(&(question.message_id.clone(), link.developer_id.clone()));
+    question.receipt = receipts.remove(&(question.message_id.clone(), link.slave_id.clone()));
     for reply in &mut replies {
-        reply.receipt = receipts.remove(&(reply.message_id.clone(), link.architect_id.clone()));
+        reply.receipt = receipts.remove(&(reply.message_id.clone(), link.master_id.clone()));
     }
     Ok(Timeline {
         link,
@@ -407,9 +437,15 @@ async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page,
     let mut child = tokio::process::Command::new(powershell)
         .args(["-NoProfile", "-NonInteractive", "-File"])
         .arg(&config.launcher_path)
-        .args(["-Mode", "Timeline", "-Topology", "Local", "-StateRoot"])
+        .args([
+            "-Mode",
+            "Timeline",
+            "-Topology",
+            config.topology.launcher_arg()?,
+            "-StateRoot",
+        ])
         .arg(&config.state_root)
-        .args(["-Role", "architect", "-RoomId", room_id, "-After"])
+        .args(["-Role", "master", "-RoomId", room_id, "-After"])
         .arg(after.to_string())
         .arg("-Limit")
         .arg(PAGE_SIZE.to_string())
@@ -591,8 +627,8 @@ mod tests {
         Link {
             room_id: uuid(1),
             question_id: uuid(2),
-            architect_id: uuid(3),
-            developer_id: uuid(4),
+            master_id: uuid(3),
+            slave_id: uuid(4),
         }
     }
 
@@ -637,20 +673,20 @@ mod tests {
             item(
                 101,
                 "room.joined",
-                json!({"participantId": uuid(3), "role": "architect"}),
+                json!({"participantId": uuid(3), "role": "master"}),
             ),
             item(
                 102,
                 "message.sent",
                 json!({
                     "messageId": uuid(2), "kind": "question", "senderId": uuid(3),
-                    "recipientId": null, "recipientRole": "developer", "sequence": 1,
+                    "recipientId": null, "recipientRole": "slave", "sequence": 1,
                 }),
             ),
             item(
                 103,
                 "room.joined",
-                json!({"participantId": uuid(4), "role": "developer"}),
+                json!({"participantId": uuid(4), "role": "slave"}),
             ),
         ]
     }
@@ -730,12 +766,31 @@ mod tests {
     fn requires_both_participants_and_the_right_question() {
         let events = page(0, question_items(), false).items;
         let mut unrelated = link();
-        unrelated.developer_id = uuid(9);
+        unrelated.slave_id = uuid(9);
         assert!(correlate(unrelated, events).is_err());
         let events = page(0, question_items(), false).items;
         let mut unrelated = link();
         unrelated.question_id = uuid(9);
         assert!(correlate(unrelated, events).is_err());
+    }
+
+    #[test]
+    fn accepts_legacy_architect_developer_link_keys_and_maps_topology() {
+        let legacy: Link = serde_json::from_value(json!({
+            "roomId": uuid(1),
+            "questionId": uuid(2),
+            "architectId": uuid(3),
+            "developerId": uuid(4),
+        }))
+        .unwrap();
+        assert_eq!(legacy, link());
+        let written = serde_json::to_value(&legacy).unwrap();
+        assert!(written.get("masterId").is_some());
+        assert!(written.get("slaveId").is_some());
+        assert!(written.get("architectId").is_none());
+        assert_eq!(Topology::Local.launcher_arg().unwrap(), "Local");
+        assert_eq!(Topology::Lan.launcher_arg().unwrap(), "LanHost");
+        assert!(Topology::Off.launcher_arg().is_err());
     }
 
     #[test]

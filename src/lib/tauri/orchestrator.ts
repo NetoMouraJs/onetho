@@ -25,8 +25,8 @@ export type OrchestratorApprovalKind = 'command' | 'fileChange'
 export type OrchestratorOalLink = {
   roomId: string
   questionId: string
-  architectId: string
-  developerId: string
+  masterId: string
+  slaveId: string
 }
 
 export type OrchestratorOalMessage = {
