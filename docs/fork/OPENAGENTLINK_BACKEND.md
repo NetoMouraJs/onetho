@@ -23,12 +23,15 @@ Hub that hosts the room.
 
 The launcher uses the local Master credential. The Windows account running Onetho
 must be the account that can decrypt it, and that Master must belong to the room.
-The stock launcher reports an unavailable Hub, invalid credentials and inaccessible
-rooms through the same error.
+Onetho requires launcher contract v1. It runs Diagnose with the configured topology
+and state root before reading the timeline or preparing a terminal connector. The
+adapter maps known launcher error codes and falls back to a generic launcher error
+when the response is unstructured.
 
 ## Terminal roles
 
-To load the connector when an agent terminal starts or resumes, enable the
+Managed terminal connector setup supports Local and LanHost profiles and resolves the
+packaged connector from Diagnose. To load it when an agent terminal starts or resumes, enable the
 OpenAgentLink feature and add `terminalRoles` to the profile's existing
 `openagentlink.json`:
 
@@ -76,7 +79,8 @@ Select a reply and record an acceptance or rejection with an evidence reference.
   (`accepted` or `rejected`) and `evidence`. The backend rereads authenticated
   timeline metadata and checks the reply before recording the decision.
 
-The Onetho profile stores the identifiers, state root and latest decision in `openagentlink-links.json`.
+The Onetho profile stores the identifiers, state root, topology and latest decision in
+`openagentlink-links.json`. Existing links without a topology default to local.
 Every timeline read uses the Hub, including after a restart. ACKs record receipt.
 Validation and job execution have their own states. A cancelled job keeps the
 exchange and any decision already recorded. It cannot record a new decision.
@@ -94,6 +98,24 @@ credential. It read two pages, recovered the link in a new adapter process after
 fixture server restarted and rejected HTTP 401, HTTP 404 and unavailable-server cases.
 The installed Onetho app and the real Claude and Cursor sessions are covered by the
 later Windows acceptance run.
+
+## Windows Local acceptance
+
+The desktop E2E build used an isolated profile, one seeded job, and a real Local Hub
+with launcher contract v1. The published stdio connector sent the question, reply
+and ACKs. Tauri link, refresh and validation commands exercised the same backend
+used by the job report.
+
+| Identifier | Value |
+| --- | --- |
+| Job | `job-7009` |
+| Room | `24338a6a-79c7-4742-90c9-46f97d0e973b` |
+| Question | `924231e1-0313-4a4d-b5ee-dc520fe5b805` |
+| Reply | `4eae3e4d-be21-413e-a0ae-f2b3a07a7669` |
+
+Standalone Timeline returned the same exchange. Onetho restored the link, message
+IDs and accepted decision after the isolated desktop process restarted. Manual
+panel interaction, live agent workers and LanHost acceptance were outside this run.
 
 ## Phase 4: Windows pilot run
 

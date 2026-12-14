@@ -1,4 +1,4 @@
-//! Read-only OpenAgentLink v0.2.0 timeline integration for managed jobs.
+//! Read-only OpenAgentLink contract v1 integration for managed jobs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -15,7 +15,7 @@ const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const ACCESS_ERROR: &str =
-    "OpenAgentLink timeline unavailable. Check the local Hub, credential and room membership.";
+    "The OpenAgentLink launcher failed. Check the installation and Hub configuration.";
 const INVALID_PAGE: &str = "OpenAgentLink returned an invalid timeline page.";
 
 static LINKS_LOCK: Mutex<()> = Mutex::new(());
@@ -66,7 +66,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 /// Exclusive Hub topology for timeline reads. Omitted in config defaults to `local`.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Topology {
     #[default]
@@ -149,6 +149,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, S
 struct StoredLink {
     link: Link,
     state_root: PathBuf,
+    #[serde(default)]
+    topology: Topology,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     validation: Option<Validation>,
 }
@@ -223,7 +225,10 @@ fn save_link(
         .map_err(|_| "OpenAgentLink link store unavailable.")?;
     let mut links = Links::read(profile)?;
     if let Some(saved) = links.jobs.get(&job_id) {
-        return if saved.link == entry.link && saved.state_root == entry.state_root {
+        return if saved.link == entry.link
+            && saved.state_root == entry.state_root
+            && saved.topology == entry.topology
+        {
             Ok(saved.validation.clone())
         } else {
             Err("This job already has a different OpenAgentLink link.".into())
@@ -424,7 +429,11 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
 }
 
 #[cfg(windows)]
-async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page, String> {
+async fn run_launcher<T: serde::de::DeserializeOwned>(
+    config: &Config,
+    mode: &str,
+    args: &[&str],
+) -> Result<T, String> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
 
@@ -439,39 +448,142 @@ async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page,
         .arg(&config.launcher_path)
         .args([
             "-Mode",
-            "Timeline",
+            mode,
             "-Topology",
             config.topology.launcher_arg()?,
             "-StateRoot",
         ])
         .arg(&config.state_root)
-        .args(["-Role", "master", "-RoomId", room_id, "-After"])
-        .arg(after.to_string())
-        .arg("-Limit")
-        .arg(PAGE_SIZE.to_string())
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|_| "Could not launch the OpenAgentLink timeline command.")?;
-    let mut bytes = Vec::new();
-    child
-        .stdout
-        .take()
-        .ok_or(ACCESS_ERROR)?
-        .take(MAX_OUTPUT + 1)
-        .read_to_end(&mut bytes)
-        .await
         .map_err(|_| ACCESS_ERROR)?;
-    if bytes.len() as u64 > MAX_OUTPUT {
-        return Err(INVALID_PAGE.into());
+
+    async fn read_output(
+        stream: impl tokio::io::AsyncRead + Unpin,
+        limit: u64,
+    ) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        stream
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| ACCESS_ERROR)?;
+        if bytes.len() as u64 > limit {
+            return Err(ACCESS_ERROR.into());
+        }
+        Ok(bytes)
     }
+    let (stdout, stderr) = tokio::try_join!(
+        read_output(child.stdout.take().ok_or(ACCESS_ERROR)?, MAX_OUTPUT),
+        read_output(child.stderr.take().ok_or(ACCESS_ERROR)?, 8192),
+    )?;
     if !child.wait().await.map_err(|_| ACCESS_ERROR)?.success() {
-        return Err(ACCESS_ERROR.into());
+        return Err(launcher_error(&stderr).into());
     }
-    serde_json::from_slice(&bytes).map_err(|_| INVALID_PAGE.into())
+    serde_json::from_slice(&stdout).map_err(|_| {
+        if mode == "Timeline" {
+            INVALID_PAGE.into()
+        } else {
+            CONTRACT_ERROR.into()
+        }
+    })
+}
+
+const CONTRACT_ERROR: &str = "The OpenAgentLink launcher does not satisfy contract v1.";
+
+fn launcher_error(bytes: &[u8]) -> &'static str {
+    #[derive(Deserialize)]
+    struct Failure {
+        code: String,
+    }
+    let failure = serde_json::from_slice::<Failure>(bytes).ok();
+    match failure.as_ref().map(|failure| failure.code.as_str()) {
+        Some("HUB_UNAVAILABLE") => "The OpenAgentLink Hub is unavailable.",
+        Some("INVALID_CREDENTIAL") => "The OpenAgentLink credential could not be used.",
+        Some("ROOM_NOT_FOUND") => "The OpenAgentLink room was not found.",
+        Some("ROOM_FORBIDDEN") => "The OpenAgentLink participant cannot access this room.",
+        Some("CONTRACT_MISMATCH") => CONTRACT_ERROR,
+        _ => ACCESS_ERROR,
+    }
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Diagnosis {
+    contract_version: u32,
+    ok: bool,
+    topology: String,
+    state_root: PathBuf,
+    running: bool,
+    capabilities: Capabilities,
+    pub(crate) roles: Vec<String>,
+    pub(crate) launcher: Launcher,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+struct Capabilities {
+    timeline: bool,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+pub(crate) struct Launcher {
+    pub(crate) connector: PathBuf,
+}
+
+#[cfg(windows)]
+pub(crate) async fn diagnose(config: &Config) -> Result<Diagnosis, String> {
+    let diagnosis: Diagnosis = tokio::time::timeout(TIMEOUT, run_launcher(config, "Diagnose", &[]))
+        .await
+        .map_err(|_| "OpenAgentLink diagnosis timed out.")??;
+    if diagnosis.contract_version != 1
+        || !diagnosis.ok
+        || diagnosis.topology != config.topology.launcher_arg()?
+        || !same_state_root(&diagnosis.state_root, &config.state_root)
+        || !diagnosis.capabilities.timeline
+    {
+        return Err(CONTRACT_ERROR.into());
+    }
+    if !diagnosis.running {
+        return Err("The OpenAgentLink Hub is unavailable.".into());
+    }
+    Ok(diagnosis)
+}
+
+#[cfg(windows)]
+fn same_state_root(reported: &Path, configured: &Path) -> bool {
+    reported == configured
+        || reported
+            .canonicalize()
+            .ok()
+            .zip(configured.canonicalize().ok())
+            .is_some_and(|(reported, configured)| reported == configured)
+}
+
+#[cfg(windows)]
+async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page, String> {
+    run_launcher(
+        config,
+        "Timeline",
+        &[
+            "-Role",
+            "master",
+            "-RoomId",
+            room_id,
+            "-After",
+            &after.to_string(),
+            "-Limit",
+            &PAGE_SIZE.to_string(),
+        ],
+    )
+    .await
 }
 
 #[cfg(not(windows))]
@@ -481,6 +593,8 @@ async fn read_page(_: &Config, _: &str, _: usize) -> Result<Page, String> {
 
 async fn load_timeline(config: &Config, link: Link) -> Result<Timeline, String> {
     link.validate()?;
+    #[cfg(windows)]
+    diagnose(config).await?;
     let events = tokio::time::timeout(
         TIMEOUT,
         collect_pages(|after| read_page(config, &link.room_id, after)),
@@ -496,17 +610,20 @@ pub(crate) async fn validate_link(profile: &Path, link: Link) -> Result<Validate
     Ok(ValidatedLink {
         timeline,
         state_root: config.state_root,
+        topology: config.topology,
     })
 }
 
 pub(crate) struct ValidatedLink {
     timeline: Timeline,
     state_root: PathBuf,
+    topology: Topology,
 }
 
 impl ValidatedLink {
     pub(crate) fn save(mut self, profile: &Path, job_id: String) -> Result<Timeline, String> {
-        if Config::read(profile)?.state_root != self.state_root {
+        let config = Config::read(profile)?;
+        if config.state_root != self.state_root || config.topology != self.topology {
             return Err("OpenAgentLink configuration changed during the request.".into());
         }
         self.timeline.validation = save_link(
@@ -515,6 +632,7 @@ impl ValidatedLink {
             StoredLink {
                 link: self.timeline.link.clone(),
                 state_root: self.state_root,
+                topology: self.topology,
                 validation: None,
             },
         )?;
@@ -527,21 +645,27 @@ async fn linked_timeline(profile: &Path, job_id: &str) -> Result<Option<Validate
         return Ok(None);
     };
     let config = Config::read(profile)?;
-    if stored.state_root != config.state_root {
-        return Err("This job is linked to a different OpenAgentLink state root.".into());
+    if stored.state_root != config.state_root || stored.topology != config.topology {
+        return Err("This job is linked to a different OpenAgentLink Hub configuration.".into());
     }
     let mut timeline = load_timeline(&config, stored.link).await?;
     timeline.validation = stored.validation;
     Ok(Some(ValidatedLink {
         timeline,
         state_root: stored.state_root,
+        topology: stored.topology,
     }))
 }
 
 pub(crate) async fn timeline(profile: &Path, job_id: &str) -> Result<Option<Timeline>, String> {
-    Ok(linked_timeline(profile, job_id)
-        .await?
-        .map(|linked| linked.timeline))
+    let linked = linked_timeline(profile, job_id).await?;
+    #[cfg(windows)]
+    if linked.is_none() {
+        if let Some(config) = Config::read_optional(profile)? {
+            diagnose(&config).await?;
+        }
+    }
+    Ok(linked.map(|linked| linked.timeline))
 }
 
 pub(crate) async fn prepare_validation(
@@ -586,7 +710,8 @@ impl PendingValidation {
         job_id: &str,
         now_ms: u64,
     ) -> Result<Timeline, String> {
-        if Config::read(profile)?.state_root != self.linked.state_root {
+        let config = Config::read(profile)?;
+        if config.state_root != self.linked.state_root || config.topology != self.linked.topology {
             return Err("OpenAgentLink configuration changed during the request.".into());
         }
         let _guard = LINKS_LOCK
@@ -597,7 +722,10 @@ impl PendingValidation {
             .jobs
             .get_mut(job_id)
             .ok_or("This job does not have an OpenAgentLink link.")?;
-        if stored.link != self.linked.timeline.link || stored.state_root != self.linked.state_root {
+        if stored.link != self.linked.timeline.link
+            || stored.state_root != self.linked.state_root
+            || stored.topology != self.linked.topology
+        {
             return Err("The OpenAgentLink job link changed during the request.".into());
         }
         let validation = Validation {
@@ -775,6 +903,16 @@ mod tests {
     }
 
     #[test]
+    fn maps_launcher_codes_without_disclosing_stderr() {
+        assert_eq!(
+            launcher_error(br#"{"code":"ROOM_FORBIDDEN","message":"private detail"}"#),
+            "The OpenAgentLink participant cannot access this room."
+        );
+        assert_eq!(launcher_error(b"PowerShell startup failed"), ACCESS_ERROR);
+        assert_eq!(launcher_error(br#"{"code":"UNKNOWN"}"#), ACCESS_ERROR);
+    }
+
+    #[test]
     fn accepts_legacy_architect_developer_link_keys_and_maps_topology() {
         let legacy: Link = serde_json::from_value(json!({
             "roomId": uuid(1),
@@ -805,6 +943,7 @@ mod tests {
         let entry = || StoredLink {
             link: link(),
             state_root: profile.join("oal"),
+            topology: Topology::Local,
             validation: None,
         };
         fs::create_dir(path.with_extension("json.tmp")).unwrap();
@@ -854,6 +993,7 @@ mod tests {
         let linked = ValidatedLink {
             timeline,
             state_root: state_root.clone(),
+            topology: Topology::Local,
         };
         save_link(
             &profile,
@@ -861,6 +1001,7 @@ mod tests {
             StoredLink {
                 link: link(),
                 state_root: state_root.clone(),
+                topology: Topology::Local,
                 validation: None,
             },
         )
@@ -875,6 +1016,7 @@ mod tests {
         let relinked = ValidatedLink {
             timeline: saved,
             state_root,
+            topology: Topology::Local,
         }
         .save(&profile, "job-1".into())
         .unwrap();
