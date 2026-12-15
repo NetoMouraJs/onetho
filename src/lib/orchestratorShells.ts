@@ -1,3 +1,4 @@
+import { isCwdWithin } from './paths'
 import type { OrchestratorShell, OrchestratorShellStatus } from './tauri/orchestrator'
 
 /** The orchestrator's PTY ids; `pty_id_for` in `orchestrator_shells.rs` builds them. */
@@ -22,7 +23,7 @@ export function shellControls(status: OrchestratorShellStatus): ShellControl[] {
 export type ShellsForBoardParams = {
   /** The board's current tab, if any: that planner's shells show regardless of cwd. */
   activePlannerId: string | null
-  /** Planners of the groups on screen right now — a shell of one of these stays under its own tab. */
+  /** Planner PTYs still associated with tabs across all projects. */
   livePlannerIds: ReadonlySet<string>
   /** The project's default cwd, or null when it has none. */
   projectCwd: string | null
@@ -44,13 +45,13 @@ export function shellsForBoard(
 ): BoardShell[] {
   const board: BoardShell[] = []
   for (const shell of shells) {
-    const ownerId = shell.owner?.id ?? null
+    const ownerId = shell.owner?.kind === 'planner' ? shell.owner.id : null
     if (activePlannerId !== null && ownerId === activePlannerId) {
       board.push({ ...shell, attachment: 'attached' })
       continue
     }
     if (ownerId !== null && livePlannerIds.has(ownerId)) continue
-    if (projectCwd === null || shell.cwd.startsWith(projectCwd)) {
+    if (!projectCwd || isCwdWithin(shell.cwd, projectCwd)) {
       board.push({ ...shell, attachment: 'detached' })
     }
   }
@@ -78,7 +79,8 @@ export function plannerTabActivity(
 ): PlannerTabActivity {
   if (plannerId === null) return { count: jobCount, live: false }
   const ownRunningShells = shells.filter(
-    (shell) => (shell.owner?.id ?? null) === plannerId && shell.status === 'running',
+    (shell) =>
+      shell.owner?.kind === 'planner' && shell.owner.id === plannerId && shell.status === 'running',
   ).length
   return { count: jobCount + ownRunningShells, live: terminalAlive }
 }

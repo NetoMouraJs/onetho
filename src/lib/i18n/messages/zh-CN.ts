@@ -2409,6 +2409,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.noPlanner': '没有计划者',
   'orchestrator.noPlannerTitle': '从代理终端外部分配的工作',
   'orchestrator.plannerTitle': '{label} · {agent}',
+  'orchestrator.disambiguatedPlanner': '{id} · {agent} · {label}',
+  'orchestrator.unknownPlannerAgent': '未知智能体',
   'orchestrator.emptyPlanner': '这个规划者还没有分配任何工作。',
   'orchestrator.noWorkers': '该计划员下没有工人。',
   'orchestrator.agentTitle': '运行在 {agent} 上',

@@ -94,6 +94,49 @@ describe('shellsForBoard', () => {
     expect(result).toEqual([])
   })
 
+  it.each([
+    ['C:\\Dev\\Scheduler', 'c:/dev/scheduler', true],
+    ['C:\\Dev\\Scheduler\\', 'c:/dev/scheduler/sub', true],
+    ['C:\\Dev\\Scheduler', 'C:\\Dev\\Scheduler2', false],
+    ['C:\\', 'c:/Dev/Scheduler', true],
+    ['\\\\Server\\Share\\Scheduler', '//server/share/scheduler/sub', true],
+    ['/srv/scheduler', '/srv/scheduler', true],
+    ['/srv/scheduler/', '/srv/scheduler/sub', true],
+    ['/srv/scheduler', '/srv/Scheduler/sub', false],
+    ['/srv/scheduler', '/srv/scheduler2', false],
+    ['/srv/scheduler', '/srv/scheduler\\sub', false],
+    ['/', '/srv/scheduler', true],
+    ['//Server/Share/Repo', '\\\\server\\share\\repo\\sub', true],
+    ['\\\\server\\share\\repo', '//SERVER/SHARE/REPO', true],
+    ['\\\\server\\share\\repo', '\\\\server\\share2\\repo', false],
+    ['\\\\server\\share\\repo', '\\\\server\\share\\..\\..\\other\\share\\repo', false],
+    ['\\\\?\\UNC\\server\\share\\repo', '//server/share/repo/sub', true],
+    ['\\\\?\\C:\\Repo', 'c:/repo/sub', true],
+    ['/srv/repo', '/srv/repo/../repo2', false],
+    ['/srv/repo', '/srv/repo/./sub/../other', true],
+    ['/srv/repo/../repo2', '/srv/repo2/sub', true],
+    ['/srv/repo', '/srv/repo/sub/../../repo', true],
+    ['/srv', '/../../srv/repo', true],
+    ['C:\\Repo', 'c:/repo/../repo2', false],
+    ['C:\\Repo\\.\\', 'C:\\repo\\sub\\..\\x', true],
+    ['C:\\Repo', 'C:\\..\\repo\\sub', true],
+    ['C:\\Repo', 'D:\\repo', false],
+    ['/srv/repo', '///srv/repo/sub', true],
+    ['/srv/repo', '//srv/repo/sub', true],
+    ['/srv/repo', '//srv/Repo/sub', false],
+    ['/srv/repo', '//srv/repo2/sub', false],
+    ['///srv/repo', '/srv/repo', true],
+    ['/srv/repo', '////srv/repo2', false],
+  ])('matches detached shells from %s against %s (included: %s)', (projectCwd, cwd, included) => {
+    const shell = makeShell({ cwd })
+    const result = shellsForBoard([shell], {
+      activePlannerId: null,
+      livePlannerIds: new Set(),
+      projectCwd,
+    })
+    expect(result.map((entry) => entry.id)).toEqual(included ? [shell.id] : [])
+  })
+
   it('falls back to keeping an orphaned shell when the project has no cwd, like jobs do', () => {
     const shell = makeShell({ id: 'f', owner: null, cwd: 'C:\\anything' })
     const result = shellsForBoard([shell], {
