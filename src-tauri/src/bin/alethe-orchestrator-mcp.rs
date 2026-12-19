@@ -8,6 +8,9 @@
 //!   ALETHE_CODEX   path to the codex launcher, otherwise resolved from PATH
 //!   ALETHE_MAX_WORKERS  how many workers may run at once, default 4
 
+#[path = "../brand.rs"]
+mod brand;
+
 #[path = "../orchestrator_core.rs"]
 #[allow(dead_code)]
 mod orchestrator_core;

@@ -63,15 +63,24 @@ fn valid_id(id: &str) -> bool {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Config {
-    launcher_path: PathBuf,
-    state_root: PathBuf,
+pub(crate) struct Config {
+    pub(crate) launcher_path: PathBuf,
+    pub(crate) state_root: PathBuf,
+    #[cfg(windows)]
+    #[serde(default)]
+    pub(crate) terminal_roles: crate::openagentlink_terminal::TerminalRoles,
 }
 
 impl Config {
     fn read(profile: &Path) -> Result<Self, String> {
-        let config: Self = read_json(&profile.join(CONFIG_FILE))?
-            .ok_or("OpenAgentLink is not configured for this Onetho profile.")?;
+        Self::read_optional(profile)?
+            .ok_or_else(|| "OpenAgentLink is not configured for this Onetho profile.".into())
+    }
+
+    pub(crate) fn read_optional(profile: &Path) -> Result<Option<Self>, String> {
+        let Some(config) = read_json::<Self>(&profile.join(CONFIG_FILE))? else {
+            return Ok(None);
+        };
         if !config.launcher_path.is_absolute()
             || !config.state_root.is_absolute()
             || !config
@@ -85,7 +94,7 @@ impl Config {
                     .into(),
             );
         }
-        Ok(config)
+        Ok(Some(config))
     }
 }
 

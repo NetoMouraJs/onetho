@@ -658,6 +658,7 @@ export const en = {
   'features.mcp.keywords': 'mcp skills servers tools context protocol',
   'features.playwright.keywords': 'playwright browser automation e2e testing',
   'features.orchestrator.keywords': 'orchestration workers parallel codex claude swarm',
+  'features.openAgentLink.keywords': 'openagentlink oal hub rooms replies acknowledgment',
   'features.aiMemory.keywords': 'memory recall long term context shared',
   'features.gsdSync.keywords': 'gsd sync opencode child session planning watcher',
   'features.todos.title': 'Todo list',
@@ -700,6 +701,10 @@ export const en = {
   'features.mcp.title': 'MCP & Skills',
   'features.mcp.description':
     'Inspect and manage the MCP servers and skills of every coding agent from one panel.',
+  'features.openAgentLink.title': 'OpenAgentLink',
+  'features.openAgentLink.launchFailed': 'Could not prepare OpenAgentLink for this terminal.',
+  'features.openAgentLink.description':
+    'Link managed orchestration jobs to OpenAgentLink rooms and follow their replies.',
   'features.gsdSync.title': 'GSD Sync',
   'features.gsdSync.description':
     'Tracks the isolated child sessions OpenCode runs while planning, and shows their activity live. Only appears in projects with an OpenCode terminal.',
@@ -2057,6 +2062,29 @@ export const en = {
   'term.openAsOrchestrationSide': 'planner and agent canvas',
   'term.openAsOrchestrationDesc': 'One planner commanding several agents.',
   'term.agentLabel': 'Agent',
+  'term.custom.new': 'New custom agent',
+  'term.custom.manage': 'Manage custom agents',
+  'term.custom.editTitle': 'Edit custom agent',
+  'term.custom.manageHint':
+    'Offered only in this project. Changes do not affect tabs that are already open.',
+  'term.custom.empty': 'No custom agents in this project yet.',
+  'term.custom.editNamed': 'Edit {name}',
+  'term.custom.duplicateNamed': 'Duplicate {name}',
+  'term.custom.deleteNamed': 'Delete {name}',
+  'term.custom.confirmDelete': 'Delete {name}?',
+  'term.custom.commandPlaceholder': 'claude --model opus',
+  'term.custom.opensSession': 'Opens as a {agent} session.',
+  'term.custom.runsAsTyped': 'Runs as typed, with no session, orchestrator or hooks.',
+  'term.custom.plainTextWarning':
+    'The command is saved as plain text. Do not put passwords, tokens or keys in it.',
+  'term.custom.promptWarning':
+    'A starting prompt in the command is sent again every time the tab restarts.',
+  'term.custom.folderHint': 'Leave it empty to use the folder of the dialog.',
+  'term.custom.errorLabelEmpty': 'Give the agent a name.',
+  'term.custom.errorLabelTooLong': 'Use at most {max} characters.',
+  'term.custom.errorCommandEmpty': 'Enter the command to run.',
+  'term.custom.errorCommandInvalid':
+    'Invalid command. It cannot contain ; & | ` $ ( ) < > or an open quote, and each argument can have up to 256 characters.',
   'term.plannerLabel': 'Planner',
   'term.plannerSide': 'commands the agents',
   'term.plannerContext': 'Joins the orchestration in {project}',
@@ -2675,6 +2703,18 @@ export const en = {
   'diff.error.tooLarge': 'Diff is too large to display (> 2MB)',
   'diff.error.generic': 'Could not load the diff',
   'orchestrator.addPlannerTitle': 'Open another agent terminal to orchestrate from',
+  'orchestrator.attachCodex.actionTitle': 'Attach an existing Codex session to this board',
+  'orchestrator.attachCodex.title': 'Attach Codex session',
+  'orchestrator.attachCodex.hint':
+    'Link an idle Codex session from this project to a new board job. No turn starts until you send a follow-up.',
+  'orchestrator.attachCodex.labelOptional': 'Job label (optional)',
+  'orchestrator.attachCodex.labelPlaceholder': 'e.g. Continue review',
+  'orchestrator.attachCodex.empty': 'No Codex sessions found for this project folder.',
+  'orchestrator.attachCodex.attach': 'Attach',
+  'orchestrator.attachCodex.attaching': 'Attaching…',
+  'orchestrator.attachCodex.attachedTitle': 'Codex session attached',
+  'orchestrator.attachCodex.attachedBody':
+    'Job {jobId} is ready to continue session {sessionId}. Send a follow-up from the board or via oc_send.',
   'orchestrator.title': 'Orchestration',
   'orchestrator.running': '{count} running',
   'orchestrator.queued': '{count} queued',
@@ -2714,6 +2754,7 @@ export const en = {
   'orchestrator.status.cancelled': 'cancelled',
   'orchestrator.status.released': 'released',
   'orchestrator.status.interrupted': 'interrupted',
+  'orchestrator.status.attached': 'attached',
   'orchestrator.status.blocked': 'waiting on you',
   'orchestrator.shellsEyebrow': 'shells',
   'orchestrator.shellsLabel': 'Shells',
@@ -2729,6 +2770,8 @@ export const en = {
   'orchestrator.shell.openTerminal': 'Open terminal',
   'orchestrator.shell.remove': 'Remove',
   'orchestrator.shell.failed': 'The shell did not respond',
+  'orchestrator.shellLiveActive': 'Live terminal on this card',
+  'orchestrator.shellLiveClose': 'Close live terminal',
   'orchestrator.shell.viewGone':
     'This shell is not running. Start it again from the orchestration board.',
   'orchestrator.shortcut.applyName': 'Apply',
@@ -2872,6 +2915,8 @@ export const en = {
   'orchestrator.menuOpen': 'Open',
   'orchestrator.menuStop': 'Stop',
   'orchestrator.menuRestart': 'Restart',
+  'orchestrator.menuRemove': 'Remove',
+  'orchestrator.menuClearFinishedSubagents': 'Clear finished subagents',
   'orchestrator.restartFailed': 'Could not restart the worker',
   'orchestrator.inspectorClose': 'Close',
   'orchestrator.shellCwd': 'in {path}',
@@ -2949,6 +2994,8 @@ export const en = {
   'ui.terminal.orchestrationStartFailedBody':
     'Claude did not come back with the orchestrator tools.',
   'ui.terminal.openOrchestration': 'Open orchestration',
+  'ui.terminal.focusOrchestrator': 'Focus in orchestrator',
+  'ui.terminal.linkOrchestrator': 'Link to orchestrator',
   'ui.terminal.orchestrationRestartTitle': 'Restart Claude for orchestration?',
   'ui.terminal.orchestrationRestartBody':
     'This conversation was started without the orchestrator tools. Claude restarts on the same conversation to get them, and Agent orchestration stays on for the Claude and Codex terminals you open next.',

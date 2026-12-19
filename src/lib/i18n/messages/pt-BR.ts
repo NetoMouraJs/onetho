@@ -675,6 +675,7 @@ export const ptBR: Record<MessageKey, string> = {
   'features.mcp.keywords': 'mcp skills servidores ferramentas contexto',
   'features.playwright.keywords': 'playwright navegador automacao teste e2e',
   'features.orchestrator.keywords': 'orquestracao workers paralelo codex claude',
+  'features.openAgentLink.keywords': 'openagentlink oal hub salas respostas confirmação',
   'features.aiMemory.keywords': 'memoria longo prazo contexto compartilhada',
   'features.gsdSync.keywords': 'gsd sync opencode sessao filha planejamento watcher',
   'features.todos.title': 'Lista de tarefas',
@@ -717,6 +718,11 @@ export const ptBR: Record<MessageKey, string> = {
   'features.mcp.title': 'MCP e Skills',
   'features.mcp.description':
     'Inspecione e gerencie os servidores MCP e as skills de cada agente em um só painel.',
+  'features.openAgentLink.title': 'OpenAgentLink',
+  'features.openAgentLink.launchFailed':
+    'Não foi possível preparar o OpenAgentLink para este terminal.',
+  'features.openAgentLink.description':
+    'Vincule jobs de orquestração a salas do OpenAgentLink e acompanhe as respostas.',
   'features.gsdSync.title': 'GSD Sync',
   'features.gsdSync.description':
     'Acompanha as sessões filhas isoladas que o OpenCode roda durante o planejamento e mostra a atividade delas ao vivo. Só aparece em projetos com um terminal OpenCode.',
@@ -2095,6 +2101,29 @@ export const ptBR: Record<MessageKey, string> = {
   'term.openAsOrchestrationSide': 'planner e canvas de agentes',
   'term.openAsOrchestrationDesc': 'Um planner comandando vários agentes.',
   'term.agentLabel': 'Agente',
+  'term.custom.new': 'Novo agente personalizado',
+  'term.custom.manage': 'Gerenciar agentes personalizados',
+  'term.custom.editTitle': 'Editar agente personalizado',
+  'term.custom.manageHint':
+    'Disponíveis só neste projeto. As alterações não afetam as abas já abertas.',
+  'term.custom.empty': 'Este projeto ainda não tem agentes personalizados.',
+  'term.custom.editNamed': 'Editar {name}',
+  'term.custom.duplicateNamed': 'Duplicar {name}',
+  'term.custom.deleteNamed': 'Excluir {name}',
+  'term.custom.confirmDelete': 'Excluir {name}?',
+  'term.custom.commandPlaceholder': 'claude --model opus',
+  'term.custom.opensSession': 'Abre como sessão do {agent}.',
+  'term.custom.runsAsTyped': 'Roda como foi escrito, sem sessão, orquestrador nem hooks.',
+  'term.custom.plainTextWarning':
+    'O comando é salvo em texto simples. Não coloque senhas, tokens ou chaves nele.',
+  'term.custom.promptWarning':
+    'Um prompt inicial no comando é enviado de novo sempre que a aba reinicia.',
+  'term.custom.folderHint': 'Deixe vazio para usar a pasta da janela.',
+  'term.custom.errorLabelEmpty': 'Dê um nome ao agente.',
+  'term.custom.errorLabelTooLong': 'Use no máximo {max} caracteres.',
+  'term.custom.errorCommandEmpty': 'Digite o comando a executar.',
+  'term.custom.errorCommandInvalid':
+    'Comando inválido. Não pode conter ; & | ` $ ( ) < > nem aspas sem fechar, e cada argumento pode ter até 256 caracteres.',
   'term.plannerLabel': 'Planner',
   'term.plannerSide': 'comanda os agentes',
   'term.plannerContext': 'Entra na orquestração em {project}',
@@ -2720,6 +2749,18 @@ export const ptBR: Record<MessageKey, string> = {
   'diff.error.tooLarge': 'Diff muito grande para exibir (> 2MB)',
   'diff.error.generic': 'Não foi possível carregar o diff',
   'orchestrator.addPlannerTitle': 'Abrir outro terminal de agente para orquestrar',
+  'orchestrator.attachCodex.actionTitle': 'Anexar uma sessão Codex existente a este quadro',
+  'orchestrator.attachCodex.title': 'Anexar sessão Codex',
+  'orchestrator.attachCodex.hint':
+    'Liga uma sessão Codex ociosa deste projeto a um novo job no quadro. Nenhum turno começa até enviares um follow-up.',
+  'orchestrator.attachCodex.labelOptional': 'Rótulo do job (opcional)',
+  'orchestrator.attachCodex.labelPlaceholder': 'ex.: Continuar revisão',
+  'orchestrator.attachCodex.empty': 'Nenhuma sessão Codex encontrada para esta pasta do projeto.',
+  'orchestrator.attachCodex.attach': 'Anexar',
+  'orchestrator.attachCodex.attaching': 'A anexar…',
+  'orchestrator.attachCodex.attachedTitle': 'Sessão Codex anexada',
+  'orchestrator.attachCodex.attachedBody':
+    'O job {jobId} está pronto para continuar a sessão {sessionId}. Envia um follow-up no quadro ou via oc_send.',
   'orchestrator.title': 'Orquestração',
   'orchestrator.running': '{count} rodando',
   'orchestrator.queued': '{count} na fila',
@@ -2759,6 +2800,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.status.cancelled': 'cancelado',
   'orchestrator.status.released': 'liberado',
   'orchestrator.status.interrupted': 'interrompido',
+  'orchestrator.status.attached': 'anexado',
   'orchestrator.status.blocked': 'esperando você',
   'orchestrator.shellsEyebrow': 'shells',
   'orchestrator.shellsLabel': 'Shells',
@@ -2774,6 +2816,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.shell.openTerminal': 'Abrir terminal',
   'orchestrator.shell.remove': 'Remover',
   'orchestrator.shell.failed': 'O shell não respondeu',
+  'orchestrator.shellLiveActive': 'Terminal ao vivo neste cartão',
+  'orchestrator.shellLiveClose': 'Fechar terminal ao vivo',
   'orchestrator.shell.viewGone':
     'Este shell não está rodando. Inicie de novo pelo quadro de orquestração.',
   'orchestrator.shortcut.applyName': 'Aplicar',
@@ -2918,6 +2962,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.menuOpen': 'Abrir',
   'orchestrator.menuStop': 'Parar',
   'orchestrator.menuRestart': 'Reiniciar',
+  'orchestrator.menuRemove': 'Remover',
+  'orchestrator.menuClearFinishedSubagents': 'Limpar subagentes concluídos',
   'orchestrator.restartFailed': 'Não foi possível reiniciar o worker',
   'orchestrator.inspectorClose': 'Fechar',
   'orchestrator.shellCwd': 'em {path}',
@@ -2995,6 +3041,8 @@ export const ptBR: Record<MessageKey, string> = {
   'ui.terminal.orchestrationStartFailedBody':
     'O Claude não voltou com as ferramentas do orquestrador.',
   'ui.terminal.openOrchestration': 'Abrir orquestração',
+  'ui.terminal.focusOrchestrator': 'Focar no orquestrador',
+  'ui.terminal.linkOrchestrator': 'Ligar ao orquestrador',
   'ui.terminal.orchestrationRestartTitle': 'Reiniciar o Claude para a orquestração?',
   'ui.terminal.orchestrationRestartBody':
     'Esta conversa foi iniciada sem as ferramentas do orquestrador. O Claude reinicia na mesma conversa para recebê-las, e a orquestração de agentes fica ligada para os próximos terminais Claude e Codex.',

@@ -12,7 +12,7 @@ use crate::profiles::{ProfileMeta, DEFAULT_PROFILE_ID};
 use crate::provider_common::now_ms;
 use crate::secure_store::{OsSecretStore, SecretKind, SecretStore};
 
-const USER_AGENT: &str = "Alethe";
+const USER_AGENT: &str = crate::brand::NAME;
 const GITHUB_DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 const GITHUB_ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";

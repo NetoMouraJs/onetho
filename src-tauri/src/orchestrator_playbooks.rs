@@ -520,7 +520,7 @@ impl Loaded {
                 "playbooks are still loading or the playbooks file has errors: {}",
                 self.error
                     .as_deref()
-                    .unwrap_or("the Alethe app has not sent them yet")
+                    .unwrap_or(&format!("the {} app has not sent them yet", crate::brand::NAME))
             )
         })
     }
@@ -548,11 +548,11 @@ struct Choice {
     effort: Option<String>,
 }
 
-fn unsupported(provider: &str) -> &'static str {
+fn unsupported(provider: &str) -> String {
     if WORKERS.contains(&provider) {
-        "a Claude worker cannot be held to read-only here"
+        "a Claude worker cannot be held to read-only here".to_string()
     } else {
-        "only claude and codex run as Alethe workers"
+        format!("only claude and codex run as {} workers", crate::brand::NAME)
     }
 }
 
@@ -596,8 +596,10 @@ impl Settings<'_> {
             )
         } else {
             format!(
-                "none of the playbook's providers ({listed}) runs as an Alethe worker; Alethe runs \
-                 claude and codex"
+                "none of the playbook's providers ({listed}) runs as an {} worker; {} runs \
+                 claude and codex",
+                crate::brand::NAME,
+                crate::brand::NAME
             )
         }
     }
@@ -630,7 +632,7 @@ impl Settings<'_> {
                 Some(index) => {
                     let skipped = &self.order[..index];
                     if !skipped.is_empty() {
-                        let mut reasons: Vec<&str> = Vec::new();
+                        let mut reasons: Vec<String> = Vec::new();
                         for id in skipped {
                             if !reasons.contains(&unsupported(id)) {
                                 reasons.push(unsupported(id));

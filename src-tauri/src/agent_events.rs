@@ -71,6 +71,7 @@ pub fn agent_hooks_token() -> String {
 /// instead (#247).
 static CANVAS_MIRROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 const CANVAS_MIRROR_EVENT: &str = "agent-canvas://mirror";
+const CANVAS_REMOVE_EVENT: &str = "agent-canvas://remove";
 
 #[tauri::command]
 pub fn set_agent_canvas_mirror(app: AppHandle, snapshot: String) {
@@ -83,6 +84,13 @@ pub fn set_agent_canvas_mirror(app: AppHandle, snapshot: String) {
 #[tauri::command]
 pub fn agent_canvas_mirror() -> Option<String> {
     CANVAS_MIRROR.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// A detached board removes cards through the main window, which owns the canvas. It goes through a
+/// command because that window is not allowed to emit events.
+#[tauri::command]
+pub fn request_agent_canvas_removal(app: AppHandle, ids: Vec<String>) {
+    let _ = app.emit_to("main", CANVAS_REMOVE_EVENT, ids);
 }
 
 const HOOK_TIMEOUT_SECS: u64 = 5;
@@ -1160,6 +1168,7 @@ pub async fn codex_mcp_config_write(
 
 /// Project Grok MCP file Onetho merges the planner bridge into (`<repo>/.grok/config.toml`).
 pub(crate) const GROK_PROJECT_CONFIG: &str = "/.grok/config.toml";
+pub(crate) static GROK_PROJECT_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn safe_planner_file_id(planner_id: &str) -> String {
     planner_id
@@ -1359,6 +1368,9 @@ fn grok_mcp_config_write_inner(
     let wrapper_path = write_planner_mcp_wrapper(dir, &planner_id, &bridge_path)?;
 
     let root = crate::git_control::repository_root(&repo)?;
+    let _guard = GROK_PROJECT_CONFIG_LOCK
+        .lock()
+        .map_err(|_| "Grok project configuration unavailable.")?;
     let grok_dir = root.join(".grok");
     std::fs::create_dir_all(&grok_dir).map_err(|e| format!("mkdir_failed:{e}"))?;
     let path = grok_dir.join("config.toml");

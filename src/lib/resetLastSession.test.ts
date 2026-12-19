@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./tauri', () => ({
+  findCliLauncher: vi.fn(async () => null),
   getPtyCwd: vi.fn(async () => 'D:/repo'),
   restartPty: vi.fn(async () => ({ id: 'pty-1' })),
   snapshotAntigravitySessions: vi.fn(async () => []),
@@ -22,10 +23,10 @@ import { useProjectsStore } from '../stores/projectsStore'
 import { useTerminalsStore } from '../stores/terminalsStore'
 import { resetLastSession } from './resetLastSession'
 import { restartPty } from './tauri'
-import { EMPTY_PROJECTS_FILE } from './types'
+import { EMPTY_PROJECTS_FILE, type SubTab } from './types'
 
 /** One live Claude pane, with the renderer preference the reset reads. */
-function oneLiveClaudePane(claudeFullscreen: boolean) {
+function oneLiveClaudePane(claudeFullscreen: boolean, tab: Partial<SubTab> = {}) {
   const file = structuredClone(EMPTY_PROJECTS_FILE)
   useProjectsStore.setState({
     ...file,
@@ -34,7 +35,11 @@ function oneLiveClaudePane(claudeFullscreen: boolean) {
       {
         id: 'p1',
         terminals: [
-          { id: 't1', cwd: 'D:/repo', tabs: [{ id: 'tab-1', type: 'claude', ptyId: 'pty-1' }] },
+          {
+            id: 't1',
+            cwd: 'D:/repo',
+            tabs: [{ id: 'tab-1', type: 'claude', ptyId: 'pty-1', ...tab }],
+          },
         ],
       },
     ],
@@ -67,5 +72,19 @@ describe('resetLastSession', () => {
     expect(vi.mocked(restartPty).mock.calls[0]?.[0].env?.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN).toBe(
       undefined,
     )
+  })
+
+  it('drops every typed session argument of a custom tab', async () => {
+    oneLiveClaudePane(true, {
+      extraArgs: ['-r', 'typed', '--fork-session', '--model', 'opus'],
+      customLaunch: { agentId: 'a1' },
+    })
+
+    await resetLastSession()
+
+    expect(vi.mocked(restartPty).mock.calls[0]?.[0]).toMatchObject({
+      command: 'claude',
+      extraArgs: ['--resume', 'chat-1', '--model', 'opus'],
+    })
   })
 })

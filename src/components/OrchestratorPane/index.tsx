@@ -9,6 +9,7 @@ import {
   FilePen,
   GitBranch,
   LayoutGrid,
+  Link2,
   Minus,
   Network,
   Plus,
@@ -73,11 +74,16 @@ import {
   shellTerminalPlan,
 } from '../../lib/orchestratorShells'
 import { renderShortcut, resolveShortcuts, shortcutsForJob } from '../../lib/orchestratorShortcuts'
-import { nativeSubagentJobs } from '../../lib/orchestratorSubagents'
+import {
+  finishedSubagentIds,
+  nativeSubagentJobs,
+  subagentNodeId,
+} from '../../lib/orchestratorSubagents'
 import { shouldAutoFit } from '../../lib/orchestratorViewPolicy'
 import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
 import { basename, isCwdWithin } from '../../lib/paths'
 import {
+  listenOrchestratorFocusPlanner,
   listenPtyExit,
   openOrchestrationWindow,
   orchestratorAnswer,
@@ -92,6 +98,7 @@ import {
   orchestratorShellRestart,
   orchestratorShellStop,
   type OrchestratorSnapshot,
+  requestAgentCanvasRemoval,
   ptyExists,
 } from '../../lib/tauri'
 import type { OrchestratorShortcut, Terminal, Theme } from '../../lib/types'
@@ -120,6 +127,7 @@ import {
 } from './nodeFormat'
 import { type InspectorTarget, OrchestratorInspector } from './OrchestratorInspector'
 import styles from './OrchestratorPane.module.css'
+import { ShellLivePreview } from './ShellLivePreview'
 import { ShellNode } from './ShellNode'
 import { WorkerContextMenu } from './WorkerContextMenu'
 
@@ -987,6 +995,8 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   const [inspecting, setInspecting] = useState<{ kind: 'worker' | 'shell'; id: string } | null>(
     null,
   )
+  /** Shell with a live xterm overlay on the card (outside `.world`) — #38. */
+  const [liveShellId, setLiveShellId] = useState<string | null>(null)
   const [workerMenu, setWorkerMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [openRuns, setOpenRuns] = useState<Record<string, boolean>>({})
   const [summaryOpen, setSummaryOpen] = useState(true)
@@ -1025,7 +1035,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   useEffect(() => retainOrchestratorFeed(), [])
 
   const subagentNodes = useAgentCanvasStore((s) => s.nodes)
+  const removeNodes = useAgentCanvasStore((s) => s.remove)
   const nodeCosts = useNodeCostStore((s) => s.byNodeId)
+  // A detached board only mirrors the main window's canvas, so the main window does the removing.
+  const removeSubagents = (ids: string[]) => {
+    if (detached) void requestAgentCanvasRemoval(ids).catch(() => undefined)
+    else removeNodes(ids)
+  }
 
   // Planners live app-wide (one per agent terminal, anywhere), so the snapshot is global — but the
   // board is opened from one project, and a planner from another project is noise here, not signal.
@@ -1033,6 +1049,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     () => projects.find((p) => p.id === projectId) ?? null,
     [projects, projectId],
   )
+  const attachCodexSession = useCallback(() => {
+    openModal('attachCodexSession', {
+      projectId,
+      cwd: project?.defaultCwd ?? null,
+      plannerId: selectedPlanner,
+    })
+  }, [openModal, project?.defaultCwd, projectId, selectedPlanner])
   // Workspace tabs locate owners. The backend retains registrations for historical work.
   const { projectTabs, livePlannerIds } = useMemo(() => {
     const projectTabs = new Map<string, Terminal['tabs'][number]>()
@@ -1172,6 +1195,10 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     [runs, heights, plannerId, promotedMediaByJobId, layoutShells],
   )
   const jobById = useMemo(() => new Map(groupJobs.map((job) => [job.id, job])), [groupJobs])
+  const menuJob = workerMenu ? jobById.get(workerMenu.id) : undefined
+  const finishedInMenu = menuJob?.native
+    ? finishedSubagentIds(subagentNodes, menuJob.plannerId)
+    : []
   const plannerTarget = useMemo(
     () => (plannerId ? findPlannerTerminal(projects, plannerId) : null),
     [projects, plannerId],
@@ -1319,6 +1346,32 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     }
     setInspecting(null)
   }
+  const openPlannerRef = useRef(openPlanner)
+  openPlannerRef.current = openPlanner
+
+  // Focus from an agent terminal (#33): same-window pulse and cross-window Tauri event (detached).
+  const orchestratorFocusRequest = useUiStore((state) => state.orchestratorFocusRequest)
+  useEffect(() => {
+    if (!orchestratorFocusRequest) return
+    if (orchestratorFocusRequest.boardTerminalId !== terminal.id) return
+    openPlannerRef.current(orchestratorFocusRequest.plannerPtyId)
+  }, [orchestratorFocusRequest, terminal.id])
+
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void listenOrchestratorFocusPlanner((payload) => {
+      if (payload.boardTerminalId !== terminal.id) return
+      openPlannerRef.current(payload.plannerPtyId)
+    }).then((off) => {
+      if (cancelled) off()
+      else unlisten = off
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [terminal.id])
 
   const bind = useCallback<BindNode>((id, element) => {
     if (element) nodes.current.set(id, element)
@@ -1468,6 +1521,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   // terminal tab always closes the panel first — one process, one view.
   const openShellTerminal = (shell: OrchestratorShell) => {
     setInspecting(null)
+    setLiveShellId(null)
     const { plan, ownerProjectId } = planShellTerminal(shell)
     let terminalId: string
     if (plan.action === 'reuse') {
@@ -1500,8 +1554,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     setShellBusy((prev) => new Set(prev).add(shell.id))
     try {
       if (control === 'stop') await orchestratorShellStop(shell.id)
-      else if (control === 'remove') await orchestratorShellRemove(shell.id)
-      else await orchestratorShellRestart(shell.id)
+      else if (control === 'remove') {
+        if (liveShellId === shell.id) {
+          setLiveShellId(null)
+          setInspectorPty(null)
+        }
+        await orchestratorShellRemove(shell.id)
+      } else await orchestratorShellRestart(shell.id)
     } catch (error) {
       pushToast({
         title: t('orchestrator.shell.failed'),
@@ -1519,18 +1578,32 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   // Respects the one-process-one-view rule: a shell already attached to a live terminal in any
   // project activates that tab instead of opening the panel, so a detached shell whose view sits
   // outside the project on screen is still found instead of getting a second, duplicate view.
+  // Otherwise prefer the in-card live preview (#38) over the inspector overlay so TUI menus stay
+  // on the canvas without putting xterm inside the scaled `.world`.
   const openShellInspector = (shell: OrchestratorShell) => {
     const { plan } = planShellTerminal(shell)
     if (plan.action === 'reuse') {
       openShellTerminal(shell)
       return
     }
-    // Claimed here rather than in the panel: a child's effect runs before its parent's, so the
-    // terminal inside the panel would ask whether it is on screen before the panel could answer —
-    // and open without the shell's scrollback. The panel re-asserts it and clears it on close.
+    setInspecting(null)
     setInspectorPty(shell.ptyId)
-    setInspecting({ kind: 'shell', id: shell.id })
+    setLiveShellId(shell.id)
   }
+
+  const closeShellLive = useCallback(() => {
+    setLiveShellId(null)
+    setInspectorPty(null)
+  }, [setInspectorPty])
+
+  const liveShell = liveShellId ? (shellById.get(liveShellId) ?? null) : null
+  const liveShellNode = liveShell
+    ? (graph.shells.find((entry) => entry.id === liveShell.id) ?? null)
+    : null
+
+  useEffect(() => {
+    if (liveShellId && !shellById.has(liveShellId)) setLiveShellId(null)
+  }, [liveShellId, shellById])
 
   return (
     <section className={styles.pane}>
@@ -1639,6 +1712,16 @@ export const OrchestratorPane = memo(function OrchestratorPane({
             </span>
           </div>
           <div className={styles.actions}>
+            <button
+              type="button"
+              className={styles.action}
+              title={t('orchestrator.attachCodex.actionTitle')}
+              aria-label={t('orchestrator.attachCodex.actionTitle')}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={attachCodexSession}
+            >
+              <Link2 size={14} />
+            </button>
             {!detached && (
               <button
                 type="button"
@@ -1894,7 +1977,11 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                           key={node.id}
                           shell={shell}
                           node={node}
-                          selected={inspecting?.kind === 'shell' && inspecting.id === shell.id}
+                          selected={
+                            liveShellId === shell.id ||
+                            (inspecting?.kind === 'shell' && inspecting.id === shell.id)
+                          }
+                          live={liveShellId === shell.id}
                           busy={shellBusy.has(shell.id)}
                           onOpen={openShellInspector}
                           onControl={(target, control) => void controlShell(target, control)}
@@ -1905,6 +1992,18 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                     })}
                   </div>
                 )}
+
+                {liveShell && liveShellNode ? (
+                  <ShellLivePreview
+                    shell={liveShell}
+                    node={liveShellNode}
+                    view={view}
+                    projectId={projectId}
+                    terminalTheme={terminalTheme}
+                    onClose={closeShellLive}
+                    t={t}
+                  />
+                ) : null}
 
                 <div className={styles.hint}>
                   <span>{t('orchestrator.canvasHint')}</span>
@@ -2084,15 +2183,19 @@ export const OrchestratorPane = memo(function OrchestratorPane({
           t={t}
         />
       )}
-      {workerMenu && jobById.has(workerMenu.id) ? (
+      {menuJob && workerMenu ? (
         <WorkerContextMenu
-          job={jobById.get(workerMenu.id)!}
+          job={menuJob}
           x={workerMenu.x}
           y={workerMenu.y}
           onOpen={reveal}
           onStop={(id) => void stopJob(id)}
           onRestart={(id) =>
             void runWorkerAction(() => orchestratorRestart(id), t('orchestrator.restartFailed'))
+          }
+          onRemoveSubagent={(id) => removeSubagents([subagentNodeId(id)])}
+          onClearFinishedSubagents={
+            finishedInMenu.length > 0 ? () => removeSubagents(finishedInMenu) : undefined
           }
           onClose={() => setWorkerMenu(null)}
         />

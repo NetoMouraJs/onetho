@@ -12,6 +12,19 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **Attach an existing Codex session to the orchestration board.** From the board, pick a project-
+  scoped idle Codex session and link it to a new `attached` job that keeps the same thread ID. No
+  turn starts on attach; the first follow-up (`oc_send` or board continue) resumes that thread.
+  Attached jobs survive clear finished. Duplicate attach of the same session is refused; Codex files
+  are never rewritten.
+- **Interactive shell terminal on the orchestration card.** Clicking a shell card opens a live xterm
+  preview aligned to the card but rendered outside the scaled canvas, so TUI menus, selection and
+  typing stay correct at any zoom. Escape or the close control returns to the text preview; Open
+  terminal still moves the same PTY into the workspace.
+- **Focus in orchestrator from an agent terminal.** A Claude or Codex tab can jump to this project's
+  existing orchestration board and select that session's planner by its `ptyId` (not the tab title).
+  When no board exists yet, Link to orchestrator creates or attaches one — reusing a board already in
+  the project instead of opening a duplicate. Detached boards follow the same planner selection.
 - **Per-job capabilities on the board and MCP.** Every job snapshot includes a `capabilities`
   object (`send`, `resume`, `steer`, `answer`, `readOnly`, `askForApproval`, `isolate`) derived from
   the worker runtime and current state. Unsupported `oc_send` / `oc_steer` / `oc_answer` calls and
@@ -53,7 +66,8 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
   report, follow the question, the linked reply and receipt acknowledgements, and record a
   validation decision with an evidence reference
   ([#82](https://github.com/NetoMouraJs/onetho/issues/82)). The Windows pilot and forwarding a reply
-  to a reviewer are still to come.
+  to a reviewer are still to come. Assign terminal roles (Preferences → Features) to load the
+  OpenAgentLink connector when Codex or Grok starts.
 - **Start and stop the ai-memory service.** With an ai-memory build that runs as its own background
   service, Preferences → AI Memory lets you choose what Start and Stop control: that service, which
   keeps running after Alethe closes, or a server Alethe starts itself. Stopping the service asks
@@ -65,6 +79,13 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 - **Testing guide.** Added `docs/TESTING.md` (English overview) and `docs/TESTING.pt-BR.md` (pt-BR detail): feature inventory, test stack comparison (Vitest/mockIPC vs Playwright vs WebdriverIO vs cargo), PTY/agent testing strategy, coverage matrix, and optional smoke tests (mockIPC, Playwright stub, PTY integration).
 - **Dev diagnostics.** A local dashboard traces Claude and Codex usage refreshes and frontend failures with correlation IDs, timing and safe error categories.
 - **Dev diagnostic details.** Failed events can show a sanitized frontend stack and their full event ID.
+
+### Fixed
+
+- **Onetho in hard-coded and agent-facing copy.** CLI help/version/update, default save names,
+  voice HUD and model errors, Discord presence text, OpenRouter `X-Title`, and the instructions /
+  planner guide text handed to coding agents now use the Onetho brand (`#23`, `#39`). Tool names and
+  internal `alethe_*` identifiers stay unchanged.
 
 ### Changed
 

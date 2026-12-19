@@ -27,7 +27,7 @@ export function formatTokens(total: number | undefined): string | null {
 export { contextShare } from './contextShare'
 
 export function statusTitle(status: OrchestratorJob['status'], t: TFunction): string | undefined {
-  if (status === 'interrupted') return t('orchestrator.interruptedTitle')
+  if (status === 'interrupted' || status === 'attached') return t('orchestrator.interruptedTitle')
   if (status === 'blocked') return t('orchestrator.blockedTitle')
   return undefined
 }

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 import type { AgentFitness } from '../agentFitness'
 import type { OrchestrationRole, OrchestrationSettings, RuleSet } from '../types'
@@ -14,6 +14,8 @@ export type OrchestratorJobStatus =
   // The process died with the app, but the thread survived on disk, so the work can be picked up
   // again. Neither a failure nor a result.
   | 'interrupted'
+  // Idle link to an on-disk Codex thread started outside Onetho (#18). Ready for oc_send revive.
+  | 'attached'
   // Stopped on a question only a person can answer, still holding its slot. Neither settled nor a
   // failure.
   | 'blocked'
@@ -67,6 +69,14 @@ export function orchestratorOalValidate(
   input: OrchestratorOalValidationInput,
 ): Promise<OrchestratorOalTimeline> {
   return invoke('orchestrator_oal_validate', { jobId, input })
+}
+
+export function openAgentLinkTerminalSetup(
+  runtime: 'codex' | 'grok',
+  cwd: string,
+  enabled: boolean,
+): Promise<string[]> {
+  return invoke('openagentlink_terminal_setup', { runtime, cwd, enabled })
 }
 
 /** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
@@ -386,6 +396,21 @@ export async function orchestratorClearFinished(
   return invoke<{ removed: string[] }>('orchestrator_clear_finished', { plannerId })
 }
 
+/** Links an idle Codex session from disk to a new board job without starting a turn (#18). */
+export async function orchestratorAttachCodexSession(input: {
+  sessionId: string
+  cwd: string
+  label?: string | null
+  plannerId?: string | null
+}): Promise<OrchestratorJob> {
+  return invoke<OrchestratorJob>('orchestrator_attach_codex_session', {
+    sessionId: input.sessionId,
+    cwd: input.cwd,
+    label: input.label ?? null,
+    plannerId: input.plannerId ?? null,
+  })
+}
+
 export async function orchestratorShellOutput(
   shellId: string,
   lines: number,
@@ -415,6 +440,26 @@ export async function orchestratorRestart(jobId: string): Promise<unknown> {
 /** Opens an orchestration pane's board in its own window, or brings back the one already open. */
 export async function openOrchestrationWindow(terminalId: string): Promise<void> {
   await invoke('open_orchestration_window', { terminalId })
+}
+
+const FOCUS_PLANNER_EVENT = 'orchestrator://focus-planner'
+
+export type OrchestratorFocusPlanner = {
+  boardTerminalId: string
+  plannerPtyId: string
+}
+
+/** Asks every open board (main or detached) to select this planner flow (#33). */
+export async function emitOrchestratorFocusPlanner(
+  payload: OrchestratorFocusPlanner,
+): Promise<void> {
+  await emit(FOCUS_PLANNER_EVENT, payload)
+}
+
+export async function listenOrchestratorFocusPlanner(
+  handler: (payload: OrchestratorFocusPlanner) => void,
+): Promise<UnlistenFn> {
+  return listen<OrchestratorFocusPlanner>(FOCUS_PLANNER_EVENT, (event) => handler(event.payload))
 }
 
 export async function listenOrchestratorJobs(

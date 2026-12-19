@@ -77,6 +77,9 @@ pub const STATUS_RELEASED: &str = "released";
 /// Its process died with the app, but Codex keeps the thread on disk, so the worker can be brought
 /// back with everything it had read still in context.
 pub const STATUS_INTERRUPTED: &str = "interrupted";
+/// Idle board link to an on-disk Codex thread that was started outside Onetho (#18).
+/// Settled for revive/`oc_send`, but not cleared by "clear finished".
+pub const STATUS_ATTACHED: &str = "attached";
 /// Holding its slot, but stopped on a question only a person can answer.
 pub const STATUS_BLOCKED: &str = "blocked";
 
@@ -759,6 +762,26 @@ fn trimmed_job(mut job: Value) -> Value {
     job
 }
 
+/// Replace visible "Alethe" with the fork brand; leaves alethe_* tool names untouched.
+fn brand_agent_text(text: impl AsRef<str>) -> String {
+    text.as_ref().replace("Alethe", crate::brand::NAME)
+}
+
+fn brand_json_strings(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(brand_agent_text(text)),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(brand_json_strings).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(key, child)| (key, brand_json_strings(child)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 /// The worker's time budget, stated at the start of its first turn. A warning sent mid-turn does
 /// not help: Codex only reads it once the text it is writing is done, which is often the answer
 /// itself, and then spends another round replying to it.
@@ -770,8 +793,9 @@ fn with_budget(text: String, timeout_ms: Option<u64>) -> String {
         return text;
     };
     format!(
-        "[Alethe] Time budget: {seconds} s from now. Write your answer by {} s; anything not \
+        "[{}] Time budget: {seconds} s from now. Write your answer by {} s; anything not \
          written when the budget ends is lost.\n\n{text}",
+        crate::brand::NAME,
         seconds * 7 / 10
     )
 }
@@ -783,7 +807,7 @@ mod budget_tests {
     #[test]
     fn the_first_turn_states_the_budget_and_when_to_answer() {
         let text = with_budget("Review the diff.".into(), Some(600_000));
-        assert!(text.starts_with("[Alethe] Time budget: 600 s"), "{text}");
+        assert!(text.starts_with(&format!("[{}] Time budget: 600 s", crate::brand::NAME)), "{text}");
         assert!(text.contains("by 420 s"), "{text}");
         assert!(text.ends_with("\n\nReview the diff."), "{text}");
     }
@@ -1149,7 +1173,12 @@ impl Job {
     fn settled(&self) -> bool {
         matches!(
             self.status.as_str(),
-            STATUS_DONE | STATUS_FAILED | STATUS_CANCELLED | STATUS_RELEASED | STATUS_INTERRUPTED
+            STATUS_DONE
+                | STATUS_FAILED
+                | STATUS_CANCELLED
+                | STATUS_RELEASED
+                | STATUS_INTERRUPTED
+                | STATUS_ATTACHED
         )
     }
 
@@ -2687,7 +2716,7 @@ impl Core {
         let written = stdin.as_mut().map(|stdin| {
             [
                 json!({ "id": 1, "method": "initialize", "params": {
-                    "clientInfo": { "name": "alethe-orchestrator", "title": "Alethe", "version": "1" }
+                    "clientInfo": { "name": "alethe-orchestrator", "title": crate::brand::NAME, "version": "1" }
                 } }),
                 json!({ "method": "initialized" }),
                 // ponytail: one page of 100; follow nextCursor if Codex ever lists more.
@@ -3174,6 +3203,106 @@ impl Core {
         activity::Hub::set_observer(&self.activity, observer);
     }
 
+    /// Links an idle Codex session to a new board job without starting a turn (#18).
+    /// The first `oc_send` resumes the same `threadId` through the normal revive path.
+    /// The caller finds the session on disk and passes the folder it belongs to.
+    pub fn attach_codex_session(
+        &self,
+        session_id: &str,
+        session_cwd: &str,
+        label: Option<&str>,
+        planner_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let label = label
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let short_id = session_id
+            .get(..8)
+            .unwrap_or(session_id)
+            .to_string();
+        let spec = label
+            .clone()
+            .unwrap_or_else(|| format!("Attached Codex session {short_id}"));
+        let planner_id = planner_id
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+
+        let snapshot = {
+            let mut inner = guard(&self.inner);
+            for job in inner.jobs.values() {
+                if job.agent == "codex"
+                    && job.thread_id.as_deref() == Some(session_id)
+                    && !matches!(
+                        job.status.as_str(),
+                        STATUS_RELEASED | STATUS_CANCELLED
+                    )
+                {
+                    return Err(format!(
+                        "Codex session {session_id} is already attached as job {}",
+                        job.id
+                    ));
+                }
+            }
+
+            inner.run_counter += 1;
+            inner.job_counter += 1;
+            let run_id = format!("run-{:02}", inner.run_counter);
+            let job_id = format!("job-{:02}", inner.job_counter);
+            let job = Job {
+                id: job_id.clone(),
+                planner_id,
+                agent: "codex".into(),
+                run_id,
+                run_label: Some(label.unwrap_or_else(|| "Attached".into())),
+                spec,
+                rules_name: None,
+                playbook: None,
+                cwd: session_cwd.to_string(),
+                status: STATUS_ATTACHED.to_string(),
+                thread_id: Some(session_id.to_string()),
+                active_turn_id: None,
+                reply: String::new(),
+                report: String::new(),
+                plan: Vec::new(),
+                diff: None,
+                tokens: None,
+                cost_usd: None,
+                quota: None,
+                outcome: Some("attached".into()),
+                started_at: None,
+                ended_at: None,
+                worktree: None,
+                timeout_ms: inner.default_timeout_ms,
+                approval_policy: "never".into(),
+                sandbox: "workspace-write".into(),
+                web_search: false,
+                role: None,
+                profile: None,
+                model: None,
+                effort: None,
+                pending: None,
+                child: None,
+                stdin: None,
+                inbox: VecDeque::new(),
+                routing: None,
+                awaiting_steer: false,
+                next_request_id: 10,
+                superseded_by: None,
+                turn: 0,
+                turn_request_id: None,
+            };
+            let snapshot = job.snapshot();
+            inner.jobs.insert(job_id.clone(), job);
+            inner.order.push(job_id);
+            self.notify(&inner);
+            snapshot
+        };
+        self.persist();
+        Ok(snapshot)
+    }
+
     /// Drops settled jobs the planner can see and tears their workers down.
     pub fn clear_settled_jobs(&self, planner: Option<&str>) -> Vec<String> {
         let removed = {
@@ -3184,7 +3313,9 @@ impl Core {
                 .iter()
                 .filter(|id| {
                     inner.jobs.get(*id).is_some_and(|job| {
-                        job.settled() && visible_to(planner, job.planner_id.as_deref())
+                        job.settled()
+                            && job.status != STATUS_ATTACHED
+                            && visible_to(planner, job.planner_id.as_deref())
                     })
                 })
                 .cloned()
@@ -4351,10 +4482,10 @@ fn planner_instructions(core: &Core) -> String {
              yourself.\n"
         )
     };
-    format!(
+    brand_agent_text(format!(
         "{PLANNER_OPENING}\nThis session is a planner: besides your own tools, {reach}\n\
          {PLANNER_WORKERS}{available}{shells_section}{rules}{PLANNER_PLAYBOOKS}{PLANNER_WORKING}"
-    )
+    ))
 }
 
 /// The shell tools exist only where something can run them: the desktop app registers a host,
@@ -4366,7 +4497,7 @@ fn tools_for(core: &Core) -> Value {
             array.extend(shell_tools());
         }
     }
-    list
+    brand_json_strings(list)
 }
 
 fn shell_tools() -> Vec<Value> {
@@ -4901,8 +5032,8 @@ fn delegate_cwd(
     }
     match planner {
         Some(planner) => core.planner_cwd(planner).ok_or_else(|| {
-            "cwd is required: Alethe does not know your terminal's folder, so pass cwd with the \
-             project's folder"
+            format!("cwd is required: {} does not know your terminal's folder, so pass cwd with the \
+             project's folder", crate::brand::NAME)
                 .to_string()
         }),
         None => std::env::current_dir()
@@ -5392,7 +5523,7 @@ fn dispatch_tool(
             core.shell_output(&shell_id, lines)
         }
 
-        "oc_guide" => Ok(Value::String(PLANNER_GUIDE.to_string())),
+        "oc_guide" => Ok(Value::String(brand_agent_text(PLANNER_GUIDE))),
         "oc_rules" => {
             let sets = core.rule_sets();
             match arguments
@@ -5642,7 +5773,7 @@ pub fn handle_mcp_body(core: &Core, body: &str, planner: Option<&str>) -> Option
                     .and_then(Value::as_str)
                     .unwrap_or("2025-06-18"),
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": MCP_SERVER_NAME, "title": "Onetho", "version": "1" },
+                "serverInfo": { "name": MCP_SERVER_NAME, "title": crate::brand::NAME, "version": "1" },
                 "instructions": planner_instructions(core)
             }
         }),
@@ -6989,6 +7120,63 @@ mod lifecycle_tests {
             error,
             "steer is not supported for codex jobs in state done",
             "{error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod attach_codex_tests {
+    use super::*;
+
+    const SESSION_ID: &str = "cccccccc-dddd-eeee-ffff-000000000001";
+
+    #[test]
+    fn attach_creates_an_attached_job_with_the_same_thread_id() {
+        let core = Core::default();
+        let snapshot = core
+            .attach_codex_session(SESSION_ID, "C:/project", Some("Review thread"), Some("planner-1"))
+            .expect("attach");
+
+        assert_eq!(snapshot["agent"], json!("codex"));
+        assert_eq!(snapshot["status"], json!(STATUS_ATTACHED));
+        assert_eq!(snapshot["threadId"], json!(SESSION_ID));
+        assert_eq!(snapshot["cwd"], json!("C:/project"));
+        assert_eq!(snapshot["plannerId"], json!("planner-1"));
+        assert_eq!(snapshot["spec"], json!("Review thread"));
+        assert_eq!(snapshot["runLabel"], json!("Review thread"));
+        assert_eq!(snapshot["outcome"], json!("attached"));
+        assert!(snapshot["playbook"].is_null(), "{snapshot}");
+        assert!(
+            snapshot["summary"].as_str().unwrap_or("").is_empty(),
+            "attached jobs must not invent a summary: {snapshot}"
+        );
+        assert!(snapshot["tokens"].is_null(), "{snapshot}");
+        assert!(snapshot["costUsd"].is_null(), "{snapshot}");
+        assert_eq!(snapshot["capabilities"]["send"], json!(true));
+        assert_eq!(snapshot["capabilities"]["resume"], json!(true));
+
+        let cleared = core.clear_settled_jobs(Some("planner-1"));
+        assert!(
+            cleared.is_empty(),
+            "attached jobs must survive clear finished: {cleared:?}"
+        );
+        assert_eq!(
+            guard(&core.inner).jobs.values().next().map(|job| job.status.as_str()),
+            Some(STATUS_ATTACHED)
+        );
+    }
+
+    #[test]
+    fn attach_refuses_a_session_that_is_already_attached() {
+        let core = Core::default();
+        core.attach_codex_session(SESSION_ID, "C:/project", None, None)
+            .expect("attach");
+        let again = core
+            .attach_codex_session(SESSION_ID, "C:/project", None, None)
+            .expect_err("duplicate");
+        assert!(
+            again.contains("already attached"),
+            "unexpected error: {again}"
         );
     }
 }

@@ -88,6 +88,7 @@ vi.mock('../../lib/i18n', async () => {
 })
 vi.mock('../../lib/tauri', () => ({
   listenOrchestratorJobs: fixtures.listen,
+  listenOrchestratorFocusPlanner: vi.fn(async () => () => undefined),
   orchestratorJobs: fixtures.jobs,
   orchestratorAnswer: vi.fn(),
   orchestratorCancelJob: vi.fn(),

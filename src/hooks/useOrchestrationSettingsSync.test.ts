@@ -20,6 +20,7 @@ const reviewer = {
   effort: 'medium',
   readOnly: true,
   timeoutSeconds: 600,
+  allowMcp: false,
 }
 
 beforeEach(() => {

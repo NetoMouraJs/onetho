@@ -5,6 +5,7 @@ import { useAgentCanvasStore } from '../stores/agentCanvasStore'
 import { agentCanvasMirror, setAgentCanvasMirror } from './tauri'
 
 const MIRROR_EVENT = 'agent-canvas://mirror'
+const REMOVE_EVENT = 'agent-canvas://remove'
 const PUBLISH_DEBOUNCE_MS = 300
 
 let publishing = false
@@ -20,7 +21,8 @@ function snapshot(): string {
 /**
  * Starts publishing the main window's subagent canvas so a detached orchestration board shows the
  * same subagents, including the ones that started before it opened (#247). Idempotent; it only
- * starts once a board has been detached, so nothing is published while none has.
+ * starts once a board has been detached, so nothing is published while none has. Cards removed on a
+ * detached board are removed here, or the next snapshot would bring them back.
  */
 export function startAgentCanvasMirror(): void {
   if (publishing) return
@@ -28,6 +30,9 @@ export function startAgentCanvasMirror(): void {
   const publish = () => void setAgentCanvasMirror(snapshot()).catch(() => undefined)
   let timer: ReturnType<typeof setTimeout> | null = null
   publish()
+  void listen<string[]>(REMOVE_EVENT, (event) =>
+    useAgentCanvasStore.getState().remove(event.payload),
+  ).catch(() => undefined)
   useAgentCanvasStore.subscribe(() => {
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {

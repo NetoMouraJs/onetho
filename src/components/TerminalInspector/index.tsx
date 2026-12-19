@@ -130,6 +130,7 @@ function InspectorBody({ projectId, terminal }: { projectId: string; terminal: T
         cwd: activeTab.cwd,
         graphifyRepo: graphifyRepoOf(project, terminal.cwd),
         runAsAdmin: activeTab.runAsAdmin,
+        customLaunch: activeTab.customLaunch,
       })
       if (launch.sessionId && launch.sessionId !== activeTab.sessionId) {
         setSubTabSessionId(projectId, terminal.id, activeTab.id, launch.sessionId)
@@ -317,6 +318,7 @@ function InspectorBody({ projectId, terminal }: { projectId: string; terminal: T
           cwd={cwd}
           agentType={activeTab.type}
           extraArgs={activeTab.extraArgs}
+          customLaunch={activeTab.customLaunch}
         />
       ) : null}
     </section>

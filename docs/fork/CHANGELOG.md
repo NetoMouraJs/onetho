@@ -10,6 +10,22 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Custom agents per project (#111).** New session and New tab offer agents you save in a project,
+  each with its own command and folder; the gear next to the list edits, duplicates and deletes
+  them. If the conversation a command names is already open, you go to its tab. `Ctrl+Alt+T` repeats
+  a custom agent only in its own project.
+- **Attach existing Codex session (#18).** Board action links an idle project Codex session to a new
+  `attached` job with the same `threadId`; first follow-up resumes that thread. Survives clear
+  finished. No turn on attach, no invented tokens/cost, no Codex file rewrite; duplicate attach
+  refused.
+- **Interactive shell card preview (#38).** Shell cards open a live xterm overlay outside `.world`,
+  so agent TUI menus work on the canvas without zoom breaking clicks; pan/zoom stay intact.
+- **Focus in orchestrator (#33).** Claude/Codex terminal actions focus the project's board planner by
+  `ptyId`, or link/create a board without duplicating one already open.
+- **Two shared Cargo caches.** Documented in [`BUILD_CACHE.md`](BUILD_CACHE.md): **Normal**
+  (`src-tauri/target`) for day-to-day and official builds, **buildTest**
+  (`.ai/.local/build/buildTest`) for QA/E2E and cargo tests while `tauri dev` holds the Normal
+  lock. E2E uses `scripts/with-build-test-target.mjs` instead of a third `target-e2e` directory.
 - Per-job capabilities on board and MCP snapshots (#26): each job advertises
   send/resume/steer/answer/readOnly/askForApproval/isolate; unsupported tools and board approval
   actions are refused or hidden with clear messaging.
@@ -50,6 +66,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - The orchestration MCP server is registered as `onetho`, and its tools use the `oc_` prefix (for
   example `onetho.oc_shell_output`). Calls that still use the `alethe_*` names keep working
   ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
+
+### Fixed
+
+- Cards of finished subagents can be removed from the orchestration board
+  ([#110](https://github.com/NetoMouraJs/onetho/issues/110)). Their right-click menu now offers
+  **Remove** and **Clear finished subagents**, also on a detached board.
 
 ## [0.1.0] - 2026-12-11
 
@@ -99,7 +121,9 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   older-version installer, which would install upstream Alethe builds over Onetho.
 - Show Onetho, not Alethe, in the text hard-coded outside the translations: the orchestration
   window title, Remote Control errors, the Spotify sign-in page, the Agent Sandbox thread title and
-  the cloud sync gist description. Repositories cloned in the app go to `~/Onetho/<repo>` by default.
+  the cloud sync gist description, the CLI (`onetho --version`, `--help`, `update`), the default
+  file names for saved settings, cloud exports and backups, the voice window, and the instructions
+  Onetho gives to coding agents. Repositories cloned in the app go to `~/Onetho/<repo>` by default.
 - Claude and Codex usage is asked from their APIs every 10 minutes instead of every 5, since the
   sessions push every change in between. Kimi is polled every 5 minutes instead of every minute,
   like Antigravity. A manual refresh still asks right away.

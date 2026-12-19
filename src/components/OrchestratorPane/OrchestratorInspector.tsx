@@ -121,6 +121,9 @@ function WorkerBody({
   onShortcut,
   t,
 }: WorkerBodyProps) {
+  const openAgentLinkEnabled = useProjectsStore(
+    (state) => state.preferences.enabledFeatures.openAgentLink,
+  )
   const share = contextShare(job)
   const tokens = formatTokens(job.tokens?.total?.totalTokens)
   const elapsed = formatElapsed(job.seconds)
@@ -261,7 +264,7 @@ function WorkerBody({
             ) : (
               <p>{t('orchestrator.noReport')}</p>
             )}
-            {!job.native && (
+            {openAgentLinkEnabled && !job.native && (
               <OpenAgentLinkSection
                 key={job.id}
                 jobId={job.id}

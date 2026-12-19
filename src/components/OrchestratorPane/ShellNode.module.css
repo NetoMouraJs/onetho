@@ -27,6 +27,12 @@
   box-shadow: 0 0 0 1px var(--accent-ring);
 }
 
+.node[data-live='true'] .card {
+  /* The live xterm sits on top; keep the card as a footprint only. */
+  opacity: 0.35;
+  pointer-events: none;
+}
+
 .head {
   display: flex;
   align-items: center;

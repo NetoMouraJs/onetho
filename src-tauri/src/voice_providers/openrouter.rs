@@ -179,7 +179,7 @@ fn models_request(modality: &str) -> HttpRequest {
     HttpRequest {
         method: HttpMethod::Get,
         url: format!("https://openrouter.ai/api/v1/models?output_modalities={modality}"),
-        headers: vec![("X-Title", "Alethe".to_string())],
+        headers: vec![("X-Title", crate::brand::NAME.to_string())],
         body: HttpBody::Empty,
         audio: false,
     }

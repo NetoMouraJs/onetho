@@ -273,7 +273,7 @@ impl WorkerRuntime {
                         "id": 1,
                         "method": "initialize",
                         "params": {
-                            "clientInfo": { "name": "alethe-orchestrator", "title": "Alethe", "version": "1" },
+                            "clientInfo": { "name": "alethe-orchestrator", "title": crate::brand::NAME, "version": "1" },
                             "capabilities": { "experimentalApi": true }
                         },
                     }),

@@ -54,6 +54,7 @@ type ModalKind =
   | 'devDiagnostics'
   | 'fsBrowser'
   | 'recentChats'
+  | 'attachCodexSession'
   | 'handoff'
   | 'mcpManager'
   | 'mcpIntro'
@@ -136,6 +137,15 @@ type UiState = {
   focusRequest: { terminalId: string; ts: number } | null
   /** Pulse that flashes a specific pane so a voice-driven focus is visible. */
   focusFlash: { terminalId: string; ts: number } | null
+  /**
+   * Pulse that asks the orchestration board to select a planner by its pty id (#33).
+   * Detached boards also listen via `orchestrator://focus-planner`.
+   */
+  orchestratorFocusRequest: {
+    boardTerminalId: string
+    plannerPtyId: string
+    ts: number
+  } | null
   activeTerminal: { projectId: string; terminalId: string } | null
   selectedPanes: { projectId: string; terminalId: string }[]
   /** View principal sendo exibida no main. */
@@ -205,6 +215,7 @@ type UiState = {
   setFocusedTerminal: (id: string | null) => void
   requestPaneFocus: (terminalId: string) => void
   requestPaneFlash: (terminalId: string) => void
+  requestOrchestratorFocus: (boardTerminalId: string, plannerPtyId: string) => void
   setActiveTerminal: (projectId: string, terminalId: string) => void
   selectPane: (projectId: string, terminalId: string, extend: boolean) => void
   clearPaneSelection: () => void
@@ -271,6 +282,7 @@ export const useUiStore = create<UiState>((set) => ({
   mountedPaneIds: [],
   focusRequest: null,
   focusFlash: null,
+  orchestratorFocusRequest: null,
   activeTerminal: null,
   selectedPanes: [],
   activeView: 'workspace',
@@ -341,6 +353,10 @@ export const useUiStore = create<UiState>((set) => ({
   setFocusedTerminal: (id) => set({ focusedTerminalId: id }),
   requestPaneFocus: (terminalId) => set({ focusRequest: { terminalId, ts: Date.now() } }),
   requestPaneFlash: (terminalId) => set({ focusFlash: { terminalId, ts: Date.now() } }),
+  requestOrchestratorFocus: (boardTerminalId, plannerPtyId) =>
+    set({
+      orchestratorFocusRequest: { boardTerminalId, plannerPtyId, ts: Date.now() },
+    }),
   setActiveTerminal: (projectId, terminalId) => set({ activeTerminal: { projectId, terminalId } }),
   selectPane: (projectId, terminalId, extend) =>
     set((state) => {

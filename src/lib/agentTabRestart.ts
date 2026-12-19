@@ -43,6 +43,7 @@ export async function restartAgentTab({
     cwd: restartCwd,
     graphifyRepo,
     runAsAdmin: tab.runAsAdmin,
+    customLaunch: tab.customLaunch,
   })
   if (launch.sessionId && launch.sessionId !== tab.sessionId) {
     useProjectsStore.getState().setSubTabSessionId(projectId, terminalId, tab.id, launch.sessionId)

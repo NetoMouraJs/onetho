@@ -11,6 +11,7 @@ describe('normalizeEnabledFeatures', () => {
       mcp: true,
       playwright: false,
       orchestrator: false,
+      openAgentLink: false,
       gsdSync: false,
       prs: true,
       wsl: true,
@@ -26,6 +27,7 @@ describe('normalizeEnabledFeatures', () => {
       mcp: true,
       playwright: false,
       orchestrator: false,
+      openAgentLink: false,
       gsdSync: false,
       prs: true,
       wsl: true,
@@ -41,6 +43,7 @@ describe('normalizeEnabledFeatures', () => {
       mcp: true,
       playwright: false,
       orchestrator: false,
+      openAgentLink: false,
       gsdSync: false,
       prs: true,
       wsl: true,
@@ -56,6 +59,7 @@ describe('normalizeEnabledFeatures', () => {
       mcp: true,
       playwright: false,
       orchestrator: false,
+      openAgentLink: false,
       gsdSync: false,
       prs: true,
       wsl: true,
@@ -95,6 +99,12 @@ describe('normalizeEnabledFeatures', () => {
 
   it('preserves an explicit Graphify preference', () => {
     expect(normalizeEnabledFeatures({ enabledFeatures: { graphify: false } }).graphify).toBe(false)
+  })
+
+  it('preserves a profile that opted in to OpenAgentLink', () => {
+    expect(
+      normalizeEnabledFeatures({ enabledFeatures: { openAgentLink: true } }).openAgentLink,
+    ).toBe(true)
   })
 
   it('no longer carries Git, which is a plugin now', () => {

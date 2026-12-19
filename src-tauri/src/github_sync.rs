@@ -12,7 +12,7 @@ use crate::paths::{activity_stats_file_path, app_data_dir, projects_file_path};
 use crate::provider_common::now_ms;
 use crate::secure_store::{OsSecretStore, SecretKind, SecretStore};
 
-const USER_AGENT: &str = "Alethe";
+const USER_AGENT: &str = crate::brand::NAME;
 const GITHUB_API: &str = "https://api.github.com";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
