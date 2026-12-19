@@ -21,11 +21,6 @@ import type {
 } from '../lib/tauri'
 import type { AgentType } from '../lib/types'
 import type { UpdateInfo } from '../lib/updater'
-import {
-  emptyUsageStatusMap,
-  type UsageProviderError,
-  type UsageStatusMap,
-} from '../lib/usageProviderStatus'
 
 /** Ephemeral UI state. Persisted state belongs in `projectsStore`. */
 
@@ -126,8 +121,6 @@ type UiState = {
   grokUsageLoading: boolean
   grokUsageRetryAt: number | null
   openrouterUsage: OpenRouterUsage | null
-  /** Shared per-provider usage load/error/retry state (#14). Legacy Claude/Grok fields mirror this. */
-  usageStatus: UsageStatusMap
 
   focusedTerminalId: string | null
   /**
@@ -284,7 +277,6 @@ export const useUiStore = create<UiState>((set) => ({
   grokUsageLoading: false,
   grokUsageRetryAt: null,
   openrouterUsage: null,
-  usageStatus: emptyUsageStatusMap(),
   focusedTerminalId: null,
   keptAlivePaneIds: [],
   mountedPaneIds: [],
@@ -338,51 +330,14 @@ export const useUiStore = create<UiState>((set) => ({
   setRuntimeSnapshot: (value) => set({ runtimeSnapshot: value }),
   clearMemoryHistory: () => set({ memoryHistory: [] }),
   setClaudeUsage: (value) =>
-    set((state) =>
+    set(
       value
-        ? {
-            claudeUsage: value,
-            usageStatus: {
-              ...state.usageStatus,
-              claude: {
-                ...state.usageStatus.claude,
-                error: null,
-                retryAt: null,
-                lastReadAt: Date.now(),
-              },
-            },
-          }
-        : {
-            claudeUsage: null,
-            claudeUsageSource: null,
-            claudePlanLabel: null,
-            usageStatus: {
-              ...state.usageStatus,
-              claude: { ...state.usageStatus.claude, lastReadAt: null },
-            },
-          },
+        ? { claudeUsage: value }
+        : { claudeUsage: null, claudeUsageSource: null, claudePlanLabel: null },
     ),
   setClaudeUsageError: (value, retryAt = null) =>
-    set((state) => ({
-      claudeUsageError: value,
-      claudeUsageRetryAt: retryAt,
-      usageStatus: {
-        ...state.usageStatus,
-        claude: {
-          ...state.usageStatus.claude,
-          error: value as UsageProviderError,
-          retryAt,
-        },
-      },
-    })),
-  setClaudeUsageLoading: (value) =>
-    set((state) => ({
-      claudeUsageLoading: value,
-      usageStatus: {
-        ...state.usageStatus,
-        claude: { ...state.usageStatus.claude, loading: value },
-      },
-    })),
+    set({ claudeUsageError: value, claudeUsageRetryAt: retryAt }),
+  setClaudeUsageLoading: (value) => set({ claudeUsageLoading: value }),
   setClaudeUsageSource: (value) => set({ claudeUsageSource: value }),
   setClaudePlanLabel: (value) => set({ claudePlanLabel: value }),
   // A cleared reading has no source left to name.
@@ -391,38 +346,9 @@ export const useUiStore = create<UiState>((set) => ({
   setCodexUsageSource: (value) => set({ codexUsageSource: value }),
   setAntigravityUsage: (value) => set({ antigravityUsage: value }),
   setKimiUsage: (value) => set({ kimiUsage: value }),
-  setGrokUsage: (value) =>
-    set((state) => ({
-      grokUsage: value,
-      usageStatus: {
-        ...state.usageStatus,
-        grok: {
-          ...state.usageStatus.grok,
-          lastReadAt: value ? Date.now() : null,
-          error: null,
-        },
-      },
-    })),
-  setGrokUsageLoading: (value) =>
-    set((state) => ({
-      grokUsageLoading: value,
-      usageStatus: {
-        ...state.usageStatus,
-        grok: { ...state.usageStatus.grok, loading: value },
-      },
-    })),
-  setGrokUsageRetryAt: (value) =>
-    set((state) => ({
-      grokUsageRetryAt: value,
-      usageStatus: {
-        ...state.usageStatus,
-        grok: {
-          ...state.usageStatus.grok,
-          retryAt: value,
-          error: value !== null ? 'rate_limited' : null,
-        },
-      },
-    })),
+  setGrokUsage: (value) => set({ grokUsage: value }),
+  setGrokUsageLoading: (value) => set({ grokUsageLoading: value }),
+  setGrokUsageRetryAt: (value) => set({ grokUsageRetryAt: value }),
   setOpenRouterUsage: (value) => set({ openrouterUsage: value }),
   setFocusedTerminal: (id) => set({ focusedTerminalId: id }),
   requestPaneFocus: (terminalId) => set({ focusRequest: { terminalId, ts: Date.now() } }),

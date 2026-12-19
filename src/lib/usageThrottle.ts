@@ -1,40 +1,32 @@
 /** Thrown when a usage request is skipped because the min gap or cooldown still holds. */
 export const USAGE_HELD_BACK = 'held_back'
 
-export type UsageThrottleOptions = {
-  storageKey: string
-  minGapMs?: number
-  cooldownBaseMs?: number
-  cooldownMaxMs?: number
-}
-
 type ThrottleState = {
   lastRequestAt: number
   retryAt: number
   consecutiveRateLimits: number
 }
 
+export type RateLimitReader<T> = {
+  fromError?: (error: unknown) => number | null
+  fromResult?: (result: T) => number | null
+}
+
 export type UsageThrottle = {
   nextRequestAt: () => number
   retryAt: () => number | null
-  consecutiveRateLimits: () => number
   /**
-   * Runs `fetch` when the throttle allows it. Throws `USAGE_HELD_BACK` when held back.
-   * `cooldownFromError` / `cooldownFromResult` decide whether a 429-style cooldown starts.
+   * Runs `fetch` when the throttle allows it and throws `USAGE_HELD_BACK` when it does not.
+   * A provider says whether its answer or its error was a rate limit: null when it was not,
+   * otherwise the wait in ms it asked for, 0 when it named none.
    */
-  run: <T>(
-    fetch: () => Promise<T>,
-    opts?: {
-      cooldownFromError?: (error: unknown) => number | null
-      cooldownFromResult?: (result: T) => number | null
-    },
-  ) => Promise<T>
+  run: <T>(fetch: () => Promise<T>, rateLimit?: RateLimitReader<T>) => Promise<T>
   reset: () => void
 }
 
-const DEFAULT_MIN_GAP_MS = 30_000
-const DEFAULT_COOLDOWN_BASE_MS = 60_000
-const DEFAULT_COOLDOWN_MAX_MS = 15 * 60_000
+const MIN_GAP_MS = 30_000
+const COOLDOWN_BASE_MS = 60_000
+const COOLDOWN_MAX_MS = 15 * 60_000
 
 const NO_THROTTLE: ThrottleState = {
   lastRequestAt: 0,
@@ -48,14 +40,9 @@ function finiteNonNeg(n: unknown): number {
 
 /**
  * Per-provider usage request throttle: minimum gap between API calls and a persisted cooldown
- * after rate limits (#14). Claude and Grok share this; other providers can adopt it later.
+ * after a rate limit, doubling while the provider keeps refusing (#14).
  */
-export function createUsageThrottle(options: UsageThrottleOptions): UsageThrottle {
-  const minGapMs = options.minGapMs ?? DEFAULT_MIN_GAP_MS
-  const cooldownMaxMs = options.cooldownMaxMs ?? DEFAULT_COOLDOWN_MAX_MS
-  const { storageKey } = options
-  void options.cooldownBaseMs
-
+export function createUsageThrottle(storageKey: string): UsageThrottle {
   function read(): ThrottleState {
     try {
       const stored: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? 'null')
@@ -63,7 +50,7 @@ export function createUsageThrottle(options: UsageThrottleOptions): UsageThrottl
       const value = stored as Partial<ThrottleState>
       return {
         lastRequestAt: Math.min(finiteNonNeg(value.lastRequestAt), Date.now()),
-        retryAt: Math.min(finiteNonNeg(value.retryAt), Date.now() + cooldownMaxMs),
+        retryAt: Math.min(finiteNonNeg(value.retryAt), Date.now() + COOLDOWN_MAX_MS),
         consecutiveRateLimits: Math.min(finiteNonNeg(value.consecutiveRateLimits), 10),
       }
     } catch {
@@ -82,17 +69,19 @@ export function createUsageThrottle(options: UsageThrottleOptions): UsageThrottl
   }
 
   function nextRequestAt(): number {
-    return Math.max(state.retryAt, state.lastRequestAt + minGapMs)
+    return Math.max(state.retryAt, state.lastRequestAt + MIN_GAP_MS)
   }
 
   function retryAt(): number | null {
     return state.retryAt > Date.now() ? state.retryAt : null
   }
 
-  function applyCooldown(ms: number): void {
+  function startCooldown(askedMs: number): void {
+    // The Claude API answers 429 with `Retry-After: 0`, so the header only lengthens the backoff.
+    const backoffMs = COOLDOWN_BASE_MS * 2 ** state.consecutiveRateLimits
     state = {
       ...state,
-      retryAt: Math.min(Date.now() + ms, Date.now() + cooldownMaxMs),
+      retryAt: Date.now() + Math.min(Math.max(askedMs, backoffMs), COOLDOWN_MAX_MS),
       consecutiveRateLimits: Math.min(state.consecutiveRateLimits + 1, 10),
     }
     save()
@@ -105,25 +94,23 @@ export function createUsageThrottle(options: UsageThrottleOptions): UsageThrottl
 
   async function run<T>(
     fetch: () => Promise<T>,
-    opts?: {
-      cooldownFromError?: (error: unknown) => number | null
-      cooldownFromResult?: (result: T) => number | null
-    },
+    { fromError, fromResult }: RateLimitReader<T> = {},
   ): Promise<T> {
     if (Date.now() < nextRequestAt()) throw USAGE_HELD_BACK
     state = { ...state, lastRequestAt: Date.now() }
     save()
+    let result: T
     try {
-      const result = await fetch()
-      const fromResult = opts?.cooldownFromResult?.(result) ?? null
-      if (fromResult !== null) applyCooldown(fromResult)
-      else clearCooldown()
-      return result
+      result = await fetch()
     } catch (error) {
-      const fromError = opts?.cooldownFromError?.(error) ?? null
-      if (fromError !== null) applyCooldown(fromError)
+      const asked = fromError?.(error) ?? null
+      if (asked !== null) startCooldown(asked)
       throw error
     }
+    const asked = fromResult?.(result) ?? null
+    if (asked === null) clearCooldown()
+    else startCooldown(asked)
+    return result
   }
 
   function reset(): void {
@@ -138,22 +125,14 @@ export function createUsageThrottle(options: UsageThrottleOptions): UsageThrottl
   return {
     nextRequestAt,
     retryAt,
-    consecutiveRateLimits: () => state.consecutiveRateLimits,
     run,
     reset,
   }
 }
 
-/** Claude/Grok-style 429 message → cooldown ms using the throttle's consecutive count. */
-export function cooldownFrom429Message(
-  error: unknown,
-  consecutiveRateLimits: number,
-  cooldownBaseMs = DEFAULT_COOLDOWN_BASE_MS,
-  cooldownMaxMs = DEFAULT_COOLDOWN_MAX_MS,
-): number | null {
+/** Reads a 429 from a failed request: the wait its `Retry-After` asked for, null for other errors. */
+export function retryAfterFrom429(error: unknown): number | null {
   const message = String(error)
   if (!/API returned 429\b/.test(message)) return null
-  const retryAfterMs = Number(/retry-after=(\d+)/.exec(message)?.[1] ?? 0) * 1000
-  const backoffMs = cooldownBaseMs * 2 ** consecutiveRateLimits
-  return Math.min(Math.max(retryAfterMs, backoffMs), cooldownMaxMs)
+  return Number(/retry-after=(\d+)/.exec(message)?.[1] ?? 0) * 1000
 }

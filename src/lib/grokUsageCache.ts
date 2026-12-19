@@ -5,10 +5,8 @@ import { makeTtlCache } from './ttlCache'
 import { createUsageThrottle, USAGE_HELD_BACK } from './usageThrottle'
 
 const API_READING_TTL_MS = 60_000
-const COOLDOWN_BASE_MS = 60_000
-const COOLDOWN_MAX_MS = 15 * 60_000
 
-const throttle = createUsageThrottle({ storageKey: 'onetho.grokUsageThrottle.v1' })
+const throttle = createUsageThrottle('onetho.grokUsageThrottle.v1')
 
 export function grokUsageRetryAt(): number | null {
   return throttle.retryAt()
@@ -23,11 +21,8 @@ export function resetGrokUsageThrottle(): void {
 }
 
 async function fetchGrokUsage(): Promise<GrokUsage> {
-  return throttle.run(() => getGrokUsage(), {
-    cooldownFromResult: (usage) => {
-      if (usage.status !== 'rate_limited') return null
-      return Math.min(COOLDOWN_BASE_MS * 2 ** throttle.consecutiveRateLimits(), COOLDOWN_MAX_MS)
-    },
+  return throttle.run(getGrokUsage, {
+    fromResult: (usage) => (usage.status === 'rate_limited' ? 0 : null),
   })
 }
 

@@ -9,14 +9,14 @@ import { loadClaudePlan } from './claudePlan'
 import { type ClaudeSessionUsage, type ClaudeUsage, getClaudeUsage } from './tauri'
 import { makeTtlCache } from './ttlCache'
 import { hasUsageAccess, isUsageAccessOff } from './usageAccess'
-import { cooldownFrom429Message, createUsageThrottle, USAGE_HELD_BACK } from './usageThrottle'
+import { createUsageThrottle, retryAfterFrom429, USAGE_HELD_BACK } from './usageThrottle'
 
 // How long an API reading is reused by reads that are not forced: as long as the automatic sync.
 const API_READING_TTL_MS = 10 * 60_000
 /** How long a reading pushed by a Claude status line stands in for the API. */
 const SESSION_READING_TTL_MS = 10 * 60_000
 
-const throttle = createUsageThrottle({ storageKey: 'onetho.claudeUsageThrottle.v1' })
+const throttle = createUsageThrottle('onetho.claudeUsageThrottle.v1')
 
 /** When the next Claude usage request may go out after a 429, or null when nothing holds it. */
 export function claudeUsageRetryAt(): number | null {
@@ -34,14 +34,12 @@ export function resetClaudeUsageCooldown(): void {
 }
 
 /**
- * Every Claude usage request goes through here. Requests are at least MIN_SYNC_GAP_MS apart,
+ * Every Claude usage request goes through here. Requests keep the minimum gap of the throttle,
  * and after a 429 none goes out until the cooldown ends (Retry-After, or a doubling backoff
  * without one): another request only keeps the limit hit.
  */
 async function fetchClaudeUsage(): Promise<ClaudeUsage> {
-  const usage = await throttle.run(() => getClaudeUsage(), {
-    cooldownFromError: (error) => cooldownFrom429Message(error, throttle.consecutiveRateLimits()),
-  })
+  const usage = await throttle.run(getClaudeUsage, { fromError: retryAfterFrom429 })
   lastApi = { usage, at: Date.now() }
   return usage
 }
