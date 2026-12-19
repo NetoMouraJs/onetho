@@ -99,21 +99,26 @@ pub(crate) struct Config {
 
 impl Config {
     fn read(profile: &Path) -> Result<Self, String> {
-        Self::read_optional(profile)?
-            .ok_or_else(|| "OpenAgentLink is not configured for this Onetho profile.".into())
+        let config = read_json::<Self>(&profile.join(CONFIG_FILE))?
+            .ok_or("OpenAgentLink is not configured for this Onetho profile.")?;
+        config.topology.launcher_arg()?;
+        config.validate()?;
+        Ok(config)
     }
 
     pub(crate) fn read_optional(profile: &Path) -> Result<Option<Self>, String> {
-        let Some(config) = read_json::<Self>(&profile.join(CONFIG_FILE))? else {
-            return Ok(None);
-        };
-        if matches!(config.topology, Topology::Off) {
-            return Ok(None);
+        let config = read_json::<Self>(&profile.join(CONFIG_FILE))?
+            .filter(|config| config.topology != Topology::Off);
+        if let Some(config) = &config {
+            config.validate()?;
         }
-        let _ = config.topology.launcher_arg()?;
-        if !config.launcher_path.is_absolute()
-            || !config.state_root.is_absolute()
-            || !config
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.launcher_path.is_absolute()
+            || !self.state_root.is_absolute()
+            || !self
                 .launcher_path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -124,7 +129,7 @@ impl Config {
                     .into(),
             );
         }
-        Ok(Some(config))
+        Ok(())
     }
 }
 
@@ -339,6 +344,15 @@ where
     Err("OpenAgentLink pilot timeline exceeded its page limit.".into())
 }
 
+// Rooms created before the Hub renamed its roles keep the old names in their events.
+fn is_master(role: &str) -> bool {
+    matches!(role, "master" | "architect")
+}
+
+fn is_slave(role: &str) -> bool {
+    matches!(role, "slave" | "developer")
+}
+
 fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
     let mut master_joined = false;
     let mut slave_joined = false;
@@ -357,8 +371,8 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
                 participant_id,
                 role,
             } => {
-                master_joined |= participant_id == link.master_id && role == "master";
-                slave_joined |= participant_id == link.slave_id && role == "slave";
+                master_joined |= participant_id == link.master_id && is_master(&role);
+                slave_joined |= participant_id == link.slave_id && is_slave(&role);
             }
             EventData::Send {
                 message_id,
@@ -371,7 +385,7 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
             } => {
                 let addresses_slave = match recipient_id.as_deref() {
                     Some(id) => id == link.slave_id,
-                    None => recipient_role.as_deref() == Some("slave"),
+                    None => recipient_role.as_deref().is_some_and(is_slave),
                 };
                 let is_question = kind == "question"
                     && message_id == link.question_id
@@ -913,7 +927,60 @@ mod tests {
     }
 
     #[test]
-    fn accepts_legacy_architect_developer_link_keys_and_maps_topology() {
+    fn correlates_rooms_recorded_with_the_old_role_names() {
+        let raw = serde_json::to_string(&question_items())
+            .unwrap()
+            .replace("\"master\"", "\"architect\"")
+            .replace("\"slave\"", "\"developer\"");
+        let items = serde_json::from_str(&raw).unwrap();
+        let timeline = correlate(link(), page(0, items, false).items).unwrap();
+        assert_eq!(
+            timeline.question.recipient_role.as_deref(),
+            Some("developer")
+        );
+    }
+
+    #[test]
+    fn reads_the_topology_and_tells_disabled_from_not_configured() {
+        let profile = std::env::temp_dir().join(format!(
+            "onetho-oal-topology-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id(),
+        ));
+        fs::create_dir(&profile).unwrap();
+        assert!(Config::read(&profile)
+            .unwrap_err()
+            .contains("not configured"));
+        let write = |topology: Option<&str>| {
+            let mut config = json!({
+                "launcherPath": profile.join("OpenAgentLink.ps1"),
+                "stateRoot": profile.join("oal"),
+            });
+            if let Some(topology) = topology {
+                config["topology"] = json!(topology);
+            }
+            fs::write(profile.join(CONFIG_FILE), config.to_string()).unwrap();
+        };
+        for (topology, argument) in [
+            (None, "Local"),
+            (Some("local"), "Local"),
+            (Some("lan"), "LanHost"),
+        ] {
+            write(topology);
+            let config = Config::read(&profile).unwrap();
+            assert_eq!(config.topology.launcher_arg().unwrap(), argument);
+            assert!(Config::read_optional(&profile).unwrap().is_some());
+        }
+        write(Some("off"));
+        assert!(Config::read_optional(&profile).unwrap().is_none());
+        assert!(Config::read(&profile).unwrap_err().contains("disabled"));
+
+        fs::remove_file(profile.join(CONFIG_FILE)).unwrap();
+        fs::remove_dir(profile).unwrap();
+    }
+
+    #[test]
+    fn accepts_legacy_architect_developer_link_keys() {
         let legacy: Link = serde_json::from_value(json!({
             "roomId": uuid(1),
             "questionId": uuid(2),
@@ -926,9 +993,6 @@ mod tests {
         assert!(written.get("masterId").is_some());
         assert!(written.get("slaveId").is_some());
         assert!(written.get("architectId").is_none());
-        assert_eq!(Topology::Local.launcher_arg().unwrap(), "Local");
-        assert_eq!(Topology::Lan.launcher_arg().unwrap(), "LanHost");
-        assert!(Topology::Off.launcher_arg().is_err());
     }
 
     #[test]

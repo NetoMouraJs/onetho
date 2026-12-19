@@ -319,7 +319,7 @@ mod windows {
 
         #[test]
         fn codex_uses_an_inline_launch_override_with_literal_windows_paths() {
-            let args = connector("architect").codex_args();
+            let args = connector("master").codex_args();
             assert_eq!(args[0], "-c");
             let parsed = args[1].parse::<DocumentMut>().unwrap();
             let server = &parsed["mcp_servers"]["openagentlink"];
@@ -329,17 +329,17 @@ mod windows {
             );
             let values = server["args"].as_array().unwrap();
             assert_eq!(values.get(1).and_then(Value::as_str), Some(r"C:\Pilot Hub"));
-            assert_eq!(values.get(2).and_then(Value::as_str), Some("architect"));
+            assert_eq!(values.get(2).and_then(Value::as_str), Some("master"));
         }
 
         #[test]
         fn grok_preserves_other_servers_and_clears_the_managed_entry() {
             let original = "# Existing configuration\n[mcp_servers.onetho]\ncommand = \"onetho\"\n";
-            let added = update_grok(original, Some(connector("developer")))
+            let added = update_grok(original, Some(connector("slave")))
                 .unwrap()
                 .unwrap();
             assert!(added.contains(MANAGED));
-            assert!(update_grok(&added, Some(connector("developer")))
+            assert!(update_grok(&added, Some(connector("slave")))
                 .unwrap()
                 .is_none());
             let removed = update_grok(&added, None).unwrap().unwrap();
@@ -349,7 +349,7 @@ mod windows {
         #[test]
         fn grok_does_not_replace_or_remove_an_unmanaged_connector() {
             let personal = "[mcp_servers.openagentlink]\ncommand = \"my-connector\"\n";
-            assert!(update_grok(personal, Some(connector("developer"))).is_err());
+            assert!(update_grok(personal, Some(connector("slave"))).is_err());
             assert!(update_grok(personal, None).unwrap().is_none());
         }
     }
