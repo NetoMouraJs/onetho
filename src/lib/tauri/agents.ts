@@ -87,6 +87,11 @@ export async function agentCanvasMirror(): Promise<string | null> {
   return invoke<string | null>('agent_canvas_mirror')
 }
 
+/** Asks the main window, which owns the subagent canvas, to drop these finished nodes. */
+export async function requestAgentCanvasRemoval(ids: string[]): Promise<void> {
+  await invoke('request_agent_canvas_removal', { ids })
+}
+
 /**
  * Writes the `[hooks]` block that reports this Codex terminal's own subagents back to Alethe,
  * tagged with `plannerId` (agent_events.rs). Codex has no http hook handler, so this points its

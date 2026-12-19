@@ -1,7 +1,10 @@
 import { cleanup, fireEvent, renderHook } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { suspendKeybindings } from '../lib/keybindingSuspension'
+import { customAgentTab } from '../lib/projectCustomAgents'
+import { EMPTY_PROJECTS_FILE, type TerminalCreationPreset } from '../lib/types'
+import { useProjectsStore } from '../stores/projectsStore'
 import { useUiStore } from '../stores/uiStore'
 import { useKeybindings } from './useKeybindings'
 
@@ -23,5 +26,107 @@ describe('plugin keybinding suspension', () => {
     }
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(useUiStore.getState().openModal).toBeNull()
+  })
+})
+
+describe('repeating the last session', () => {
+  const store = () => useProjectsStore.getState()
+  const realCreate = store().createAgentTerminal
+  const create = vi.fn(realCreate)
+
+  beforeEach(() => {
+    create.mockClear()
+    useProjectsStore.setState({
+      ...structuredClone(EMPTY_PROJECTS_FILE),
+      hydrated: false,
+      createAgentTerminal: create,
+    })
+  })
+  afterEach(() => useProjectsStore.setState({ createAgentTerminal: realCreate }))
+
+  function setup(preset: (projectId: string) => TerminalCreationPreset) {
+    const used = store().createProject({ name: 'Used', defaultCwd: 'D:/used' })
+    const other = store().createProject({ name: 'Other', defaultCwd: 'D:/other' })
+    store().setPreferences({ lastTerminalCreation: preset(used.id) })
+    renderHook(() => useKeybindings())
+    return { used, other }
+  }
+  const repeatIn = (projectId: string) => {
+    store().setActiveProjectOnly(projectId)
+    fireEvent.keyDown(window, { key: 't', ctrlKey: true, altKey: true })
+  }
+  const customPreset =
+    (command: string) =>
+    (projectId: string): TerminalCreationPreset => ({
+      projectId,
+      name: 'Opus',
+      cwd: 'D:/used',
+      firstTab: { ...customAgentTab({ id: 'a1', command })!, cwd: 'D:/used' },
+    })
+
+  it('repeats a custom agent in its own project', () => {
+    const { used } = setup(customPreset('claude --model opus'))
+    repeatIn(used.id)
+
+    expect(create).toHaveBeenCalledExactlyOnceWith(used.id, {
+      name: 'Opus',
+      cwd: 'D:/used',
+      firstTab: {
+        type: 'claude',
+        extraArgs: ['--model', 'opus'],
+        customLaunch: { agentId: 'a1' },
+        cwd: 'D:/used',
+      },
+    })
+    expect(useUiStore.getState().openModal).toBeNull()
+  })
+
+  it('leaves the folder of the project alone', async () => {
+    const { used } = setup((projectId) => {
+      const preset = customPreset('claude --model opus')(projectId)
+      return { ...preset, cwd: 'D:/opus', firstTab: { ...preset.firstTab, cwd: 'D:/opus' } }
+    })
+    repeatIn(used.id)
+
+    await vi.waitFor(() => expect(store().projects[0].terminals).toHaveLength(1))
+    expect(store().projects[0]).toMatchObject({
+      defaultCwd: 'D:/used',
+      terminals: [{ cwd: 'D:/opus' }],
+    })
+  })
+
+  it('opens the dialog instead of running the command in another project', () => {
+    const { other } = setup(customPreset('claude --model opus'))
+    repeatIn(other.id)
+
+    expect(create).not.toHaveBeenCalled()
+    expect(useUiStore.getState()).toMatchObject({
+      openModal: 'newTerminal',
+      modalContext: { projectId: other.id },
+    })
+  })
+
+  it('goes to the conversation when it is already open', async () => {
+    const { used } = setup(customPreset('claude --continue'))
+    repeatIn(used.id)
+    await vi.waitFor(() => expect(store().projects[0].terminals).toHaveLength(1))
+    repeatIn(used.id)
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(useUiStore.getState().activeTerminal?.terminalId).toBe(
+      store().projects[0].terminals[0].id,
+    )
+  })
+
+  it('repeats a preset saved by an older version in any project, as before', () => {
+    const preset = {
+      name: 'Claude Code',
+      cwd: 'D:/used',
+      firstTab: { type: 'claude' as const, cwd: 'D:/used', extraArgs: ['--resume', 'x'] },
+    }
+    const { other } = setup(() => preset)
+    repeatIn(other.id)
+
+    expect(create).toHaveBeenCalledExactlyOnceWith(other.id, preset)
   })
 })

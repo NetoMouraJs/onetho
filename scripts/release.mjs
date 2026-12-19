@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 /**
- * Version bump + commit + tag + push. Does NOT publish installers.
+ * Opens a release branch with the new version, or tags a release already merged into main.
+ * Does NOT publish installers. The branch flow is in docs/fork/BRANCHES.md.
  *
  * Keeps the five sources of the version in sync:
  *   package.json · package-lock.json · src-tauri/tauri.conf.json · src-tauri/Cargo.toml ·
  *   src-tauri/Cargo.lock (alethe entry)
+ *
+ * The branch it runs on decides what it opens:
+ *   dev  -> release/<version>
+ *   main -> hotfix/<version>, or release/<version> for `final`
  *
  * Usage:
  *   npm run release            # patch:  1.2.0 -> 1.2.1
@@ -14,6 +19,7 @@
  *   npm run release rc         # next release candidate: 1.2.0-rc01 -> 1.2.0-rc02 (from 1.2.0: 1.2.1-rc01)
  *   npm run release final      # release candidate to final: 1.2.0-rc02 -> 1.2.0
  *   npm run release 1.3.0-rc01 # explicit release candidate
+ *   npm run release tag        # on main, after the merge: tag the version it holds
  *   npm run release -- --dry-run   # show what it would do, without writing or pushing
  *
  * Refuses to run when the in-app What's New panel has no notes for the new version (a release
@@ -57,6 +63,20 @@ if (dirty) fail(`Working tree is dirty. Commit or discard before releasing:\n${d
 const VERSION = String.raw`\d+\.\d+\.\d+(?:-rc\d{2})?`
 const rcLabel = (n) => `rc${String(n).padStart(2, '0')}`
 
+// The branch has to be the current dev or main: the release is cut from what is on origin.
+const branch = sh('git rev-parse --abbrev-ref HEAD')
+if (branch !== 'dev' && branch !== 'main') {
+  fail(`Releases start from dev, hotfixes and tags from main. You are on "${branch}".`)
+}
+// Explicit refspecs: a single-branch clone does not track dev on its own.
+sh(
+  'git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main +refs/heads/dev:refs/remotes/origin/dev',
+)
+if (sh('git rev-parse HEAD') !== sh(`git rev-parse origin/${branch}`)) {
+  fail(`${branch} is not at origin/${branch}. Pull or push before releasing.`)
+}
+const onRemote = (ref) => sh(`git ls-remote origin ${ref}`) !== ''
+
 // 2) Current version (source: package.json).
 const pkgRaw = readFileSync(PKG, 'utf8')
 const cur = pkgRaw.match(/"version":\s*"(\d+)\.(\d+)\.(\d+)(?:-rc(\d{2}))?"/)
@@ -65,6 +85,18 @@ const [major, minor, patch] = cur.slice(1, 4).map(Number)
 const rc = cur[4] ? Number(cur[4]) : null
 const base = `${major}.${minor}.${patch}`
 const current = rc ? `${base}-${rcLabel(rc)}` : base
+
+if (bumpArg === 'tag') {
+  if (branch !== 'main') fail('Tags are created on main, once the release branch is merged.')
+  const tag = `v${current}`
+  if (onRemote(`refs/tags/${tag}`)) fail(`${tag} already exists: main holds no new release.`)
+  run(`git tag -a ${tag} -m "${tag}"`)
+  run(`git push origin refs/tags/${tag}`)
+  console.log(`\n✓ ${tag} tagged and pushed. Now merge main back into dev.`)
+  console.log(`  To publish the installers: npm run release:publish -- ${tag}`)
+  if (dryRun) console.log('\n(dry-run: nothing was written or pushed)')
+  process.exit(0)
+}
 
 // 3) Next version.
 let next
@@ -77,13 +109,24 @@ else if (bumpArg === 'rc') {
   next = rc ? `${base}-${rcLabel(rc + 1)}` : `${major}.${minor}.${patch + 1}-${rcLabel(1)}`
 } else if (bumpArg === 'final') {
   if (!rc) fail(`${current} is not a release candidate`)
+  // Work merged into dev since the candidate has not been tried in an installed build.
+  if (branch !== 'main') fail('The final version starts from main, where the last candidate is.')
   next = base
 } else fail(`Invalid bump: "${bumpArg}". Use: patch | minor | major | rc | final | X.Y.Z[-rcNN]`)
 // A release candidate shows the notes of the version it leads to.
 const notesVersion = next.replace(/-rc\d{2}$/, '')
 
-const tag = `v${next}`
-console.log(`\n  ${current}  →  ${next}   (tag ${tag})\n`)
+const target = `${branch === 'main' && bumpArg !== 'final' ? 'hotfix' : 'release'}/${next}`
+if (branch === 'dev') {
+  try {
+    sh('git merge-base --is-ancestor origin/main HEAD')
+  } catch {
+    fail('dev does not contain main. Merge main back into dev before opening a release.')
+  }
+}
+if (onRemote(`refs/heads/${target}`)) fail(`${target} already exists on origin.`)
+if (onRemote(`refs/tags/v${next}`)) fail(`v${next} is already tagged.`)
+console.log(`\n  ${current}  →  ${next}   (branch ${target})\n`)
 
 // 4) The What's New panel is curated by hand, so a version stamped without notes ships a panel
 //    that stops at the previous release (1.6.0 and 1.7.0 both did). Checked before anything is
@@ -128,16 +171,14 @@ if (existsSync(LOCK)) {
   toAdd.push(LOCK)
 }
 
-// 6) Commit + annotated tag + push (commit and tag), without triggering a release.
-const branch = sh('git rev-parse --abbrev-ref HEAD')
+// 6) Branch + commit + push. The tag waits for the merge into main.
+run(`git switch -c ${target}`)
 run(`git add ${toAdd.join(' ')}`)
-run(`git commit -m "chore(release): ${tag}"`)
-run(`git tag -a ${tag} -m "${tag}"`)
-run(`git push origin ${branch}`)
-run(`git push origin ${tag}`)
+run(`git commit -m "chore(release): v${next}"`)
+run(`git push -u origin ${target}`)
 
-console.log(`\n✓ ${tag} committed, tagged and pushed (branch ${branch}).`)
-console.log('  This did NOT publish installers — it only stamped the version in git.')
-console.log('  To publish the release: npm run release:publish')
+console.log(`\n✓ ${target} opened from ${branch} and pushed. Only fixes go into it from now on.`)
+console.log('  Next: build and try the installer, open the pull request to main, then, on main:')
+console.log('  npm run release tag')
 if (dryRun) console.log('\n(dry-run: nothing was written or pushed)')
 console.log('')

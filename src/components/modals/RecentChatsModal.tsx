@@ -175,6 +175,7 @@ export function RecentChatsModal() {
         cwd: tab.cwd || cwd,
         extraArgs: extraArgsFor(agent),
         runtimeProfile: tab.runtimeProfile,
+        customLaunch: tab.type === agent ? tab.customLaunch : undefined,
       })
       closeModal()
     } catch (err) {

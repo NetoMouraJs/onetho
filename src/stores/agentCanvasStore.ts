@@ -148,6 +148,8 @@ type AgentCanvasState = {
 
   ingest: (raw: AgentHookPayload) => void
   select: (id: string | null) => void
+  /** Drops nodes that are no longer running; ids of running or unknown nodes are ignored. */
+  remove: (ids: readonly string[]) => void
   clear: () => void
 }
 
@@ -559,6 +561,21 @@ export const useAgentCanvasStore = create<AgentCanvasState>((set, get) => ({
     if (id && !get().nodes.some((n) => n.id === id)) return
     set({ selectedId: id })
   },
+
+  remove: (ids) =>
+    set((s) => {
+      const removed = new Set(
+        s.nodes.filter((n) => n.status !== 'running' && ids.includes(n.id)).map((n) => n.id),
+      )
+      if (removed.size === 0) return s
+      return {
+        nodes: s.nodes.filter((n) => !removed.has(n.id)),
+        selectedId: s.selectedId && removed.has(s.selectedId) ? null : s.selectedId,
+        incarnations: Object.fromEntries(
+          Object.entries(s.incarnations).filter(([, nodeId]) => !removed.has(nodeId)),
+        ),
+      }
+    }),
 
   clear: () =>
     set({

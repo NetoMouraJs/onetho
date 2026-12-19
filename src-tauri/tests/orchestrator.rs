@@ -998,12 +998,21 @@ fn answering_is_refused_when_nothing_is_waiting() {
         "oc_delegate",
         json!({ "tasks": ["work"], "cwd": dir.to_string_lossy() }),
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "running",
+        Duration::from_secs(5),
+    ));
+    assert_eq!(job_field(&core, "job-01", "pendingApproval"), Value::Null);
 
     let refused = core
         .answer("job-01", "accept")
         .expect_err("nothing to answer");
-    assert!(refused.contains("not waiting"), "got: {refused}");
+    assert_eq!(
+        refused,
+        "answer is not supported for codex jobs in state running"
+    );
 
     let unknown = core.answer("job-99", "accept").expect_err("no such job");
     assert!(unknown.contains("unknown job"), "got: {unknown}");
@@ -1011,6 +1020,7 @@ fn answering_is_refused_when_nothing_is_waiting() {
     let bad = core.answer("job-01", "maybe").expect_err("not a decision");
     assert!(bad.contains("decision must be"), "got: {bad}");
 
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

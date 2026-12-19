@@ -3203,38 +3203,16 @@ impl Core {
         activity::Hub::set_observer(&self.activity, observer);
     }
 
-    /// Links an idle Codex rollout session to a new board job without starting a turn (#18).
+    /// Links an idle Codex session to a new board job without starting a turn (#18).
     /// The first `oc_send` resumes the same `threadId` through the normal revive path.
+    /// The caller finds the session on disk and passes the folder it belongs to.
     pub fn attach_codex_session(
         &self,
         session_id: &str,
-        project_cwd: &str,
+        session_cwd: &str,
         label: Option<&str>,
         planner_id: Option<&str>,
     ) -> Result<Value, String> {
-        let session_id = session_id.trim();
-        if session_id.is_empty() {
-            return Err("sessionId is required".into());
-        }
-        let project_cwd = crate::provider_common::normalize_cwd(project_cwd);
-        if project_cwd.is_empty() {
-            return Err("cwd is required".into());
-        }
-
-        let path = crate::codex_sessions::find_codex_session_file(session_id)
-            .ok_or_else(|| format!("Codex session {session_id} was not found under CODEX_HOME"))?;
-        let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
-        let session = crate::codex_sessions::parse_codex_session(&path, &metadata)
-            .ok_or_else(|| format!("Codex session {session_id} could not be read"))?;
-
-        let scope = crate::codex_sessions::codex_provider_scope(&project_cwd)
-            .ok_or_else(|| "Could not resolve the Codex sessions folder for this project".to_string())?;
-        if scope.normalize(&session.cwd) != scope.match_key() {
-            return Err(
-                "That Codex session belongs to a different project folder than this board".into(),
-            );
-        }
-
         let label = label
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -3281,7 +3259,7 @@ impl Core {
                 spec,
                 rules_name: None,
                 playbook: None,
-                cwd: session.cwd.clone(),
+                cwd: session_cwd.to_string(),
                 status: STATUS_ATTACHED.to_string(),
                 thread_id: Some(session_id.to_string()),
                 active_turn_id: None,
@@ -7149,130 +7127,20 @@ mod lifecycle_tests {
 #[cfg(test)]
 mod attach_codex_tests {
     use super::*;
-    use std::ffi::OsString;
-    use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
 
-    static ATTACH_ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    struct EnvGuard {
-        key: &'static str,
-        previous: Option<OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: Option<&str>) -> Self {
-            let previous = std::env::var_os(key);
-            match value {
-                Some(v) => std::env::set_var(key, v),
-                None => std::env::remove_var(key),
-            }
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.previous {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-
-    fn write_session(codex_home: &Path, session_id: &str, cwd: &str) -> PathBuf {
-        let dir = codex_home
-            .join("sessions")
-            .join("2099")
-            .join("12")
-            .join("31");
-        fs::create_dir_all(&dir).expect("session dir");
-        let path = dir.join(format!("rollout-2099-12-31T00-00-00-{session_id}.jsonl"));
-        let line = serde_json::json!({
-            "type": "session_meta",
-            "payload": {
-                "id": session_id,
-                "cwd": cwd,
-                "originator": "codex-tui",
-                "source": "cli",
-                "timestamp": "2099-12-31T00:00:00.000Z"
-            }
-        });
-        fs::write(&path, format!("{line}\n")).expect("session file");
-        path
-    }
-
-    #[test]
-    fn attach_rejects_an_empty_session_id() {
-        let core = Core::default();
-        let error = core
-            .attach_codex_session("", "/tmp/project", None, None)
-            .expect_err("empty id");
-        assert_eq!(error, "sessionId is required");
-    }
-
-    #[test]
-    fn attach_rejects_an_empty_cwd() {
-        let core = Core::default();
-        let error = core
-            .attach_codex_session("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "  ", None, None)
-            .expect_err("empty cwd");
-        assert_eq!(error, "cwd is required");
-    }
-
-    #[test]
-    fn attach_rejects_a_missing_session() {
-        let _lock = ATTACH_ENV_LOCK.lock().expect("env lock");
-        crate::codex_sessions::reset_codex_session_file_cache();
-        let home = std::env::temp_dir().join(format!(
-            "alethe-attach-missing-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&home);
-        fs::create_dir_all(home.join("sessions")).expect("codex home");
-        let _codex_home = EnvGuard::set("CODEX_HOME", Some(home.to_str().expect("utf-8")));
-
-        let core = Core::default();
-        let error = core
-            .attach_codex_session(
-                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-                home.to_str().expect("utf-8"),
-                None,
-                None,
-            )
-            .expect_err("missing session");
-        assert!(
-            error.contains("was not found"),
-            "unexpected error: {error}"
-        );
-        let _ = fs::remove_dir_all(&home);
-    }
+    const SESSION_ID: &str = "cccccccc-dddd-eeee-ffff-000000000001";
 
     #[test]
     fn attach_creates_an_attached_job_with_the_same_thread_id() {
-        let _lock = ATTACH_ENV_LOCK.lock().expect("env lock");
-        crate::codex_sessions::reset_codex_session_file_cache();
-        let home = std::env::temp_dir().join(format!(
-            "alethe-attach-ok-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&home);
-        let project = home.join("project");
-        fs::create_dir_all(&project).expect("project");
-        let cwd = project.to_string_lossy().replace('\\', "/");
-        let session_id = "cccccccc-dddd-eeee-ffff-000000000001";
-        write_session(&home, session_id, &cwd);
-        let _codex_home = EnvGuard::set("CODEX_HOME", Some(home.to_str().expect("utf-8")));
-
         let core = Core::default();
         let snapshot = core
-            .attach_codex_session(session_id, &cwd, Some("Review thread"), Some("planner-1"))
+            .attach_codex_session(SESSION_ID, "C:/project", Some("Review thread"), Some("planner-1"))
             .expect("attach");
 
         assert_eq!(snapshot["agent"], json!("codex"));
         assert_eq!(snapshot["status"], json!(STATUS_ATTACHED));
-        assert_eq!(snapshot["threadId"], json!(session_id));
+        assert_eq!(snapshot["threadId"], json!(SESSION_ID));
+        assert_eq!(snapshot["cwd"], json!("C:/project"));
         assert_eq!(snapshot["plannerId"], json!("planner-1"));
         assert_eq!(snapshot["spec"], json!("Review thread"));
         assert_eq!(snapshot["runLabel"], json!("Review thread"));
@@ -7296,14 +7164,19 @@ mod attach_codex_tests {
             guard(&core.inner).jobs.values().next().map(|job| job.status.as_str()),
             Some(STATUS_ATTACHED)
         );
+    }
 
+    #[test]
+    fn attach_refuses_a_session_that_is_already_attached() {
+        let core = Core::default();
+        core.attach_codex_session(SESSION_ID, "C:/project", None, None)
+            .expect("attach");
         let again = core
-            .attach_codex_session(session_id, &cwd, None, None)
+            .attach_codex_session(SESSION_ID, "C:/project", None, None)
             .expect_err("duplicate");
         assert!(
             again.contains("already attached"),
             "unexpected error: {again}"
         );
-        let _ = fs::remove_dir_all(&home);
     }
 }

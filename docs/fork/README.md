@@ -10,7 +10,7 @@ its own file here and a line in this index.
 
 - [`CHANGELOG.md`](CHANGELOG.md) — Onetho's releases, each with the upstream code it is built on.
 - [`RELEASES.md`](RELEASES.md) — milestones, release candidates, final versions and the local build.
-- [`BRANCHES.md`](BRANCHES.md) — `dev` vs `main`, feature vs bugfix PRs, and branch naming.
+- [`BRANCHES.md`](BRANCHES.md) — GitFlow as Onetho uses it: which branch each change starts from and goes to, and branch naming.
 - [`BUILD_CACHE.md`](BUILD_CACHE.md) — the two shared Cargo targets (Normal + buildTest); no per-worktree `target/`.
 - [Orchestration board interactions](ORCHESTRATION_BOARD.md) — card controls, terminal navigation and preview updates.
 - [OpenAgentLink integration pilot](OPENAGENTLINK_PILOT.md) — design, implementation phases and acceptance checks.
@@ -50,7 +50,7 @@ Translated texts are **not** edited: `translate()` (`src/lib/i18n/index.ts`) swa
 
 Each version has a GitHub milestone with the issues to close before it is tagged; every installer
 built on the way is a release candidate (`X.Y.Z-rcNN`, `npm run release rc`), and the final one is
-tagged `vX.Y.Z` (`npm run release final`). The whole process, with the local build, is in
+`X.Y.Z` (`npm run release final`). Each has its own `release/` branch and is tagged on `main`. The whole process, with the local build, is in
 [`RELEASES.md`](RELEASES.md).
 
 ## Syncing with upstream
@@ -61,6 +61,7 @@ git remote add upstream https://github.com/Kc1t/alethe-agents.git
 git remote set-url --push upstream no-push  # never push to upstream by accident
 git config rerere.enabled true              # remembers resolutions of repeated conflicts
 git fetch upstream
+git switch -c sync/upstream-X.Y.Z dev       # the PR goes into dev
 git merge upstream/main                     # merge, not rebase (public fork)
 ```
 

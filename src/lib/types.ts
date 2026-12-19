@@ -240,6 +240,17 @@ export type SubTab = {
   runtimeProfile?: AgentRuntimeProfile
   /** Route this agent's API traffic through the local 9router proxy. */
   useRouter9?: boolean
+  /** Set on tabs opened from a project custom agent; its arguments are in `extraArgs`. */
+  customLaunch?: TabCustomLaunch
+}
+
+/** Copied from the custom agent on creation, so editing or deleting it leaves open tabs alone. */
+export type TabCustomLaunch = {
+  agentId: string
+  /** Binary that a tab with no agent session (type `shell`) runs instead of a shell. */
+  command?: string
+  /** Path the user typed for the agent's CLI. `type` still decides the session behavior. */
+  launcherPath?: string
 }
 
 export type SessionTitle = {
@@ -430,6 +441,15 @@ export type ProjectGrid = {
   gridLayoutHistory?: GridLayoutHistoryEntry[]
 }
 
+/** A command saved in one project and offered only there. */
+export type ProjectCustomAgent = {
+  id: string
+  label: string
+  /** Full command line as typed by the user. */
+  command: string
+  cwd?: string
+}
+
 export type Project = {
   grids?: ProjectGrid[]
   activeGridId?: string
@@ -495,6 +515,8 @@ export type Project = {
   toolingManifest?: ToolingManifest
   pendingRelocation?: { originalPath: string }
   localOverrides?: ProjectOverrideGroup[]
+  /** Local to this machine: never synced, since session ids and folders are not portable. */
+  customAgents?: ProjectCustomAgent[]
 }
 
 export type ProjectOverrideGroup = 'agents' | 'tooling'
@@ -588,15 +610,19 @@ export type WorkspaceHistoryEntry = {
 }
 
 export type TerminalCreationPreset = {
+  /** Set when a project custom agent was used, since only that project offers it. */
+  projectId?: string
   name: string
   cwd: string
   firstTab: {
     type: AgentType
+    name?: string
     cwd: string
     extraArgs?: string[]
     runAsAdmin?: boolean
     runtimeProfile?: AgentRuntimeProfile
     useRouter9?: boolean
+    customLaunch?: TabCustomLaunch
   }
 }
 
@@ -1070,7 +1096,14 @@ export const DEFAULT_PREFERENCES: Preferences = {
   spotifyClientId: '',
   spotifyClientSecret: '',
   discordRichPresenceEnabled: false,
-  usageAccess: { claude: false, codex: false, antigravity: false, kimi: false, grok: false, openrouter: false },
+  usageAccess: {
+    claude: false,
+    codex: false,
+    antigravity: false,
+    kimi: false,
+    grok: false,
+    openrouter: false,
+  },
   usageShowClaude: true,
   usageShowCodex: true,
   usageShowAntigravity: true,

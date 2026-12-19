@@ -178,3 +178,52 @@ describe('end of turn reconciliation', () => {
     expect(node('a24fd0f1f6c372afb')?.status).toBe('running')
   })
 })
+
+// A finished card can be taken off the board (#110).
+describe('remove', () => {
+  const start = (id: string) =>
+    ingest({
+      hook_event_name: 'SubagentStart',
+      plannerId: 'pty-1',
+      agent_id: id,
+      agent_type: 'Explore',
+    })
+  const stop = (id: string) =>
+    ingest({ hook_event_name: 'SubagentStop', plannerId: 'pty-1', agent_id: id })
+  const ids = () => useAgentCanvasStore.getState().nodes.map((node) => node.id)
+
+  it('drops the finished nodes it is given and keeps the running ones', () => {
+    for (const id of ['first', 'second', 'going']) start(id)
+    stop('first')
+    stop('second')
+    useAgentCanvasStore.getState().select('first')
+
+    useAgentCanvasStore.getState().remove(['first', 'going', 'unknown'])
+    expect(ids()).toEqual(['second', 'going'])
+    expect(useAgentCanvasStore.getState().selectedId).toBeNull()
+  })
+
+  it('does not bring a removed node back when its stop arrives again', () => {
+    start('first')
+    stop('first')
+    useAgentCanvasStore.getState().remove(['first'])
+    stop('first')
+    expect(ids()).toEqual([])
+  })
+
+  it('forgets the incarnations of a removed teammate', () => {
+    ingest({
+      hook_event_name: 'PreToolUse',
+      plannerId: 'pty-1',
+      tool_name: 'Agent',
+      tool_input: { name: 'ana', team_name: 'docs', prompt: 'Write' },
+    })
+    ingest({ hook_event_name: 'SubagentStart', agent_id: 'turn-1', agent_type: 'ana' })
+    ingest({ hook_event_name: 'TeammateIdle', teammate_name: 'ana' })
+    expect(useAgentCanvasStore.getState().incarnations).toEqual({ 'turn-1': 'teammate:ana' })
+
+    useAgentCanvasStore.getState().remove(['teammate:ana'])
+    expect(ids()).toEqual([])
+    expect(useAgentCanvasStore.getState().incarnations).toEqual({})
+  })
+})

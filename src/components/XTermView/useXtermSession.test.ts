@@ -146,6 +146,7 @@ vi.mock('../../lib/tauri', async (importOriginal) => ({
     }
   }),
   findCliLauncher: vi.fn(async () => 'claude'),
+  createCursorChat: vi.fn(async () => 'minted-chat'),
   claudeSessionExists: vi.fn(async () => true),
   snapshotCodexSessions: vi.fn(async () => []),
   agentHooksSettingsPath: vi.fn(async () => 'hooks.json'),
@@ -710,5 +711,105 @@ describe('fullscreen terminal lifecycle', () => {
 
     expect(terminal.scrollLines).not.toHaveBeenCalled()
     expect(terminal.writes.join('')).not.toContain('\x1b[?1049l')
+  })
+})
+
+describe('project custom agent launch', () => {
+  const uuid = '11111111-1111-4111-8111-111111111111'
+  const spawned = () => vi.mocked(tauri.spawnPty).mock.calls[0][0]
+
+  function customPane(overrides: Partial<ReturnType<typeof params>>): ReturnType<typeof params> {
+    return {
+      ...params(),
+      sessionId: undefined,
+      customLaunch: { agentId: 'a1' },
+      ...overrides,
+    }
+  }
+
+  async function launch(input: ReturnType<typeof params>) {
+    renderHook(() => useXtermSession(input))
+    await waitFor(() => expect(input.setBootPhase).toHaveBeenCalledWith('ready'))
+  }
+
+  it('opens the typed conversation and hands its id to the tab', async () => {
+    const input = customPane({ extraArgs: ['--resume', uuid, '--model', 'opus'] })
+    await launch(input)
+
+    expect(spawned().extraArgs?.slice(0, 4)).toEqual(['--resume', uuid, '--model', 'opus'])
+    expect(spawned().extraArgs).not.toContain('--session-id')
+    expect(input.onSessionIdRef.current).toHaveBeenCalledWith(uuid)
+  })
+
+  it('adopts the conversation of a typed --continue from the hook', async () => {
+    const input = customPane({ extraArgs: ['--continue'] })
+    await launch(input)
+
+    expect(input.onSessionIdRef.current).not.toHaveBeenCalled()
+    act(() => emit('continued-chat'))
+    expect(input.onSessionIdRef.current).toHaveBeenLastCalledWith('continued-chat')
+  })
+
+  it('follows the tab conversation once it has one', async () => {
+    await launch(
+      customPane({
+        sessionId: 'own-chat',
+        extraArgs: ['--continue', '--fork-session', '--verbose'],
+      }),
+    )
+
+    const args = spawned().extraArgs ?? []
+    expect(args.slice(0, 2)).toEqual(['--resume', 'own-chat'])
+    expect(args).toContain('--verbose')
+    expect(args).not.toContain('--continue')
+    expect(args).not.toContain('--fork-session')
+  })
+
+  it('starts fresh, without the typed session, when the tab conversation is gone', async () => {
+    vi.mocked(tauri.claudeSessionExists).mockResolvedValueOnce(false)
+    await launch(customPane({ sessionId: uuid, extraArgs: ['--resume', uuid] }))
+
+    expect(spawned().extraArgs).toContain('--session-id')
+    expect(spawned().extraArgs).not.toContain('--resume')
+  })
+
+  it('does not create a Cursor chat when the command already picks one', async () => {
+    await launch(customPane({ command: 'cursor', extraArgs: ['--continue'] }))
+
+    expect(tauri.createCursorChat).not.toHaveBeenCalled()
+    expect(spawned().extraArgs).toContain('--continue')
+    expect(spawned().extraArgs).not.toContain('--resume')
+  })
+
+  it('runs a plain command without sessions, hooks or the shell from Preferences', async () => {
+    const { preferences } = useProjectsStore.getState()
+    useProjectsStore.setState({ preferences: { ...preferences, shellPath: 'C:/pwsh.exe' } })
+    vi.mocked(tauri.findCliLauncher).mockResolvedValueOnce('C:/node/npm.cmd')
+    await launch(
+      customPane({
+        command: null,
+        extraArgs: ['run', 'dev'],
+        runAsAdmin: true,
+        customLaunch: { agentId: 'a1', command: 'npm' },
+      }),
+    )
+
+    expect(tauri.findCliLauncher).toHaveBeenCalledWith('npm')
+    expect(spawned()).toMatchObject({
+      command: 'npm',
+      launcherOverride: 'C:/node/npm.cmd',
+      extraArgs: ['run', 'dev'],
+      runAsAdmin: false,
+    })
+    expect(peekSession('tab-0')).toBeNull()
+  })
+
+  it('warns instead of opening a shell when the command is not found', async () => {
+    vi.mocked(tauri.findCliLauncher).mockResolvedValueOnce(null)
+    const input = customPane({ command: null, customLaunch: { agentId: 'a1', command: 'nope' } })
+    renderHook(() => useXtermSession(input))
+
+    await waitFor(() => expect(input.setCommandNotFound).toHaveBeenCalledWith('nope'))
+    expect(tauri.spawnPty).not.toHaveBeenCalled()
   })
 })
