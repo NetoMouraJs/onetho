@@ -97,26 +97,7 @@ mod windows {
                     "The requested role is not provisioned in the OpenAgentLink Hub.".into(),
                 );
             }
-            let relative = diagnosis.launcher.connector;
-            if relative.as_os_str().is_empty()
-                || !relative
-                    .components()
-                    .all(|part| matches!(part, std::path::Component::Normal(_)))
-            {
-                return Err("Invalid OpenAgentLink connector path.".into());
-            }
-            let install_root = config
-                .launcher_path
-                .parent()
-                .and_then(|parent| parent.canonicalize().ok())
-                .ok_or("The OpenAgentLink installation was not found.")?;
-            let bridge = install_root
-                .join(relative)
-                .canonicalize()
-                .map_err(|_| "The installed OpenAgentLink connector was not found.")?;
-            if !bridge.starts_with(&install_root) || !bridge.is_file() {
-                return Err("The installed OpenAgentLink connector was not found.".into());
-            }
+            let bridge = connector_script(&config.launcher_path, &diagnosis.launcher.connector)?;
             let current_dir = std::env::current_dir()
                 .map_err(|_| "Could not resolve the working directory for Node.js.")?;
             let node = which::which_in(
@@ -149,6 +130,30 @@ mod windows {
             table.insert("args", Item::Value(Value::Array(self.args)));
             table
         }
+    }
+
+    /// Resolves the connector inside the OpenAgentLink installation next to the launcher.
+    fn connector_script(launcher_path: &Path, relative: &Path) -> Result<PathBuf, String> {
+        if relative.as_os_str().is_empty()
+            || !relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err("Invalid OpenAgentLink connector path.".into());
+        }
+        let install_root = launcher_path
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok())
+            .ok_or("The OpenAgentLink installation was not found.")?;
+        let bridge = install_root
+            .join(relative)
+            .canonicalize()
+            .map_err(|_| "The installed OpenAgentLink connector was not found.")?;
+        if !bridge.starts_with(&install_root) || !bridge.is_file() {
+            return Err("The installed OpenAgentLink connector was not found.".into());
+        }
+        // Node.js cannot load a script from a verbatim (`\\?\`) path.
+        Ok(crate::cli_launch::strip_verbatim_prefix(bridge))
     }
 
     fn managed(table: &Table) -> bool {
@@ -315,6 +320,33 @@ mod windows {
                 command: r"C:\Program Files\nodejs\node.exe".into(),
                 args,
             }
+        }
+
+        #[test]
+        fn connector_script_is_a_plain_path_inside_the_installation() {
+            let root = std::env::temp_dir().join(format!(
+                "onetho-oal-connector-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            let install = root.join("install");
+            fs::create_dir_all(install.join("standalone")).unwrap();
+            fs::write(install.join("standalone").join("project-connector.mjs"), "").unwrap();
+            fs::write(root.join("outside.mjs"), "").unwrap();
+            let launcher = install.join("OpenAgentLink.ps1");
+
+            let script =
+                connector_script(&launcher, Path::new("standalone/project-connector.mjs")).unwrap();
+            let text = script.to_string_lossy();
+            assert!(!text.starts_with(r"\\?\"), "verbatim prefix leaked: {text}");
+            assert!(script.is_file());
+            assert!(text.ends_with(r"standalone\project-connector.mjs"));
+
+            assert!(connector_script(&launcher, Path::new("../outside.mjs")).is_err());
+            assert!(connector_script(&launcher, Path::new("")).is_err());
+            assert!(connector_script(&launcher, Path::new("standalone/missing.mjs")).is_err());
+            let _ = fs::remove_dir_all(&root);
         }
 
         #[test]
