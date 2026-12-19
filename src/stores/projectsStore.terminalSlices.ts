@@ -3,6 +3,7 @@ import { nanoid } from 'nanoid'
 
 import { getLocale, translate } from '../lib/i18n'
 import { activeProjectGrid, projectGridContainer } from '../lib/projectGrids'
+import { hasSessionArgs } from '../lib/sessionLaunch'
 import {
   clearTerminalPtyIds,
   collectTerminalPtyIds,
@@ -116,9 +117,13 @@ export function createTerminalsSlice({
       const state = get()
       const project = state.projects.find((p) => p.id === projectId)
       args = { ...args, gridId: args.gridId }
-      const wantsIsolation = Boolean(project?.autoWorktree) && !isShellAgentType(args.firstTab.type)
+      const { type, extraArgs, customLaunch } = args.firstTab
+      // A conversation the user named only exists in the folder where it started.
+      const opensTypedSession = Boolean(customLaunch) && hasSessionArgs(type, extraArgs ?? [])
+      const wantsIsolation =
+        Boolean(project?.autoWorktree) && !isShellAgentType(type) && !opensTypedSession
       if (project && wantsIsolation) {
-        // worktree_provision resolve a raiz de verdade via `--git-common-dir`
+        // worktree_provision resolves the real root through `--git-common-dir`.
 
         const repo =
           getProjectRepoRoot(project) ||

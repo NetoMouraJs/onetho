@@ -4,15 +4,17 @@ import { preparePtyRuntimeLaunch } from './agentRuntimeAdapter'
 import { aiMemoryTerminalArgs } from './aiMemoryLaunch'
 import { claudeLaunchExtras, plannerLabelFor, recordClaudeLaunch } from './claudeMcpConfigs'
 import { openAgentLinkTerminalArgs } from './openAgentLinkLaunch'
+import { resolveCustomLaunchTarget } from './projectCustomAgents'
 import { ptyLaunchTarget } from './ptyLaunchTarget'
-import { type AgentLaunch, buildAgentLaunch } from './sessionLaunch'
+import { type AgentLaunch, buildAgentLaunch, buildCustomAgentLaunch } from './sessionLaunch'
 import {
   codexMcpConfigWrite,
   cursorMcpConfigWrite,
+  findCliLauncher,
   grokMcpConfigWrite,
   restartPty,
 } from './tauri'
-import type { AgentRuntimeProfile, AgentType } from './types'
+import type { AgentRuntimeProfile, AgentType, TabCustomLaunch } from './types'
 
 /**
  * Replaces the process in a pane's pty with a fresh launch of its agent. Every relaunch goes
@@ -28,6 +30,7 @@ export async function relaunchAgentPty({
   cwd,
   graphifyRepo,
   runAsAdmin,
+  customLaunch,
 }: {
   ptyId: string
   agent: AgentType
@@ -37,6 +40,7 @@ export async function relaunchAgentPty({
   cwd?: string
   graphifyRepo?: string | null
   runAsAdmin?: boolean
+  customLaunch?: TabCustomLaunch
 }): Promise<AgentLaunch> {
   const prepared = preparePtyRuntimeLaunch(agent, runtimeProfile, extraArgs ?? [], undefined, {
     claudeFullscreen: useProjectsStore.getState().preferences.claudeFullscreen,
@@ -64,7 +68,8 @@ export async function relaunchAgentPty({
       ? [...prepared.args, '--approve-mcps']
       : prepared.args
 
-  const launch = buildAgentLaunch(
+  const buildLaunch = customLaunch ? buildCustomAgentLaunch : buildAgentLaunch
+  const launch = buildLaunch(
     agent,
     launchArgs,
     sessionId,
@@ -72,17 +77,20 @@ export async function relaunchAgentPty({
     extras?.mcpConfigPaths,
     extras?.hooksSettingsPath,
   )
+  const customTarget = await resolveCustomLaunchTarget(agent, customLaunch, findCliLauncher)
+  const { command, launcherOverride } = customTarget ?? ptyLaunchTarget(agent)
   useTerminalsStore.getState().beginRestart(ptyId)
   await restartPty({
     id: ptyId,
     cols: 80,
     rows: 24,
     // A plain shell tab has no CLI and restarts on the shell chosen in Preferences, if any.
-    ...ptyLaunchTarget(agent),
+    command,
+    launcherOverride,
     cwd: cwd || undefined,
     // Codex's `-c` overrides are root options, so they go before any subcommand (`resume`).
     extraArgs: [...memoryArgs, ...openAgentLinkArgs, ...launch.args],
-    runAsAdmin: agent === 'shell' && runAsAdmin,
+    runAsAdmin: agent === 'shell' && !customTarget && runAsAdmin,
     env: { ...(prepared.env ?? {}), ALETHE_PLANNER: ptyId },
   })
   if (extras) recordClaudeLaunch(ptyId, extras.orchestrator)

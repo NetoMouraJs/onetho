@@ -10,6 +10,7 @@ import type {
   LayoutMode,
   Project,
   SubTab,
+  TabCustomLaunch,
   Terminal,
   WorkspaceContainer,
   WorkspaceRecentTab,
@@ -63,6 +64,7 @@ export function makeDefaultTerminal(args: {
     runtimeProfile?: AgentRuntimeProfile
     useRouter9?: boolean
     ptyId?: string
+    customLaunch?: TabCustomLaunch
   }
   worktreeAgentId?: string
   gsdSyncViewer?: boolean
@@ -97,6 +99,7 @@ export function makeDefaultTerminal(args: {
         handoff: args.firstTab.handoff,
         runtimeProfile: args.firstTab.runtimeProfile,
         useRouter9: args.firstTab.useRouter9,
+        customLaunch: args.firstTab.customLaunch,
       },
     ],
   }

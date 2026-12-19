@@ -494,6 +494,7 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
         cwd: activeTab.cwd,
         graphifyRepo: graphifyRepoOf(project, term.cwd),
         runAsAdmin: activeTab.runAsAdmin,
+        customLaunch: activeTab.customLaunch,
       })
       window.dispatchEvent(
         new CustomEvent('alethe:terminal-resize-request', { detail: { ptyId: activeTab.ptyId } }),

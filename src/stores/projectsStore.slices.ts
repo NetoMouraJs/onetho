@@ -71,6 +71,7 @@ export function createSubTabsSlice({ updateTerminal, updateSubTab }: SliceCtx): 
         runAsAdmin: args.runAsAdmin,
         handoff: args.handoff,
         runtimeProfile: args.runtimeProfile,
+        customLaunch: args.customLaunch,
       }
       updateTerminal(projectId, terminalId, (t) => ({
         ...t,

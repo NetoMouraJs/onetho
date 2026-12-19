@@ -6,6 +6,20 @@ export type AgentLaunch = {
   createdSession: boolean
 }
 
+/** Flags that name a conversation, by agent. Each one takes a value. */
+const SESSION_VALUE_FLAGS = {
+  claude: new Set(['--resume', '-r', '--session-id']),
+  opencode: new Set(['--session', '-s']),
+  antigravity: new Set(['--conversation']),
+  grok: new Set(['--resume', '-r', '--session-id', '-s']),
+  codewhale: new Set(['--resume', '-r']),
+  cursor: new Set(['--resume']),
+} satisfies Record<string, ReadonlySet<string>>
+
+function sessionValueFlags(agent: AgentType): ReadonlySet<string> {
+  return (SESSION_VALUE_FLAGS as Partial<Record<string, ReadonlySet<string>>>)[agent] ?? new Set()
+}
+
 function stripFlagWithValue(args: string[], flags: ReadonlySet<string>): string[] {
   const clean: string[] = []
   for (let index = 0; index < args.length; index++) {
@@ -19,7 +33,7 @@ function stripFlagWithValue(args: string[], flags: ReadonlySet<string>): string[
 }
 
 function stripClaudeSessionArgs(args: string[]): string[] {
-  return stripFlagWithValue(args, new Set(['--resume', '-r', '--session-id'])).filter(
+  return stripFlagWithValue(args, SESSION_VALUE_FLAGS.claude).filter(
     (arg) => arg !== '--continue' && arg !== '-c',
   )
 }
@@ -32,19 +46,19 @@ function stripCodexSessionArgs(args: string[]): string[] {
 }
 
 function stripOpenCodeSessionArgs(args: string[]): string[] {
-  return stripFlagWithValue(args, new Set(['--session', '-s'])).filter(
+  return stripFlagWithValue(args, SESSION_VALUE_FLAGS.opencode).filter(
     (arg) => arg !== '--continue' && arg !== '-c' && arg !== '--resume',
   )
 }
 
 function stripAntigravitySessionArgs(args: string[]): string[] {
-  return stripFlagWithValue(args, new Set(['--conversation'])).filter(
+  return stripFlagWithValue(args, SESSION_VALUE_FLAGS.antigravity).filter(
     (arg) => arg !== '--continue' && arg !== '-c',
   )
 }
 
 function stripGrokSessionArgs(args: string[]): string[] {
-  return stripFlagWithValue(args, new Set(['--resume', '-r', '--session-id', '-s'])).filter(
+  return stripFlagWithValue(args, SESSION_VALUE_FLAGS.grok).filter(
     (arg) => arg !== '--continue' && arg !== '-c',
   )
 }
@@ -54,19 +68,94 @@ function stripCodewhaleSessionArgs(args: string[]): string[] {
   if (args[0] === 'resume') {
     const rest = args.slice(1)
     if (rest[0] === '--last' || (rest[0] && !rest[0].startsWith('-'))) rest.shift()
-    return stripFlagWithValue(rest, new Set(['--resume', '-r'])).filter(
+    return stripFlagWithValue(rest, SESSION_VALUE_FLAGS.codewhale).filter(
       (arg) => arg !== '--continue' && arg !== '-c',
     )
   }
-  return stripFlagWithValue(args, new Set(['--resume', '-r'])).filter(
+  return stripFlagWithValue(args, SESSION_VALUE_FLAGS.codewhale).filter(
     (arg) => arg !== '--continue' && arg !== '-c',
   )
 }
 
 function stripCursorSessionArgs(args: string[]): string[] {
-  return stripFlagWithValue(args, new Set(['--resume'])).filter(
+  return stripFlagWithValue(args, SESSION_VALUE_FLAGS.cursor).filter(
     (arg) => arg !== '--continue' && !arg.startsWith('--resume='),
   )
+}
+
+const STRIP_BY_AGENT: Partial<Record<string, (args: string[]) => string[]>> = {
+  claude: stripClaudeSessionArgs,
+  opencode: stripOpenCodeSessionArgs,
+  antigravity: stripAntigravitySessionArgs,
+  grok: stripGrokSessionArgs,
+  codewhale: stripCodewhaleSessionArgs,
+  cursor: stripCursorSessionArgs,
+}
+
+/**
+ * Claude flags with an optional value that also resume a conversation. Kept out of
+ * `SESSION_VALUE_FLAGS` so that built-in tabs, which share it, launch as before.
+ */
+const CLAUDE_TYPED_SESSION_FLAGS: readonly string[] = ['--from-pr', '--teleport']
+
+const FORK_FLAGS: ReadonlySet<string> = new Set(['--fork-session', '--fork'])
+const CODEX_SESSION_SUBCOMMANDS: ReadonlySet<string> = new Set(['resume', 'fork'])
+/** Options that Codex accepts only under `resume` and `fork`. */
+const CODEX_SESSION_FLAGS: ReadonlySet<string> = new Set([
+  '--last',
+  '--all',
+  '--include-non-interactive',
+])
+const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+/** Typed by the user, the subcommand may follow root options (`codex --model x resume <id>`). */
+function stripTypedCodexSessionArgs(args: string[]): string[] {
+  const index = args.findIndex((arg) => CODEX_SESSION_SUBCOMMANDS.has(arg))
+  if (index === -1) return args
+  const rest = args.slice(index + 1)
+  const namesSession = rest.some((arg) => arg === '--last' || UUID_RE.test(arg))
+  const clean = rest.filter((arg) => !CODEX_SESSION_FLAGS.has(arg) && !UUID_RE.test(arg))
+  // Without an id, the first positional is the session's name; otherwise it is a prompt.
+  if (!namesSession && clean[0] && !clean[0].startsWith('-')) clean.shift()
+  return [...args.slice(0, index), ...clean]
+}
+
+/**
+ * Removes every argument that picks a conversation from a command the user typed. On top of the
+ * agent's own `strip…`, it covers `--flag=value`, a flag whose optional value is missing, and forks.
+ */
+export function stripSessionArgs(agent: AgentType, args: readonly string[]): string[] {
+  if (agent === 'codex') return stripTypedCodexSessionArgs([...args])
+  const strip = STRIP_BY_AGENT[agent]
+  if (!strip) return [...args]
+  const flags = new Set([
+    ...sessionValueFlags(agent),
+    ...(agent === 'claude' ? CLAUDE_TYPED_SESSION_FLAGS : []),
+  ])
+  const withoutFlags = args.filter((arg, index) => {
+    if (FORK_FLAGS.has(arg) || flags.has(arg.split('=')[0])) return false
+    // A value is optional: what follows the flag is its value only when it is not another option.
+    return index === 0 || !flags.has(args[index - 1]) || arg.startsWith('-')
+  })
+  return strip(withoutFlags)
+}
+
+export function hasSessionArgs(agent: AgentType, args: readonly string[]): boolean {
+  return stripSessionArgs(agent, args).length !== args.length
+}
+
+export function forksSession(args: readonly string[]): boolean {
+  return args.some((arg) => FORK_FLAGS.has(arg))
+}
+
+/** The conversation `--resume <uuid>` reopens, when the arguments alone settle it. */
+function resumedSessionId(agent: AgentType, args: readonly string[]): string | undefined {
+  if (!sessionValueFlags(agent).has('--resume') || forksSession(args)) return undefined
+  const candidates = args.map((arg, index) => {
+    if (arg === '--resume' || arg === '-r') return args[index + 1]
+    return arg.startsWith('--resume=') ? arg.slice('--resume='.length) : undefined
+  })
+  return candidates.find((value) => value !== undefined && UUID_RE.test(value))
 }
 
 /** Claude's per-launch flags for its MCP servers and hooks settings. */
@@ -177,4 +266,34 @@ export function buildAgentLaunch(
   }
 
   return { args: [...baseArgs], sessionId: undefined, createdSession: false }
+}
+
+/**
+ * `buildAgentLaunch` for a tab opened from a project custom agent. Until the tab has a conversation
+ * the user's session arguments win, untouched; from then on the tab follows its own.
+ */
+export function buildCustomAgentLaunch(
+  agent: AgentType,
+  baseArgs: readonly string[] = [],
+  sessionId?: string,
+  createUuid?: () => string,
+  mcpConfigPaths?: readonly string[],
+  hooksSettingsPath?: string,
+): AgentLaunch {
+  if (!sessionId && hasSessionArgs(agent, baseArgs)) {
+    return {
+      // Last, because `--mcp-config` takes several values and would swallow a prompt after it.
+      args: [...baseArgs, ...claudeLaunchFlags(mcpConfigPaths, hooksSettingsPath)],
+      sessionId: resumedSessionId(agent, baseArgs),
+      createdSession: false,
+    }
+  }
+  return buildAgentLaunch(
+    agent,
+    stripSessionArgs(agent, baseArgs),
+    sessionId,
+    createUuid,
+    mcpConfigPaths,
+    hooksSettingsPath,
+  )
 }

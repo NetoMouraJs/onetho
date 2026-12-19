@@ -1,0 +1,219 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { relaunchAgentPty } from '../lib/agentRelaunch'
+import { customAgentTab } from '../lib/projectCustomAgents'
+import { worktreeProvision } from '../lib/tauri'
+import { EMPTY_PROJECTS_FILE, type Project, type SubTab } from '../lib/types'
+import { useProjectsStore } from './projectsStore'
+import { migrate } from './projectsStore.migrations'
+
+vi.mock('../lib/agentRelaunch', () => ({ relaunchAgentPty: vi.fn(async () => ({ args: [] })) }))
+vi.mock('../lib/tauri', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/tauri')>()),
+  worktreeProvision: vi.fn(async () => ({ path: 'D:/worktree' })),
+  gitInit: vi.fn(async () => undefined),
+}))
+
+const UUID = '11111111-1111-4111-8111-111111111111'
+const store = () => useProjectsStore.getState()
+const projectById = (id: string) => store().projects.find((project) => project.id === id)!
+
+beforeEach(() => {
+  vi.mocked(relaunchAgentPty).mockClear()
+  vi.mocked(worktreeProvision).mockClear()
+  useProjectsStore.setState({ ...structuredClone(EMPTY_PROJECTS_FILE), hydrated: false })
+})
+
+/** A project with one custom agent and a tab opened from it. */
+function projectWithTab(command = `claude --resume ${UUID} --model opus`) {
+  const project = store().createProject({ name: 'Repo', defaultCwd: 'D:/repo' })
+  const agent = store().addProjectCustomAgent(project.id, { label: 'Opus', command })!
+  const terminal = store().createTerminal(project.id, {
+    name: 'Opus',
+    cwd: 'D:/repo',
+    firstTab: { cwd: 'D:/repo', ...customAgentTab(agent)! },
+  })
+  return { project, agent, terminal }
+}
+
+describe('project custom agents in the store', () => {
+  it('adds an agent to one project only', () => {
+    const other = store().createProject({ name: 'Other' })
+    const { project, agent } = projectWithTab()
+
+    expect(projectById(project.id).customAgents).toEqual([agent])
+    expect(projectById(other.id)).not.toHaveProperty('customAgents')
+  })
+
+  it('refuses an invalid entry, on creation and on edit', () => {
+    const { project, agent } = projectWithTab()
+
+    expect(store().addProjectCustomAgent(project.id, { label: 'X', command: 'a | b' })).toBeNull()
+    expect(store().addProjectCustomAgent('gone', { label: 'X', command: 'claude' })).toBeNull()
+    expect(store().updateProjectCustomAgent(project.id, agent.id, { label: ' ' })).toBe(false)
+    expect(projectById(project.id).customAgents).toEqual([agent])
+  })
+
+  it('duplicates an agent next to the original, under its own id', () => {
+    const { project, agent } = projectWithTab()
+    const last = store().addProjectCustomAgent(project.id, { label: 'Dev', command: 'npm run dev' })
+
+    const copy = store().duplicateProjectCustomAgent(project.id, agent.id)!
+
+    expect(copy).toEqual({ ...agent, id: copy.id, label: 'Opus (2)' })
+    expect(copy.id).not.toBe(agent.id)
+    expect(projectById(project.id).customAgents).toEqual([agent, copy, last])
+  })
+
+  it('leaves open tabs alone when the agent is edited and deleted', () => {
+    const { project, agent } = projectWithTab()
+    const before = projectById(project.id).terminals
+
+    expect(
+      store().updateProjectCustomAgent(project.id, agent.id, {
+        command: 'codex',
+        cwd: 'D:/elsewhere',
+      }),
+    ).toBe(true)
+    expect(projectById(project.id).customAgents).toEqual([
+      { ...agent, command: 'codex', cwd: 'D:/elsewhere' },
+    ])
+    expect(projectById(project.id).terminals).toEqual(before)
+
+    store().removeProjectCustomAgent(project.id, agent.id)
+    expect(projectById(project.id).customAgents).toEqual([])
+    expect(projectById(project.id).terminals).toEqual(before)
+  })
+
+  it('copies the launch into every kind of new tab', async () => {
+    const { project, agent, terminal } = projectWithTab('claude agents --cwd .')
+    const tab = customAgentTab(agent)!
+    const expected = { agentId: agent.id, command: 'claude' }
+
+    const subTab = store().createSubTab(project.id, terminal.id, { cwd: 'D:/repo', ...tab })
+    const created = await store().createAgentTerminal(project.id, {
+      name: 'Agents',
+      cwd: 'D:/repo',
+      firstTab: { cwd: 'D:/repo', ...tab },
+    })
+
+    expect(terminal.tabs[0].customLaunch).toEqual(expected)
+    expect(subTab.customLaunch).toEqual(expected)
+    expect(created.tabs[0].customLaunch).toEqual(expected)
+  })
+
+  it('forgets the typed session when the tab moves to another folder', async () => {
+    const { project, agent, terminal } = projectWithTab()
+    store().setSubTabPtyId(project.id, terminal.id, terminal.activeTabId, 'pty-1')
+
+    const result = await store().relocateMergeAgentTerminal(project.id, terminal.id, {
+      keepSession: false,
+    })
+
+    expect(result).toEqual({ ok: true })
+    expect(relaunchAgentPty).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extraArgs: ['--model', 'opus'],
+        cwd: 'D:/worktree',
+        customLaunch: { agentId: agent.id },
+      }),
+    )
+    // Stored too, so that the next restart does not bring the old conversation back.
+    expect(projectById(project.id).terminals[0].tabs[0]).toMatchObject({
+      extraArgs: ['--model', 'opus'],
+      cwd: 'D:/worktree',
+      sessionId: undefined,
+    })
+  })
+})
+
+describe('a new session in a project with automatic worktrees', () => {
+  async function open(tab: Pick<SubTab, 'type' | 'extraArgs' | 'customLaunch'>) {
+    const project = store().createProject({ name: 'Repo', defaultCwd: 'D:/repo' })
+    store().setAutoWorktree(project.id, true)
+    return store().createAgentTerminal(project.id, {
+      name: 'Claude',
+      cwd: 'D:/repo',
+      firstTab: { cwd: 'D:/repo', ...tab },
+    })
+  }
+  const custom = (command: string) => customAgentTab({ id: 'a1', command })!
+
+  it.each([
+    `claude --resume ${UUID}`,
+    'claude --continue',
+    'claude --from-pr 12',
+    'codex resume --last',
+  ])('opens %j in the folder where its conversation lives', async (command) => {
+    const terminal = await open(custom(command))
+
+    expect(worktreeProvision).not.toHaveBeenCalled()
+    expect(terminal.worktreeAgentId).toBeUndefined()
+    expect(terminal).toMatchObject({ cwd: 'D:/repo', tabs: [{ cwd: 'D:/repo' }] })
+  })
+
+  it.each([
+    ['a custom agent that starts its own conversation', custom('claude --model opus')],
+    // Only a custom tab honors typed session arguments, so a built-in one is isolated anyway.
+    ['a built-in agent', { type: 'claude', extraArgs: ['--resume', UUID] }],
+  ])('still isolates %s', async (_name, tab) => {
+    const terminal = await open(tab)
+
+    expect(worktreeProvision).toHaveBeenCalledTimes(1)
+    expect(terminal.worktreeAgentId).toBeTruthy()
+    expect(terminal).toMatchObject({ cwd: 'D:/worktree', tabs: [{ cwd: 'D:/worktree' }] })
+  })
+})
+
+describe('importing a project file', () => {
+  const importProject = (extra: Record<string, unknown>) => {
+    const source = store().createProject({ name: 'Source' })
+    const imported = store().importProjectFromFile({ ...source, ...extra } as Project)
+    return projectById(imported.id)
+  }
+
+  it('cleans the custom agents right away', () => {
+    const good = { id: 'a1', label: 'Opus', command: 'claude --model opus' }
+    const bad = { id: 'a2', label: 'Bad', command: 'a & b' }
+    expect(importProject({ customAgents: [good, bad] }).customAgents).toEqual([good])
+  })
+
+  it('adds nothing to a file without the field', () => {
+    expect(importProject({})).not.toHaveProperty('customAgents')
+  })
+})
+
+describe('loading project custom agents', () => {
+  const load = (project: Record<string, unknown>) =>
+    migrate({
+      ...structuredClone(EMPTY_PROJECTS_FILE),
+      projects: [{ id: 'p1', name: 'Repo', groupId: null, terminals: [], ...project }],
+    }).projects[0]
+
+  it('adds nothing to a project saved without the field', () => {
+    expect(load({})).not.toHaveProperty('customAgents')
+  })
+
+  it('cleans invalid entries on every load', () => {
+    const good = { id: 'a1', label: 'Opus', command: 'claude --model opus' }
+    const bad = { id: 'a2', label: 'Bad', command: 'a & b' }
+    expect(load({ customAgents: [good, bad, 'x'] }).customAgents).toEqual([good])
+    expect(load({ customAgents: 'broken' }).customAgents).toEqual([])
+  })
+})
+
+describe('syncing a project from another machine', () => {
+  it('keeps the local custom agents', () => {
+    const { project, agent } = projectWithTab()
+
+    store().applyProjectMergePlan({
+      updates: [{ id: project.id, patch: { name: 'Renamed elsewhere' } }],
+      creates: [],
+    })
+
+    expect(projectById(project.id)).toMatchObject({
+      name: 'Renamed elsewhere',
+      customAgents: [agent],
+    })
+  })
+})
