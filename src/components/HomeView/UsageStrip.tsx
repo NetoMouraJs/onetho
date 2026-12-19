@@ -753,9 +753,7 @@ function GrokCard({ usage }: { usage: GrokUsage | null }) {
   }, [nextRequestAt])
   const now = Date.now()
   const rateLimited =
-    (usage?.status === 'rate_limited' || usage?.rate_limited) &&
-    retryAt !== null &&
-    retryAt > now
+    (usage?.status === 'rate_limited' || usage?.rate_limited) && retryAt !== null && retryAt > now
   const retryHint = rateLimited ? t('widget.usageRetryAt', { time: formatClock(retryAt) }) : null
   const refreshBlockedTitle =
     nextRequestAt > now ? t('widget.usageRetryAt', { time: formatClock(nextRequestAt) }) : null
@@ -799,9 +797,7 @@ function GrokCard({ usage }: { usage: GrokUsage | null }) {
         {head}
         <div className={styles.usageEmpty}>
           <span className={styles.usageEmptyTitle}>{emptyTitle}</span>
-          <span className={styles.usageEmptyHint}>
-            {retryHint ?? t('widget.grokUsageHint')}
-          </span>
+          <span className={styles.usageEmptyHint}>{retryHint ?? t('widget.grokUsageHint')}</span>
         </div>
       </div>
     )

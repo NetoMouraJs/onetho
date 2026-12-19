@@ -42,13 +42,7 @@ import { useSidebarViews } from '../../lib/viewPlacement'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import {
-  AntigravityIcon,
-  ClaudeIcon,
-  CodexIcon,
-  GrokIcon,
-  KimiIcon,
-} from '../icons/AgentIcons'
+import { AntigravityIcon, ClaudeIcon, CodexIcon, GrokIcon, KimiIcon } from '../icons/AgentIcons'
 import { ContextMenu, type MenuItem } from '../ProjectSidebar/ContextMenu'
 import { NotificationHistory } from './NotificationHistory'
 import styles from './TitleBar.module.css'
