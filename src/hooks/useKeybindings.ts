@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { APP_SHELL_ID } from '../lib/appShell'
 import { getLocale, translate } from '../lib/i18n'
 import { keybindingsSuspended } from '../lib/keybindingSuspension'
+import { focusOpenConversation } from '../lib/openConversation'
 import {
   MAX_RECENT_PROJECT_TABS,
   selectActiveContainer,
@@ -100,11 +101,15 @@ export function useKeybindings() {
         const projects = useProjectsStore.getState()
         const project = selectActiveProject(projects)
         if (!project) return
-        const creation = projects.preferences.lastTerminalCreation
-        if (!creation) {
+        const preset = projects.preferences.lastTerminalCreation
+        const fromOtherProject =
+          preset?.firstTab.customLaunch !== undefined && preset.projectId !== project.id
+        if (!preset || fromOtherProject) {
           useUiStore.getState().openModal_('newTerminal', { projectId: project.id })
           return
         }
+        const { projectId: _projectId, ...creation } = preset
+        if (focusOpenConversation(project.id, creation.firstTab)) return
         void projects
           .createAgentTerminal(project.id, {
             ...creation,

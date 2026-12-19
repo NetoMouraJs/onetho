@@ -35,6 +35,18 @@ function project(overrides: Partial<Project> = {}): Project {
   }
 }
 
+it('never sends custom agents nor patches them from another machine', () => {
+  const customAgents = [{ id: 'a1', label: 'Opus', command: 'claude' }]
+  const local = project({ customAgents })
+  const sent = toSyncedProject(local, 'p1', WIN_HOME, HERE)
+  expect(sent).not.toHaveProperty('customAgents')
+
+  const remote = { ...sent, name: 'Renamed', customAgents: [] } as SyncedProject
+  expect(planProjectUpdates([local], { p1: sent }, { p1: remote }, {}, HERE.id)).toEqual([
+    { id: 'p1', patch: { name: 'Renamed' } },
+  ])
+})
+
 const synced = (overrides: Partial<SyncedProject> = {}): SyncedProject => ({
   id: 'p1',
   name: 'Alethe',

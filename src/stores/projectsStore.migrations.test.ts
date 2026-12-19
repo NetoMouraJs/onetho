@@ -331,7 +331,11 @@ describe('preference normalization', () => {
     expect(preferences.orchestration).toEqual({
       maxConcurrent: 16,
       defaultTimeoutSeconds: 900,
-      roles: [reviewer, writer, { ...writer, name: 'thinker', effort: 'high' }],
+      // A stored role without MCP access set is kept with it off.
+      roles: [reviewer, writer, { ...writer, name: 'thinker', effort: 'high' }].map((role) => ({
+        ...role,
+        allowMcp: false,
+      })),
       workerDisabledPlugins: [],
       routing: DEFAULT_PREFERENCES.orchestration.routing,
       skill: DEFAULT_PREFERENCES.orchestration.skill,

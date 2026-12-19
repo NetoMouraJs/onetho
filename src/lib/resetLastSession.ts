@@ -2,11 +2,13 @@ import { useProjectsStore } from '../stores/projectsStore'
 import { useTerminalsStore } from '../stores/terminalsStore'
 import { paneLaunchEnv } from './agentRuntimeAdapter'
 import { claudeLaunchExtras, graphifyRepoOf, recordClaudeLaunch } from './claudeMcpConfigs'
+import { resolveCustomLaunchTarget } from './projectCustomAgents'
 import { isSessionClaimed } from './sessionDiscovery'
-import { claudeLaunchFlags } from './sessionLaunch'
+import { claudeLaunchFlags, stripSessionArgs } from './sessionLaunch'
 import { conversationFields, getActiveSessions, saveSession } from './sessionResume'
 import { acquireSpawnSlot, releaseSpawnSlot } from './spawnQueue'
 import {
+  findCliLauncher,
   getPtyCwd,
   restartPty,
   snapshotAntigravitySessions,
@@ -14,7 +16,7 @@ import {
   snapshotCodexSessions,
   snapshotOpenCodeSessions,
 } from './tauri'
-import type { AgentType } from './types'
+import type { AgentType, TabCustomLaunch } from './types'
 
 const RESUMABLE: AgentType[] = ['claude', 'codex', 'cursor', 'opencode', 'antigravity']
 
@@ -124,6 +126,7 @@ type ResumeTarget = {
   agent: AgentType
   cwd: string
   extraArgs: string[]
+  customLaunch?: TabCustomLaunch
 }
 
 function collectLivePanes(): ResumeTarget[] {
@@ -144,6 +147,7 @@ function collectLivePanes(): ResumeTarget[] {
           agent: tab.type,
           cwd: (tab.cwd || terminal.cwd || '').trim(),
           extraArgs: tab.extraArgs ?? [],
+          customLaunch: tab.customLaunch,
         })
       }
     }
@@ -193,17 +197,26 @@ export async function resetLastSession(): Promise<ResetLastSessionResult> {
               graphifyRepo: graphifyRepoOf(project, cwd),
             })
           : undefined
+      const baseArgs = target.customLaunch
+        ? stripSessionArgs(target.agent, target.extraArgs)
+        : target.extraArgs
       const extraArgs = [
-        ...buildResumeArgs(target.agent, target.extraArgs, sessionId),
+        ...buildResumeArgs(target.agent, baseArgs, sessionId),
         ...claudeLaunchFlags(claudeExtras?.mcpConfigPaths, claudeExtras?.hooksSettingsPath),
       ]
 
+      const customTarget = await resolveCustomLaunchTarget(
+        target.agent,
+        target.customLaunch,
+        findCliLauncher,
+      )
       useTerminalsStore.getState().beginRestart(target.ptyId)
       await restartPty({
         id: target.ptyId,
         cols: 80,
         rows: 24,
-        command: target.agent,
+        command: customTarget?.command ?? target.agent,
+        launcherOverride: customTarget?.launcherOverride,
         cwd: cwd || undefined,
         extraArgs,
         env: paneLaunchEnv(target.agent, useProjectsStore.getState().preferences.claudeFullscreen, {

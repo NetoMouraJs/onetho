@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AgentNode } from '../stores/agentCanvasStore'
-import { nativeSubagentJobs } from './orchestratorSubagents'
+import { finishedSubagentIds, nativeSubagentJobs, subagentNodeId } from './orchestratorSubagents'
 import type { SessionCost } from './tauri'
 
 function node(partial: Partial<AgentNode> = {}): AgentNode {
@@ -57,5 +57,28 @@ describe('nativeSubagentJobs', () => {
 
     expect(job.tokens).toBeNull()
     expect(job.costUsd).toBeNull()
+  })
+})
+
+// Removing cards from the board (#110).
+describe('finished subagents', () => {
+  it('maps every kind of card back to its node', () => {
+    const nodes = ['agent-1', 'background:b1', 'teammate:ana'].map((id) => node({ id }))
+    expect(nativeSubagentJobs(nodes).map((job) => subagentNodeId(job.id))).toEqual([
+      'agent-1',
+      'background:b1',
+      'teammate:ana',
+    ])
+  })
+
+  it('finds only the finished nodes of one planner', () => {
+    const nodes = [
+      node({ id: 'done' }),
+      node({ id: 'going', status: 'running' }),
+      node({ id: 'other-planner', plannerId: 'pty-2' }),
+      node({ id: 'no-planner', plannerId: null }),
+    ]
+    expect(finishedSubagentIds(nodes, 'pty-1')).toEqual(['done'])
+    expect(finishedSubagentIds(nodes, null)).toEqual(['no-planner'])
   })
 })

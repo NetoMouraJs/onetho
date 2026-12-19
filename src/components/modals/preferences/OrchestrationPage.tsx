@@ -542,15 +542,12 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                       disabled={noEffort}
                       options={[
                         { value: '', label: t('prefs.orchestrationModelDefault') },
-                        ...(codex
-                          ? effortsOf(role.model)
-                          : noEffort
-                            ? []
-                            : CLAUDE_EFFORTS
-                        ).map((effort) => ({
-                          value: effort,
-                          label: effort,
-                        })),
+                        ...(codex ? effortsOf(role.model) : noEffort ? [] : CLAUDE_EFFORTS).map(
+                          (effort) => ({
+                            value: effort,
+                            label: effort,
+                          }),
+                        ),
                       ]}
                       onChange={(value) => saveRole(index, { effort: value || null })}
                     />

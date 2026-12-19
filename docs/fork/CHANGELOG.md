@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Custom agents per project (#111).** New session and New tab offer agents you save in a project,
+  each with its own command and folder; the gear next to the list edits, duplicates and deletes
+  them. If the conversation a command names is already open, you go to its tab. `Ctrl+Alt+T` repeats
+  a custom agent only in its own project.
 - **Attach existing Codex session (#18).** Board action links an idle project Codex session to a new
   `attached` job with the same `threadId`; first follow-up resumes that thread. Survives clear
   finished. No turn on attach, no invented tokens/cost, no Codex file rewrite; duplicate attach
@@ -62,6 +66,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - The orchestration MCP server is registered as `onetho`, and its tools use the `oc_` prefix (for
   example `onetho.oc_shell_output`). Calls that still use the `alethe_*` names keep working
   ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
+
+### Fixed
+
+- Cards of finished subagents can be removed from the orchestration board
+  ([#110](https://github.com/NetoMouraJs/onetho/issues/110)). Their right-click menu now offers
+  **Remove** and **Clear finished subagents**, also on a detached board.
 
 ## [0.1.0] - 2026-12-11
 

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { intlLocale, type Locale, type TFunction, useT } from '../../lib/i18n'
 import { resumeSessionInPane } from '../../lib/paneResume'
 import { type ClaudeSessionMeta, listClaudeSessions } from '../../lib/tauri'
-import { type AgentType } from '../../lib/types'
+import { type AgentType, type TabCustomLaunch } from '../../lib/types'
 import { useProjectsStore } from '../../stores/projectsStore'
 import styles from './ClaudeHistoryModal.module.css'
 import { Modal } from './Modal'
@@ -18,6 +18,7 @@ type Props = {
   cwd: string
   agentType: AgentType
   extraArgs?: string[]
+  customLaunch?: TabCustomLaunch
 }
 
 function formatRelative(ms: number, t: TFunction, language: Locale): string {
@@ -46,6 +47,7 @@ export function ClaudeHistoryModal({
   cwd,
   agentType,
   extraArgs,
+  customLaunch,
 }: Props) {
   const t = useT()
   const language = useProjectsStore((s) => s.preferences.language)
@@ -87,6 +89,7 @@ export function ClaudeHistoryModal({
         sessionId,
         cwd,
         extraArgs,
+        customLaunch,
       })
       onClose()
     } catch (err) {

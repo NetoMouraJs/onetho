@@ -707,6 +707,7 @@ export const TerminalPane = memo(function TerminalPane({
                 command={activeTab.type === 'shell' ? null : activeTab.type}
                 cwd={activeTab.cwd || null}
                 extraArgs={runtimeExtraArgs}
+                customLaunch={activeTab.customLaunch}
                 runAsAdmin={activeTab.type === 'shell' && activeTab.runAsAdmin}
                 initialInput={activeTab.initialInput}
                 runtimeProfile={activeTab.runtimeProfile}

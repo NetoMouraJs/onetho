@@ -352,6 +352,7 @@ pub fn run() {
             agent_events::agent_hooks_token,
             agent_events::set_agent_canvas_mirror,
             agent_events::agent_canvas_mirror,
+            agent_events::request_agent_canvas_removal,
             agent_events::agent_permission_decide,
             agent_events::voice_set_targets,
             agent_events::agent_voice_hooked_ptys,
