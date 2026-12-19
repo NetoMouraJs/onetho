@@ -9,7 +9,7 @@ line (from `0.1.0`); upstream's versions never carry over.
 |---|---|---|
 | Issue | One per fix or change, in English: Symptom / Cause / Fix / Verification (or Goal / Steps for larger work), ending with `Backlog: ON-NN` | GitHub issues of `NetoMouraJs/onetho` |
 | Milestone | One per version (`0.1.0`, `0.2.0`…), holding every issue that has to be closed before the version is tagged | GitHub milestones |
-| Release candidate | Every installer built before the tag: `X.Y.Z-rc01`, `X.Y.Z-rc02`… (two digits), each with its tag `vX.Y.Z-rcNN` | `npm run release rc` |
+| Release candidate | Every version delivered before the final one: `X.Y.Z-rc01`, `X.Y.Z-rc02`… (two digits), each with its branch `release/X.Y.Z-rcNN` and its tag `vX.Y.Z-rcNN` | `npm run release rc` |
 | Final version | `X.Y.Z`, tagged `vX.Y.Z`, built once the milestone is empty | `npm run release final` |
 | Release notes | What's New in the app and the fork changelog, both written for `X.Y.Z` (candidates show the notes of the version they lead to) | `src/lib/forkChangelog.ts`, `docs/fork/CHANGELOG.md` |
 
@@ -37,17 +37,17 @@ An issue that slips to a later version moves to that version's milestone.
 - Commit messages follow the repository's format (`fix(scope): …`, `chore(fork): …`) and name the
   issue: `Closes #N` when the commit finishes it, `Refs #N` when more is to come. After the push, the
   issue lists the commit in its timeline.
-- An issue is closed as completed once the change is checked in an installed build, with a comment
-  naming the commit.
+- Work goes into `dev` ([BRANCHES.md](BRANCHES.md)). `Closes #N` closes the issue when the release
+  that carries the commit reaches `main`, after it was tried in an installed build.
 
-## 3. Cut a release candidate
+## 3. Deliver a release candidate
 
-Whenever there is something to try in an installed build:
+When `dev` holds what the candidate should deliver:
 
-1. Make sure the version has notes. `src/lib/forkChangelog.ts` needs an entry for `X.Y.Z` (with its
-   upstream base, see below) and its `whatsNew.fork.vXYZ.note*` keys in every locale under
-   `src/lib/i18n/messages/`; `docs/fork/CHANGELOG.md` gets the same release. Commit them first.
-2. Stamp the candidate, on a clean `main`:
+1. **Notes.** `src/lib/forkChangelog.ts` needs an entry for `X.Y.Z` (with its upstream base, see
+   below) and its `whatsNew.fork.vXYZ.note*` keys in every locale under `src/lib/i18n/messages/`;
+   `docs/fork/CHANGELOG.md` gets the same release. Commit them to `dev` first.
+2. **Open the release branch**, on a clean `dev` that matches `origin/dev`:
 
    ```powershell
    npm run release 0.2.0-rc01      # the first candidate of a version
@@ -55,13 +55,18 @@ Whenever there is something to try in an installed build:
    npm run release rc -- --dry-run # what it would do, without writing or pushing
    ```
 
-   It writes the version into the five places it lives (`package.json`, `package-lock.json`,
-   `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`), commits
-   `chore(release): vX.Y.Z-rcNN`, creates the annotated tag and **pushes `main` and the tag**. It
-   refuses to run with a dirty tree or without notes for `X.Y.Z`.
-3. Build the installer from that commit (see [Local build](#local-build)). The file name carries the
-   version: `Onetho_X.Y.Z-rcNN_x64-setup.exe`.
-4. Install it and check the issues it was cut for; close the ones that work.
+   It creates `release/X.Y.Z-rcNN`, writes the version into the five places it lives
+   (`package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
+   `src-tauri/Cargo.lock`), commits `chore(release): vX.Y.Z-rcNN` and **pushes that branch only**.
+3. **Build the installer** from the release branch (see [Local build](#local-build)). The file name
+   carries the version: `Onetho_X.Y.Z-rcNN_x64-setup.exe`.
+4. **Try it.** Fix what is wrong in the release branch and build again.
+5. **Merge into `main`** through a pull request, with a merge commit.
+6. **Tag it**, on an up-to-date `main`: `npm run release tag`.
+7. **Merge `main` back into `dev`** and delete the release branch. The tag keeps its history.
+
+An urgent fix to a delivered version follows the same steps from `main`: there, `npm run release rc`
+(or `patch`) opens `hotfix/<version>` instead.
 
 From an installed build back to its source: the version in Preferences → About gives the tag, and
 the tag gives the commit. From an issue forward: use the landed commit in its timeline to find the
@@ -77,10 +82,11 @@ actual RC unrecorded; a planned RC is not evidence of inclusion.
 When the milestone has no open issues left:
 
 ```powershell
-npm run release final    # X.Y.Z-rcNN -> X.Y.Z, commit, tag vX.Y.Z, push
+npm run release final    # on main: X.Y.Z-rcNN -> X.Y.Z, opens release/X.Y.Z
 ```
 
-Build the installer from the tag, then close the milestone (on GitHub, or
+It starts from `main`, where the last candidate is, so nothing untried gets in. Follow steps 3 to 7
+above, then close the milestone (on GitHub, or
 `gh api -X PATCH repos/NetoMouraJs/onetho/milestones/<number> -f state=closed`).
 
 Publishing the installers as a GitHub release with automatic updates (`npm run release:publish`)
