@@ -13,6 +13,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - Codex and Grok terminals with an OpenAgentLink role load the connector on Windows
   ([#126](https://github.com/NetoMouraJs/onetho/issues/126)). Its path was written in a form
   Node.js cannot open, so the agent started without the OpenAgentLink tools.
+- The Grok usage card shows your plan and how much of it you used
+  ([#128](https://github.com/NetoMouraJs/onetho/issues/128)). Onetho now asks the Grok CLI
+  (`grok usage --json`), which reads it with its own sign-in, and only falls back to reading the
+  usage service itself when the CLI cannot answer.
 
 ## [0.1.0] - 2026-12-19
 
