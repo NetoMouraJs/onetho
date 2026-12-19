@@ -10,6 +10,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Shared usage throttle (#14, first slice).** Claude and Grok usage reads share one request
+  throttle. Codex, Antigravity, Kimi, OpenRouter and a shared card shell remain follow-ups.
 - **Custom agents per project (#111).** New session and New tab offer agents you save in a project,
   each with its own command and folder; the gear next to the list edits, duplicates and deletes
   them. If the conversation a command names is already open, you go to its tab. `Ctrl+Alt+T` repeats
