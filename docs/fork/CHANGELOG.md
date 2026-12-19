@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- **Custom agents per project (#111).** New session and New tab offer agents you save in a project,
+  each with its own command and folder; the gear next to the list edits, duplicates and deletes
+  them. If the conversation a command names is already open, you go to its tab. `Ctrl+Alt+T` repeats
+  a custom agent only in its own project.
 - **Attach existing Codex session (#18).** Board action links an idle project Codex session to a new
   `attached` job with the same `threadId`; first follow-up resumes that thread. Survives clear
   finished. No turn on attach, no invented tokens/cost, no Codex file rewrite; duplicate attach

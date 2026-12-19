@@ -3,7 +3,7 @@ import { relaunchAgentPty } from './agentRelaunch'
 import { graphifyRepoOf } from './claudeMcpConfigs'
 import { registerSessionClaim, releaseSessionClaim } from './sessionDiscovery'
 import { saveSession } from './sessionResume'
-import type { AgentRuntimeProfile, AgentType } from './types'
+import type { AgentRuntimeProfile, AgentType, TabCustomLaunch } from './types'
 
 export type ResumeSessionInPaneParams = {
   agent: AgentType
@@ -15,6 +15,7 @@ export type ResumeSessionInPaneParams = {
   cwd: string
   extraArgs?: string[]
   runtimeProfile?: AgentRuntimeProfile
+  customLaunch?: TabCustomLaunch
 }
 
 /**
@@ -32,6 +33,7 @@ export async function resumeSessionInPane({
   cwd,
   extraArgs,
   runtimeProfile,
+  customLaunch,
 }: ResumeSessionInPaneParams): Promise<void> {
   releaseSessionClaim(tabId)
   releaseSessionClaim(ptyId)
@@ -46,6 +48,7 @@ export async function resumeSessionInPane({
     sessionId,
     cwd,
     graphifyRepo: graphifyRepoOf(project, terminal?.cwd),
+    customLaunch,
   })
 
   if (cwd) {

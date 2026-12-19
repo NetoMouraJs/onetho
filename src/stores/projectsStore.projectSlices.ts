@@ -2,6 +2,11 @@
 import { nanoid } from 'nanoid'
 
 import { getLocale, translate } from '../lib/i18n'
+import {
+  argsWithoutTypedSession,
+  duplicateLabel,
+  toProjectCustomAgent,
+} from '../lib/projectCustomAgents'
 import { normalizeProjectGrids } from '../lib/projectGrids'
 import {
   clearTerminalPtyIds,
@@ -13,7 +18,7 @@ import type { Group, Project } from '../lib/types'
 import { GROUP_COLORS } from '../lib/types'
 import { sanitizeWorkspaceSnapshot } from '../lib/workspaceNavigation'
 import type { ProjectsState } from './projectsStore'
-import { collectGroupProjectIds } from './projectsStore.migrations'
+import { collectGroupProjectIds, withCleanCustomAgents } from './projectsStore.migrations'
 import type { SliceCtx } from './projectsStore.slices'
 import { useUiStore } from './uiStore'
 
@@ -374,6 +379,10 @@ type ProjectsSlice = Pick<
   | 'setProjectIconUrl'
   | 'addMarkdownComment'
   | 'removeMarkdownComment'
+  | 'addProjectCustomAgent'
+  | 'updateProjectCustomAgent'
+  | 'duplicateProjectCustomAgent'
+  | 'removeProjectCustomAgent'
   | 'setWorktreeMode'
   | 'setValidationCommands'
   | 'setHealthCheckCommand'
@@ -454,7 +463,7 @@ export function createProjectsSlice({
 
     importProjectFromFile: (data, groupId = null) => {
       const project: Project = normalizeProjectGrids({
-        ...data,
+        ...withCleanCustomAgents(data),
         id: nanoid(),
         groupId,
         archived: false,
@@ -549,6 +558,49 @@ export function createProjectsSlice({
         markdownComments: (p.markdownComments ?? []).filter((comment) => comment.id !== commentId),
       })),
 
+    addProjectCustomAgent: (projectId, input) => {
+      const agent = toProjectCustomAgent(nanoid(), input)
+      if (!agent || !get().projects.some((p) => p.id === projectId)) return null
+      updateProject(projectId, (p) => ({ ...p, customAgents: [...(p.customAgents ?? []), agent] }))
+      return agent
+    },
+
+    updateProjectCustomAgent: (projectId, agentId, patch) => {
+      const project = get().projects.find((p) => p.id === projectId)
+      const current = project?.customAgents?.find((agent) => agent.id === agentId)
+      const next = current && toProjectCustomAgent(agentId, { ...current, ...patch })
+      if (!next) return false
+      updateProject(projectId, (p) => ({
+        ...p,
+        customAgents: p.customAgents?.map((agent) => (agent.id === agentId ? next : agent)),
+      }))
+      return true
+    },
+
+    duplicateProjectCustomAgent: (projectId, agentId) => {
+      const agents = get().projects.find((p) => p.id === projectId)?.customAgents ?? []
+      const source = agents.find((agent) => agent.id === agentId)
+      if (!source) return null
+      const label = duplicateLabel(
+        source.label,
+        agents.map((agent) => agent.label),
+      )
+      const copy = { ...source, id: nanoid(), label }
+      updateProject(projectId, (p) => ({
+        ...p,
+        customAgents: p.customAgents?.flatMap((agent) =>
+          agent.id === agentId ? [agent, copy] : [agent],
+        ),
+      }))
+      return copy
+    },
+
+    removeProjectCustomAgent: (projectId, agentId) =>
+      updateProject(projectId, (p) => ({
+        ...p,
+        customAgents: p.customAgents?.filter((agent) => agent.id !== agentId),
+      })),
+
     setWorktreeMode: (id, worktreeMode) => updateProject(id, (p) => ({ ...p, worktreeMode })),
 
     setValidationCommands: (id, validationCommands) =>
@@ -609,10 +661,11 @@ export function createProjectsSlice({
               ptyId: tab.ptyId,
               agent: tab.type,
               runtimeProfile: tab.runtimeProfile,
-              extraArgs: tab.extraArgs,
+              extraArgs: argsWithoutTypedSession(tab),
               cwd: info.path,
               graphifyRepo: graphifyRepoOf(project, info.path),
               runAsAdmin: tab.runAsAdmin,
+              customLaunch: tab.customLaunch,
             })
             window.dispatchEvent(
               new CustomEvent('alethe:terminal-resize-request', { detail: { ptyId: tab.ptyId } }),
@@ -633,7 +686,12 @@ export function createProjectsSlice({
               ...t,
               cwd: info.path,
               worktreeAgentId: agentId,
-              tabs: t.tabs.map((tab) => ({ ...tab, cwd: info.path, sessionId: undefined })),
+              tabs: t.tabs.map((tab) => ({
+                ...tab,
+                extraArgs: argsWithoutTypedSession(tab),
+                cwd: info.path,
+                sessionId: undefined,
+              })),
             }
           }),
         }))
@@ -725,10 +783,11 @@ export function createProjectsSlice({
                   ptyId: tab.ptyId,
                   agent: tab.type,
                   runtimeProfile: tab.runtimeProfile,
-                  extraArgs: tab.extraArgs,
+                  extraArgs: argsWithoutTypedSession(tab),
                   cwd: info.path,
                   graphifyRepo: graphifyRepoOf(project, info.path),
                   runAsAdmin: tab.runAsAdmin,
+                  customLaunch: tab.customLaunch,
                 })
                 window.dispatchEvent(
                   new CustomEvent('alethe:terminal-resize-request', {
@@ -753,6 +812,7 @@ export function createProjectsSlice({
                   worktreeAgentId: agentId,
                   tabs: t.tabs.map((tab) => ({
                     ...tab,
+                    extraArgs: argsWithoutTypedSession(tab),
                     cwd: info.path,
                     sessionId: undefined,
                   })),

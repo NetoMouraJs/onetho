@@ -20,6 +20,7 @@ import {
 } from '../../lib/agentProviders'
 import { pickDirectory } from '../../lib/dialog'
 import { useT } from '../../lib/i18n'
+import { focusOpenConversation } from '../../lib/openConversation'
 import { enableOrchestratorFeature } from '../../lib/orchestratorUsageAccess'
 import { basename, pathSegments } from '../../lib/paths'
 import { isWindows } from '../../lib/platform'
@@ -33,7 +34,20 @@ import { AgentIcon } from '../icons/AgentIcons'
 import controls from './controls.module.css'
 import { Modal } from './Modal'
 import styles from './NewTerminalModal.module.css'
+import {
+  customAgentFromOption,
+  customAgentOptions,
+  customAgentOptionValue,
+  NEW_CUSTOM_AGENT_OPTION,
+} from './projectCustomAgentOptions'
+import { ManageCustomAgentsButton } from './ProjectCustomAgentPicker'
+import {
+  CustomAgentsPanel,
+  CustomAgentsPanelFooter,
+  CustomAgentsPanelTitle,
+} from './ProjectCustomAgentsPanel'
 import { RowSelect, type RowSelectOption } from './RowSelect'
+import { useProjectCustomAgents } from './useProjectCustomAgents'
 import { WslPathPicker } from './WslPathPicker'
 
 const PLANNER_AGENTS: AgentType[] = ['claude', 'codex']
@@ -106,6 +120,15 @@ export function NewTerminalModal() {
     'shell'
   const selectedAgent = allAgents.find((agent) => agent.type === type) ?? allAgents[0]
   const inheritedCwd = useMemo(() => getProjectDefaultCwd(project, projects), [project, projects])
+  const custom = useProjectCustomAgents({
+    open,
+    projectId: context?.projectId,
+    cwd,
+    inheritedCwd,
+    setCwd,
+    onSelectedRemoved: () => setType(defaultType),
+  })
+  const offersCustomAgents = project !== null && !orchestrating && !isPlannerContext && !only
   const recentFolders = useMemo(() => {
     const folders = new Map<string, { path: string; lastUsedAt: number }>()
     for (const candidate of projects) {
@@ -127,7 +150,9 @@ export function NewTerminalModal() {
   }, [projects])
 
   useEffect(() => {
-    if (!open) return
+    // Without a default folder, a project inherits the one of its latest session, so "Create more"
+    // would reset the dialog after each custom agent.
+    if (!open || custom.selection) return
     setCwd(inheritedCwd)
     setType(defaultType)
     setMode('terminal')
@@ -150,6 +175,8 @@ export function NewTerminalModal() {
       codewhale: alwaysStartUnrestricted,
     })
     setSelectedGridId(context?.gridId ?? UNGROUPED_GRID)
+    // The custom agent in use is read, not watched: leaving it must not reset the dialog.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     open,
     context?.projectId,
@@ -187,16 +214,45 @@ export function NewTerminalModal() {
   }
 
   // Without a key the injected environment would be empty, so the toggle would silently do nothing.
-  const routingAvailable = router9RoutingReady(
-    router9.config,
-    type,
-    router9.hasInstall,
-    router9.remoteKeySaved,
-  )
+  const routingAvailable =
+    !custom.selection &&
+    router9RoutingReady(router9.config, type, router9.hasInstall, router9.remoteKeySaved)
   const routingRemote = router9.config.mode === 'remote'
+
+  const dismiss = () => {
+    reset()
+    closeModal()
+  }
+
+  const openCustomAgent = async (
+    projectId: string,
+    { agent, tab }: NonNullable<typeof custom.selection>,
+  ) => {
+    if (focusOpenConversation(projectId, tab)) {
+      dismiss()
+      return
+    }
+    const finalCwd = cwd.trim() || inheritedCwd
+    const creation = {
+      name: agent.label,
+      cwd: finalCwd,
+      // The pane and the sidebar show the tab's name, which would otherwise be its type.
+      firstTab: { ...tab, name: agent.label, cwd: finalCwd, runtimeProfile },
+    }
+    setPreferences({ lastTerminalCreation: { ...creation, projectId } })
+    await createAgentTerminal(projectId, {
+      ...creation,
+      gridId: selectedGridId === UNGROUPED_GRID ? undefined : selectedGridId,
+    })
+    if (!createMore) dismiss()
+  }
 
   const submit = async () => {
     if (!context?.projectId) return
+    if (custom.selection) {
+      await openCustomAgent(context.projectId, custom.selection)
+      return
+    }
     const finalName = selectedAgent.label
     const finalCwd = cwd.trim() || inheritedCwd
     const flag = resolveUnrestrictedFlag(type)
@@ -228,8 +284,7 @@ export function NewTerminalModal() {
       groupPanes(context.projectId, [terminal.id, canvas.id], { kind: 'orchestration' })
     }
     if (createMore && !orchestrating) return
-    reset()
-    closeModal()
+    dismiss()
   }
 
   const wslTarget = wslTargetFor(cwd || inheritedCwd, wslEnabled)
@@ -241,6 +296,7 @@ export function NewTerminalModal() {
 
   const chooseMode = (next: SessionMode) => {
     setMode(next)
+    if (next === 'orchestration') custom.choose(null)
     const allowed = next === 'orchestration' ? plannerAgents : visibleAgents
     if (!allowed.some((agent) => agent.type === type)) setType(allowed[0]?.type ?? defaultType)
   }
@@ -265,6 +321,18 @@ export function NewTerminalModal() {
     title: agent.label,
     icon: <AgentIcon type={agent.type} size={17} theme={terminalTheme} />,
   }))
+
+  if (offersCustomAgents) agentOptions.push(...customAgentOptions(custom.agents, t))
+
+  const chooseAgent = (value: string) => {
+    if (value === NEW_CUSTOM_AGENT_OPTION) {
+      custom.openNew()
+      return
+    }
+    const agent = customAgentFromOption(custom.agents, value)
+    custom.choose(agent)
+    if (!agent) setType(value as AgentType)
+  }
 
   const folderPaths = [inheritedCwd, ...recentFolders.map((folder) => folder.path)].filter(
     (path, index, list) =>
@@ -297,13 +365,28 @@ export function NewTerminalModal() {
     if (context?.projectId) void submit()
   }
 
+  if (custom.view) {
+    return (
+      <Modal
+        open={open}
+        onClose={dismiss}
+        className={styles.modal}
+        title={<CustomAgentsPanelTitle choice={custom} />}
+        width={500}
+        footer={<CustomAgentsPanelFooter choice={custom} />}
+      >
+        <CustomAgentsPanel choice={custom} />
+      </Modal>
+    )
+  }
+
+  const sessionType = custom.selection?.tab.type ?? type
+  const sessionLabel = custom.selection?.agent.label ?? selectedAgent.label
+
   return (
     <Modal
       open={open}
-      onClose={() => {
-        reset()
-        closeModal()
-      }}
+      onClose={dismiss}
       className={styles.modal}
       title={t(context?.titleKey ?? 'term.newTerminalTitle')}
       width={500}
@@ -350,7 +433,7 @@ export function NewTerminalModal() {
           >
             {orchestrating
               ? t('term.createOrchestration')
-              : t('term.openAgent', { agent: selectedAgent.label })}
+              : t('term.openAgent', { agent: sessionLabel })}
             <span className={styles.shortcut}>Ctrl+↵</span>
           </button>
         </>
@@ -393,21 +476,22 @@ export function NewTerminalModal() {
               <span className={styles.fieldLabelText}>
                 {orchestrating || isPlannerContext ? t('term.plannerLabel') : t('term.agentLabel')}
               </span>
+              {offersCustomAgents ? <ManageCustomAgentsButton choice={custom} /> : null}
             </span>
             <RowSelect
               field="agent"
               autoFocus={!canOrchestrate}
               ariaLabel={orchestrating ? t('term.plannerLabel') : t('term.agentLabel')}
-              value={type}
+              value={custom.selection ? customAgentOptionValue(custom.selection.agent) : type}
               options={agentOptions}
-              onChange={(value) => setType(value as AgentType)}
-              icon={<AgentIcon type={type} size={17} theme={terminalTheme} />}
-              title={selectedAgent.label}
+              onChange={chooseAgent}
+              icon={<AgentIcon type={sessionType} size={17} theme={terminalTheme} />}
+              title={sessionLabel}
               side={orchestrating ? t('term.plannerSide') : undefined}
             />
           </div>
 
-          {isWindows() && type === 'shell' && !orchestrating ? (
+          {isWindows() && type === 'shell' && !orchestrating && !custom.selection ? (
             <button
               type="button"
               className={`${styles.permissionToggle} ${runAsAdmin ? styles.permissionToggleActive : ''}`}
@@ -511,7 +595,7 @@ export function NewTerminalModal() {
                 />
               </div>
             ) : null}
-            {resolveUnrestrictedFlag(type) ? (
+            {!custom.selection && resolveUnrestrictedFlag(type) ? (
               <>
                 <button
                   type="button"
@@ -595,7 +679,7 @@ export function NewTerminalModal() {
               </>
             ) : null}
 
-            {!isShellAgentType(type) ? (
+            {!isShellAgentType(sessionType) ? (
               <div className={controls.field}>
                 <span className={controls.label}>{t('term.runtimeProfile')}</span>
                 <div className={controls.pillRow}>

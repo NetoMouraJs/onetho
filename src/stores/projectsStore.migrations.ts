@@ -14,6 +14,7 @@ import {
   recordLegacyTodosFlag,
   recordLegacyVoicePreferences,
 } from '../lib/plugins/legacyMigration'
+import { sanitizeProjectCustomAgents } from '../lib/projectCustomAgents'
 import { normalizeProjectGrids, projectGridContainer } from '../lib/projectGrids'
 import { normalizePort, normalizeRemoteUrl, normalizeRouter9Models } from '../lib/router9'
 import { normalizeAppIconTheme } from '../lib/themeIcons'
@@ -570,12 +571,18 @@ function withoutWorkerPanes(project: Project): Project {
   }
 }
 
+/** Leaves a project without the field as it is. */
+export function withCleanCustomAgents(project: Project): Project {
+  if (project.customAgents === undefined) return project
+  return { ...project, customAgents: sanitizeProjectCustomAgents(project.customAgents) }
+}
+
 /** Migrates older files and normalizes restorable snapshots. */
 export function migrate(raw: unknown): ProjectsFile {
   const parsed = asLegacyProjectsFile(raw)
   const base = migrateLegacy(parsed.version === 9 ? { ...parsed, version: 8 } : parsed)
   const projects = base.projects.map((project: Project) =>
-    normalizeProjectGrids(withoutWorkerPanes(project)),
+    normalizeProjectGrids(withCleanCustomAgents(withoutWorkerPanes(project))),
   )
   const migrateSnapshot = (snapshot: WorkspaceTab['snapshot'], scoped: boolean) =>
     sanitizeWorkspaceSnapshot(
