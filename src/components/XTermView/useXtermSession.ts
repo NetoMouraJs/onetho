@@ -726,6 +726,8 @@ export function useXtermSession(params: {
 
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true
+      // App shortcuts run first, from window listeners that cancel the keys they handle.
+      if (event.defaultPrevented) return false
       // xterm.js sends a bare \r for Shift+Enter, so it submitted instead of
       // adding a line. ESC+CR is what Claude Code's /terminal-setup binds: both
       // Claude Code and Codex read it as a newline, and line editors ignore it.

@@ -8,6 +8,7 @@ import {
   markCodexInitialPromptPasted,
   pendingCodexInitialPrompt,
 } from '../../lib/agentPromptDelivery'
+import { useKeybindings } from '../../hooks/useKeybindings'
 import { plannerLabelFor } from '../../lib/claudeMcpConfigs'
 import {
   resetCodexSessionTrackingForTests,
@@ -512,6 +513,30 @@ describe('pane visibility', () => {
     pane.visible = true
     view.rerender()
     await waitFor(() => expect(tauri.attachPty).toHaveBeenCalledWith('pty-0'))
+  })
+})
+
+describe('app shortcuts with the terminal focused', () => {
+  // The same order as in the app: the window listener first, then the terminal.
+  const press = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    document.body.dispatchEvent(event)
+    return pane.keyHandler?.(event)
+  }
+
+  it('keeps the keys the app handled from the terminal and sends it the others', async () => {
+    const input = params()
+    renderHook(() => {
+      useKeybindings()
+      useXtermSession(input)
+    })
+    await waitFor(() => expect(input.setBootPhase).toHaveBeenCalledWith('ready'))
+    expect(press({ key: 'Escape' })).toBe(true)
+    expect(press({ key: 'r', ctrlKey: true })).toBe(true)
+    expect(press({ key: 't', ctrlKey: true })).toBe(false)
+    expect(press({ key: 'P', ctrlKey: true, shiftKey: true })).toBe(false)
+    // That opened a dialog, so this Escape is for the dialog.
+    expect(press({ key: 'Escape' })).toBe(false)
   })
 })
 
