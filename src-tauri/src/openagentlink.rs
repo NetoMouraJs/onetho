@@ -1,4 +1,4 @@
-//! Read-only OpenAgentLink v0.2.0 timeline integration for managed jobs.
+//! Read-only OpenAgentLink contract v1 integration for managed jobs.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
@@ -15,7 +15,7 @@ const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const ACCESS_ERROR: &str =
-    "OpenAgentLink timeline unavailable. Check the local Hub, credential and room membership.";
+    "The OpenAgentLink launcher failed. Check the installation and Hub configuration.";
 const INVALID_PAGE: &str = "OpenAgentLink returned an invalid timeline page.";
 
 static LINKS_LOCK: Mutex<()> = Mutex::new(());
@@ -25,18 +25,22 @@ static LINKS_LOCK: Mutex<()> = Mutex::new(());
 pub(crate) struct Link {
     room_id: String,
     question_id: String,
-    architect_id: String,
-    developer_id: String,
+    /// Master participant (OAL role `master`). Accepts legacy `architectId` on read.
+    #[serde(alias = "architectId")]
+    master_id: String,
+    /// Slave participant (OAL role `slave`). Accepts legacy `developerId` on read.
+    #[serde(alias = "developerId")]
+    slave_id: String,
 }
 
 impl Link {
     fn validate(&self) -> Result<(), String> {
-        if self.architect_id == self.developer_id
+        if self.master_id == self.slave_id
             || ![
                 &self.room_id,
                 &self.question_id,
-                &self.architect_id,
-                &self.developer_id,
+                &self.master_id,
+                &self.slave_id,
             ]
             .into_iter()
             .all(|id| valid_id(id))
@@ -61,11 +65,33 @@ fn valid_id(id: &str) -> bool {
         })
 }
 
+/// Exclusive Hub topology for timeline reads. Omitted in config defaults to `local`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Topology {
+    #[default]
+    Local,
+    Lan,
+    Off,
+}
+
+impl Topology {
+    fn launcher_arg(self) -> Result<&'static str, String> {
+        match self {
+            Self::Local => Ok("Local"),
+            Self::Lan => Ok("LanHost"),
+            Self::Off => Err("OpenAgentLink is disabled for this Onetho profile.".into()),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Config {
     pub(crate) launcher_path: PathBuf,
     pub(crate) state_root: PathBuf,
+    #[serde(default)]
+    topology: Topology,
     #[cfg(windows)]
     #[serde(default)]
     pub(crate) terminal_roles: crate::openagentlink_terminal::TerminalRoles,
@@ -73,17 +99,26 @@ pub(crate) struct Config {
 
 impl Config {
     fn read(profile: &Path) -> Result<Self, String> {
-        Self::read_optional(profile)?
-            .ok_or_else(|| "OpenAgentLink is not configured for this Onetho profile.".into())
+        let config = read_json::<Self>(&profile.join(CONFIG_FILE))?
+            .ok_or("OpenAgentLink is not configured for this Onetho profile.")?;
+        config.topology.launcher_arg()?;
+        config.validate()?;
+        Ok(config)
     }
 
     pub(crate) fn read_optional(profile: &Path) -> Result<Option<Self>, String> {
-        let Some(config) = read_json::<Self>(&profile.join(CONFIG_FILE))? else {
-            return Ok(None);
-        };
-        if !config.launcher_path.is_absolute()
-            || !config.state_root.is_absolute()
-            || !config
+        let config = read_json::<Self>(&profile.join(CONFIG_FILE))?
+            .filter(|config| config.topology != Topology::Off);
+        if let Some(config) = &config {
+            config.validate()?;
+        }
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if !self.launcher_path.is_absolute()
+            || !self.state_root.is_absolute()
+            || !self
                 .launcher_path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -94,7 +129,7 @@ impl Config {
                     .into(),
             );
         }
-        Ok(Some(config))
+        Ok(())
     }
 }
 
@@ -119,6 +154,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, S
 struct StoredLink {
     link: Link,
     state_root: PathBuf,
+    #[serde(default)]
+    topology: Topology,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     validation: Option<Validation>,
 }
@@ -193,7 +230,10 @@ fn save_link(
         .map_err(|_| "OpenAgentLink link store unavailable.")?;
     let mut links = Links::read(profile)?;
     if let Some(saved) = links.jobs.get(&job_id) {
-        return if saved.link == entry.link && saved.state_root == entry.state_root {
+        return if saved.link == entry.link
+            && saved.state_root == entry.state_root
+            && saved.topology == entry.topology
+        {
             Ok(saved.validation.clone())
         } else {
             Err("This job already has a different OpenAgentLink link.".into())
@@ -304,9 +344,18 @@ where
     Err("OpenAgentLink pilot timeline exceeded its page limit.".into())
 }
 
+// Rooms created before the Hub renamed its roles keep the old names in their events.
+fn is_master(role: &str) -> bool {
+    matches!(role, "master" | "architect")
+}
+
+fn is_slave(role: &str) -> bool {
+    matches!(role, "slave" | "developer")
+}
+
 fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
-    let mut architect_joined = false;
-    let mut developer_joined = false;
+    let mut master_joined = false;
+    let mut slave_joined = false;
     let mut receipts = HashMap::new();
     let mut question = None;
     let mut replies = Vec::new();
@@ -322,8 +371,8 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
                 participant_id,
                 role,
             } => {
-                architect_joined |= participant_id == link.architect_id && role == "architect";
-                developer_joined |= participant_id == link.developer_id && role == "developer";
+                master_joined |= participant_id == link.master_id && is_master(&role);
+                slave_joined |= participant_id == link.slave_id && is_slave(&role);
             }
             EventData::Send {
                 message_id,
@@ -334,18 +383,18 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
                 in_reply_to,
                 sequence,
             } => {
-                let addresses_developer = match recipient_id.as_deref() {
-                    Some(id) => id == link.developer_id,
-                    None => recipient_role.as_deref() == Some("developer"),
+                let addresses_slave = match recipient_id.as_deref() {
+                    Some(id) => id == link.slave_id,
+                    None => recipient_role.as_deref().is_some_and(is_slave),
                 };
                 let is_question = kind == "question"
                     && message_id == link.question_id
-                    && sender_id == link.architect_id
-                    && addresses_developer;
+                    && sender_id == link.master_id
+                    && addresses_slave;
                 let is_reply = kind == "reply"
                     && in_reply_to.as_deref() == Some(link.question_id.as_str())
-                    && sender_id == link.developer_id
-                    && recipient_id.as_deref() == Some(link.architect_id.as_str())
+                    && sender_id == link.slave_id
+                    && recipient_id.as_deref() == Some(link.master_id.as_str())
                     && valid_id(&message_id);
                 let message = Message {
                     event_id: id,
@@ -379,11 +428,11 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
         }
     }
     let mut question = question
-        .filter(|_| architect_joined && developer_joined)
+        .filter(|_| master_joined && slave_joined)
         .ok_or("The linked OpenAgentLink question or participants were not found in this room.")?;
-    question.receipt = receipts.remove(&(question.message_id.clone(), link.developer_id.clone()));
+    question.receipt = receipts.remove(&(question.message_id.clone(), link.slave_id.clone()));
     for reply in &mut replies {
-        reply.receipt = receipts.remove(&(reply.message_id.clone(), link.architect_id.clone()));
+        reply.receipt = receipts.remove(&(reply.message_id.clone(), link.master_id.clone()));
     }
     Ok(Timeline {
         link,
@@ -394,7 +443,11 @@ fn correlate(link: Link, events: Vec<Event>) -> Result<Timeline, String> {
 }
 
 #[cfg(windows)]
-async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page, String> {
+async fn run_launcher<T: serde::de::DeserializeOwned>(
+    config: &Config,
+    mode: &str,
+    args: &[&str],
+) -> Result<T, String> {
     use std::process::Stdio;
     use tokio::io::AsyncReadExt;
 
@@ -407,35 +460,144 @@ async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page,
     let mut child = tokio::process::Command::new(powershell)
         .args(["-NoProfile", "-NonInteractive", "-File"])
         .arg(&config.launcher_path)
-        .args(["-Mode", "Timeline", "-Topology", "Local", "-StateRoot"])
+        .args([
+            "-Mode",
+            mode,
+            "-Topology",
+            config.topology.launcher_arg()?,
+            "-StateRoot",
+        ])
         .arg(&config.state_root)
-        .args(["-Role", "architect", "-RoomId", room_id, "-After"])
-        .arg(after.to_string())
-        .arg("-Limit")
-        .arg(PAGE_SIZE.to_string())
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true)
         .spawn()
-        .map_err(|_| "Could not launch the OpenAgentLink timeline command.")?;
-    let mut bytes = Vec::new();
-    child
-        .stdout
-        .take()
-        .ok_or(ACCESS_ERROR)?
-        .take(MAX_OUTPUT + 1)
-        .read_to_end(&mut bytes)
-        .await
         .map_err(|_| ACCESS_ERROR)?;
-    if bytes.len() as u64 > MAX_OUTPUT {
-        return Err(INVALID_PAGE.into());
+
+    async fn read_output(
+        stream: impl tokio::io::AsyncRead + Unpin,
+        limit: u64,
+    ) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        stream
+            .take(limit + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|_| ACCESS_ERROR)?;
+        if bytes.len() as u64 > limit {
+            return Err(ACCESS_ERROR.into());
+        }
+        Ok(bytes)
     }
+    let (stdout, stderr) = tokio::try_join!(
+        read_output(child.stdout.take().ok_or(ACCESS_ERROR)?, MAX_OUTPUT),
+        read_output(child.stderr.take().ok_or(ACCESS_ERROR)?, 8192),
+    )?;
     if !child.wait().await.map_err(|_| ACCESS_ERROR)?.success() {
-        return Err(ACCESS_ERROR.into());
+        return Err(launcher_error(&stderr).into());
     }
-    serde_json::from_slice(&bytes).map_err(|_| INVALID_PAGE.into())
+    serde_json::from_slice(&stdout).map_err(|_| {
+        if mode == "Timeline" {
+            INVALID_PAGE.into()
+        } else {
+            CONTRACT_ERROR.into()
+        }
+    })
+}
+
+const CONTRACT_ERROR: &str = "The OpenAgentLink launcher does not satisfy contract v1.";
+
+fn launcher_error(bytes: &[u8]) -> &'static str {
+    #[derive(Deserialize)]
+    struct Failure {
+        code: String,
+    }
+    let failure = serde_json::from_slice::<Failure>(bytes).ok();
+    match failure.as_ref().map(|failure| failure.code.as_str()) {
+        Some("HUB_UNAVAILABLE") => "The OpenAgentLink Hub is unavailable.",
+        Some("INVALID_CREDENTIAL") => "The OpenAgentLink credential could not be used.",
+        Some("ROOM_NOT_FOUND") => "The OpenAgentLink room was not found.",
+        Some("ROOM_FORBIDDEN") => "The OpenAgentLink participant cannot access this room.",
+        Some("CONTRACT_MISMATCH") => CONTRACT_ERROR,
+        _ => ACCESS_ERROR,
+    }
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Diagnosis {
+    contract_version: u32,
+    ok: bool,
+    topology: String,
+    state_root: PathBuf,
+    running: bool,
+    capabilities: Capabilities,
+    pub(crate) roles: Vec<String>,
+    pub(crate) launcher: Launcher,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+struct Capabilities {
+    timeline: bool,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+pub(crate) struct Launcher {
+    pub(crate) connector: PathBuf,
+}
+
+#[cfg(windows)]
+pub(crate) async fn diagnose(config: &Config) -> Result<Diagnosis, String> {
+    let diagnosis: Diagnosis = tokio::time::timeout(TIMEOUT, run_launcher(config, "Diagnose", &[]))
+        .await
+        .map_err(|_| "OpenAgentLink diagnosis timed out.")??;
+    if diagnosis.contract_version != 1
+        || !diagnosis.ok
+        || diagnosis.topology != config.topology.launcher_arg()?
+        || !same_state_root(&diagnosis.state_root, &config.state_root)
+        || !diagnosis.capabilities.timeline
+    {
+        return Err(CONTRACT_ERROR.into());
+    }
+    if !diagnosis.running {
+        return Err("The OpenAgentLink Hub is unavailable.".into());
+    }
+    Ok(diagnosis)
+}
+
+#[cfg(windows)]
+fn same_state_root(reported: &Path, configured: &Path) -> bool {
+    reported == configured
+        || reported
+            .canonicalize()
+            .ok()
+            .zip(configured.canonicalize().ok())
+            .is_some_and(|(reported, configured)| reported == configured)
+}
+
+#[cfg(windows)]
+async fn read_page(config: &Config, room_id: &str, after: usize) -> Result<Page, String> {
+    run_launcher(
+        config,
+        "Timeline",
+        &[
+            "-Role",
+            "master",
+            "-RoomId",
+            room_id,
+            "-After",
+            &after.to_string(),
+            "-Limit",
+            &PAGE_SIZE.to_string(),
+        ],
+    )
+    .await
 }
 
 #[cfg(not(windows))]
@@ -445,6 +607,8 @@ async fn read_page(_: &Config, _: &str, _: usize) -> Result<Page, String> {
 
 async fn load_timeline(config: &Config, link: Link) -> Result<Timeline, String> {
     link.validate()?;
+    #[cfg(windows)]
+    diagnose(config).await?;
     let events = tokio::time::timeout(
         TIMEOUT,
         collect_pages(|after| read_page(config, &link.room_id, after)),
@@ -460,17 +624,20 @@ pub(crate) async fn validate_link(profile: &Path, link: Link) -> Result<Validate
     Ok(ValidatedLink {
         timeline,
         state_root: config.state_root,
+        topology: config.topology,
     })
 }
 
 pub(crate) struct ValidatedLink {
     timeline: Timeline,
     state_root: PathBuf,
+    topology: Topology,
 }
 
 impl ValidatedLink {
     pub(crate) fn save(mut self, profile: &Path, job_id: String) -> Result<Timeline, String> {
-        if Config::read(profile)?.state_root != self.state_root {
+        let config = Config::read(profile)?;
+        if config.state_root != self.state_root || config.topology != self.topology {
             return Err("OpenAgentLink configuration changed during the request.".into());
         }
         self.timeline.validation = save_link(
@@ -479,6 +646,7 @@ impl ValidatedLink {
             StoredLink {
                 link: self.timeline.link.clone(),
                 state_root: self.state_root,
+                topology: self.topology,
                 validation: None,
             },
         )?;
@@ -491,21 +659,27 @@ async fn linked_timeline(profile: &Path, job_id: &str) -> Result<Option<Validate
         return Ok(None);
     };
     let config = Config::read(profile)?;
-    if stored.state_root != config.state_root {
-        return Err("This job is linked to a different OpenAgentLink state root.".into());
+    if stored.state_root != config.state_root || stored.topology != config.topology {
+        return Err("This job is linked to a different OpenAgentLink Hub configuration.".into());
     }
     let mut timeline = load_timeline(&config, stored.link).await?;
     timeline.validation = stored.validation;
     Ok(Some(ValidatedLink {
         timeline,
         state_root: stored.state_root,
+        topology: stored.topology,
     }))
 }
 
 pub(crate) async fn timeline(profile: &Path, job_id: &str) -> Result<Option<Timeline>, String> {
-    Ok(linked_timeline(profile, job_id)
-        .await?
-        .map(|linked| linked.timeline))
+    let linked = linked_timeline(profile, job_id).await?;
+    #[cfg(windows)]
+    if linked.is_none() {
+        if let Some(config) = Config::read_optional(profile)? {
+            diagnose(&config).await?;
+        }
+    }
+    Ok(linked.map(|linked| linked.timeline))
 }
 
 pub(crate) async fn prepare_validation(
@@ -550,7 +724,8 @@ impl PendingValidation {
         job_id: &str,
         now_ms: u64,
     ) -> Result<Timeline, String> {
-        if Config::read(profile)?.state_root != self.linked.state_root {
+        let config = Config::read(profile)?;
+        if config.state_root != self.linked.state_root || config.topology != self.linked.topology {
             return Err("OpenAgentLink configuration changed during the request.".into());
         }
         let _guard = LINKS_LOCK
@@ -561,7 +736,10 @@ impl PendingValidation {
             .jobs
             .get_mut(job_id)
             .ok_or("This job does not have an OpenAgentLink link.")?;
-        if stored.link != self.linked.timeline.link || stored.state_root != self.linked.state_root {
+        if stored.link != self.linked.timeline.link
+            || stored.state_root != self.linked.state_root
+            || stored.topology != self.linked.topology
+        {
             return Err("The OpenAgentLink job link changed during the request.".into());
         }
         let validation = Validation {
@@ -591,8 +769,8 @@ mod tests {
         Link {
             room_id: uuid(1),
             question_id: uuid(2),
-            architect_id: uuid(3),
-            developer_id: uuid(4),
+            master_id: uuid(3),
+            slave_id: uuid(4),
         }
     }
 
@@ -637,20 +815,20 @@ mod tests {
             item(
                 101,
                 "room.joined",
-                json!({"participantId": uuid(3), "role": "architect"}),
+                json!({"participantId": uuid(3), "role": "master"}),
             ),
             item(
                 102,
                 "message.sent",
                 json!({
                     "messageId": uuid(2), "kind": "question", "senderId": uuid(3),
-                    "recipientId": null, "recipientRole": "developer", "sequence": 1,
+                    "recipientId": null, "recipientRole": "slave", "sequence": 1,
                 }),
             ),
             item(
                 103,
                 "room.joined",
-                json!({"participantId": uuid(4), "role": "developer"}),
+                json!({"participantId": uuid(4), "role": "slave"}),
             ),
         ]
     }
@@ -730,12 +908,91 @@ mod tests {
     fn requires_both_participants_and_the_right_question() {
         let events = page(0, question_items(), false).items;
         let mut unrelated = link();
-        unrelated.developer_id = uuid(9);
+        unrelated.slave_id = uuid(9);
         assert!(correlate(unrelated, events).is_err());
         let events = page(0, question_items(), false).items;
         let mut unrelated = link();
         unrelated.question_id = uuid(9);
         assert!(correlate(unrelated, events).is_err());
+    }
+
+    #[test]
+    fn maps_launcher_codes_without_disclosing_stderr() {
+        assert_eq!(
+            launcher_error(br#"{"code":"ROOM_FORBIDDEN","message":"private detail"}"#),
+            "The OpenAgentLink participant cannot access this room."
+        );
+        assert_eq!(launcher_error(b"PowerShell startup failed"), ACCESS_ERROR);
+        assert_eq!(launcher_error(br#"{"code":"UNKNOWN"}"#), ACCESS_ERROR);
+    }
+
+    #[test]
+    fn correlates_rooms_recorded_with_the_old_role_names() {
+        let raw = serde_json::to_string(&question_items())
+            .unwrap()
+            .replace("\"master\"", "\"architect\"")
+            .replace("\"slave\"", "\"developer\"");
+        let items = serde_json::from_str(&raw).unwrap();
+        let timeline = correlate(link(), page(0, items, false).items).unwrap();
+        assert_eq!(
+            timeline.question.recipient_role.as_deref(),
+            Some("developer")
+        );
+    }
+
+    #[test]
+    fn reads_the_topology_and_tells_disabled_from_not_configured() {
+        let profile = std::env::temp_dir().join(format!(
+            "onetho-oal-topology-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id(),
+        ));
+        fs::create_dir(&profile).unwrap();
+        assert!(Config::read(&profile)
+            .unwrap_err()
+            .contains("not configured"));
+        let write = |topology: Option<&str>| {
+            let mut config = json!({
+                "launcherPath": profile.join("OpenAgentLink.ps1"),
+                "stateRoot": profile.join("oal"),
+            });
+            if let Some(topology) = topology {
+                config["topology"] = json!(topology);
+            }
+            fs::write(profile.join(CONFIG_FILE), config.to_string()).unwrap();
+        };
+        for (topology, argument) in [
+            (None, "Local"),
+            (Some("local"), "Local"),
+            (Some("lan"), "LanHost"),
+        ] {
+            write(topology);
+            let config = Config::read(&profile).unwrap();
+            assert_eq!(config.topology.launcher_arg().unwrap(), argument);
+            assert!(Config::read_optional(&profile).unwrap().is_some());
+        }
+        write(Some("off"));
+        assert!(Config::read_optional(&profile).unwrap().is_none());
+        assert!(Config::read(&profile).unwrap_err().contains("disabled"));
+
+        fs::remove_file(profile.join(CONFIG_FILE)).unwrap();
+        fs::remove_dir(profile).unwrap();
+    }
+
+    #[test]
+    fn accepts_legacy_architect_developer_link_keys() {
+        let legacy: Link = serde_json::from_value(json!({
+            "roomId": uuid(1),
+            "questionId": uuid(2),
+            "architectId": uuid(3),
+            "developerId": uuid(4),
+        }))
+        .unwrap();
+        assert_eq!(legacy, link());
+        let written = serde_json::to_value(&legacy).unwrap();
+        assert!(written.get("masterId").is_some());
+        assert!(written.get("slaveId").is_some());
+        assert!(written.get("architectId").is_none());
     }
 
     #[test]
@@ -750,6 +1007,7 @@ mod tests {
         let entry = || StoredLink {
             link: link(),
             state_root: profile.join("oal"),
+            topology: Topology::Local,
             validation: None,
         };
         fs::create_dir(path.with_extension("json.tmp")).unwrap();
@@ -799,6 +1057,7 @@ mod tests {
         let linked = ValidatedLink {
             timeline,
             state_root: state_root.clone(),
+            topology: Topology::Local,
         };
         save_link(
             &profile,
@@ -806,6 +1065,7 @@ mod tests {
             StoredLink {
                 link: link(),
                 state_root: state_root.clone(),
+                topology: Topology::Local,
                 validation: None,
             },
         )
@@ -820,6 +1080,7 @@ mod tests {
         let relinked = ValidatedLink {
             timeline: saved,
             state_root,
+            topology: Topology::Local,
         }
         .save(&profile, "job-1".into())
         .unwrap();

@@ -12,6 +12,10 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Added
 
+- **OpenAgentLink Hub topology.** Link managed jobs to Local or LanHost rooms and review replies
+  from the job report using Master and Slave participant IDs. Onetho checks the Hub through
+  contract v1 and discovers the packaged Codex and Grok connector for either topology.
+
 - **Attach an existing Codex session to the orchestration board.** From the board, pick a project-
   scoped idle Codex session and link it to a new `attached` job that keeps the same thread ID. No
   turn starts on attach; the first follow-up (`oc_send` or board continue) resumes that thread.

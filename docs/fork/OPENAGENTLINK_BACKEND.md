@@ -1,25 +1,37 @@
 # OpenAgentLink pilot backend
 
-The pilot uses an existing OpenAgentLink v0.2.0 installation and its local Windows
+The pilot uses an existing OpenAgentLink installation and its Windows Hub
 profile. Add `openagentlink.json` next to `orchestrator-jobs.json` in the active Onetho
 profile. Use the trusted OAL launcher installed on this machine and the state root of the
-local Hub that hosts the room.
+Hub that hosts the room.
 
 ```json
 {
   "launcherPath": "C:/Tools/OpenAgentLink/OpenAgentLink.ps1",
-  "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink"
+  "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink",
+  "topology": "local"
 }
 ```
 
-The launcher uses the local Architect credential. The Windows account running Onetho
-must be the account that can decrypt it, and that Architect must belong to the room.
-The stock launcher reports an unavailable Hub, invalid credentials and inaccessible
-rooms through the same error.
+`topology` is exclusive: `local` (default when omitted), `lan`, or `off`.
+
+| topology | Launcher `-Topology` | Typical `stateRoot` |
+| --- | --- | --- |
+| `local` | `Local` | `C:/ProgramData/OwnerCode/OpenAgentLink` |
+| `lan` | `LanHost` (dual-bind Hub from Marco 2.1) | `C:/ProgramData/OwnerCode/OpenAgentLink-LAN` |
+| `off` | — | OpenAgentLink treated as disabled for this profile |
+
+The launcher uses the local Master credential. The Windows account running Onetho
+must be the account that can decrypt it, and that Master must belong to the room.
+Onetho requires launcher contract v1. It runs Diagnose with the configured topology
+and state root before reading the timeline or preparing a terminal connector. The
+adapter maps known launcher error codes and falls back to a generic launcher error
+when the response is unstructured.
 
 ## Terminal roles
 
-To load the connector when an agent terminal starts or resumes, enable the
+Managed terminal connector setup supports Local and LanHost profiles and resolves the
+packaged connector from Diagnose. To load it when an agent terminal starts or resumes, enable the
 OpenAgentLink feature and add `terminalRoles` to the profile's existing
 `openagentlink.json`:
 
@@ -27,44 +39,48 @@ OpenAgentLink feature and add `terminalRoles` to the profile's existing
 {
   "launcherPath": "C:/Tools/OpenAgentLink/OpenAgentLink.ps1",
   "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink",
+  "topology": "local",
   "terminalRoles": {
-    "codex": "architect",
-    "grok": "developer"
+    "codex": "master",
+    "grok": "slave"
   }
 }
 ```
 
-An agent without an assigned role starts without a managed connector. Codex
+Legacy values `architect` / `developer` are still accepted when reading config and map to
+`master` / `slave`. An agent without an assigned role starts without a managed connector. Codex
 receives the connector for its current launch. Grok loads it from a managed
 entry in the Git project's local `.grok/config.toml`, so terminals in that
 project share the configured Grok role. The app preserves any user-owned
 OpenAgentLink entry. If you disable the feature or remove the Grok role, the
 next Grok launch removes the managed entry. Restart existing terminals to
-apply changes. The connector uses the installed OAL package and the local
-Hub profile's Windows-protected credentials.
+apply changes. The connector uses the installed OAL package and the Hub
+profile's Windows-protected credentials.
 
 ## Job report
 
 Enable **OpenAgentLink** in **Preferences → Features → Agents** for the active profile.
 The option is off by default. Open the managed job's report and expand **OpenAgentLink**.
-Paste the room, question, Architect and Developer IDs from the existing exchange
+Paste the room, question, Master and Slave participant IDs from the existing exchange
 to link it to the job. The section refreshes every 20 seconds while open, with
 **Refresh** available on demand.
 If a refresh fails, the last successful timeline stays visible with a stale notice.
 Select a reply and record an acceptance or rejection with an evidence reference.
 
 - `orchestrator_oal_link` takes the managed `jobId` and a `link` containing the
-  lowercase OAL identifiers `roomId`, `questionId`, `architectId` and `developerId`.
-  The question can target this Developer directly or address the Developer role. The
+  lowercase OAL identifiers `roomId`, `questionId`, `masterId` and `slaveId`.
+  Legacy `architectId` / `developerId` are accepted when reading stored links. The
+  question can target this Slave directly or address the Slave role. The
   backend verifies the question and both memberships before saving the link.
 - `orchestrator_oal_timeline` takes the managed `jobId` and returns the linked
   question and matching replies with recipient ACKs. It returns `null` for an unlinked
-  job. The read scans up to 1,000 events.
+  job. The read scans up to 1,000 events via `OpenAgentLink.ps1 -Mode Timeline -Role master`.
 - `orchestrator_oal_validate` takes `jobId` and an `input` with `replyId`, `decision`
   (`accepted` or `rejected`) and `evidence`. The backend rereads authenticated
   timeline metadata and checks the reply before recording the decision.
 
-The Onetho profile stores the identifiers, state root and latest decision in `openagentlink-links.json`.
+The Onetho profile stores the identifiers, state root, topology and latest decision in
+`openagentlink-links.json`. Existing links without a topology default to local.
 Every timeline read uses the Hub, including after a restart. ACKs record receipt.
 Validation and job execution have their own states. A cancelled job keeps the
 exchange and any decision already recorded. It cannot record a new decision.
@@ -83,21 +99,39 @@ fixture server restarted and rejected HTTP 401, HTTP 404 and unavailable-server 
 The installed Onetho app and the real Claude and Cursor sessions are covered by the
 later Windows acceptance run.
 
+## Windows Local acceptance
+
+The desktop E2E build used an isolated profile, one seeded job, and a real Local Hub
+with launcher contract v1. The published stdio connector sent the question, reply
+and ACKs. Tauri link, refresh and validation commands exercised the same backend
+used by the job report.
+
+| Identifier | Value |
+| --- | --- |
+| Job | `job-7009` |
+| Room | `24338a6a-79c7-4742-90c9-46f97d0e973b` |
+| Question | `924231e1-0313-4a4d-b5ee-dc520fe5b805` |
+| Reply | `4eae3e4d-be21-413e-a0ae-f2b3a07a7669` |
+
+Standalone Timeline returned the same exchange. Onetho restored the link, message
+IDs and accepted decision after the isolated desktop process restarted. Manual
+panel interaction, live agent workers and LanHost acceptance were outside this run.
+
 ## Phase 4: Windows pilot run
 
-Run it on an installer built from this branch, with the OAL v0.2.0 Hub installed on the same
-machine. Record each ID and result in the pilot issue.
+Run it on an installer built from this branch, with the current OAL Hub installed on the same
+machine (Local loopback, or LanHost dual-bind when `topology` is `lan`). Record each ID and result in the pilot issue.
 
-1. **Prepare the room.** Start the Hub. In one room, join the Architect (Claude Code) and the
-   Developer (Cursor) through their MCP configuration. Note the room ID and both participant IDs.
+1. **Prepare the room.** Start the Hub. In one room, join the Master and the
+   Slave through their MCP configuration. Note the room ID and both participant IDs.
 2. **Configure Onetho.** Add `openagentlink.json` to the active profile, as above, and open
    Onetho on that profile.
 3. **Start a job.** In an orchestration session, delegate one small task and wait for its report.
-4. **Ask through OAL.** From Claude, send the Developer a question about that task in the room.
+4. **Ask through OAL.** From the Master session, send the Slave a question about that task in the room.
    Note the question ID.
-5. **Link.** Open the job's report, expand **OpenAgentLink**, paste the room, question, Architect
-   and Developer IDs and link. Expected: the question appears with no reply yet.
-6. **Reply.** From Cursor, read the question, reply to it and acknowledge it. Expected after a
+5. **Link.** Open the job's report, expand **OpenAgentLink**, paste the room, question, Master
+   and Slave IDs and link. Expected: the question appears with no reply yet.
+6. **Reply.** From the Slave, read the question, reply to it and acknowledge it. Expected after a
    refresh: the reply appears with its ACK, and validation is still pending.
 7. **Validate.** Select the reply and record **Accepted** with an evidence reference, such as the
    job's test result. Expected: the decision is shown next to the reply.
@@ -106,8 +140,8 @@ machine. Record each ID and result in the pilot issue.
 9. **Restart Onetho.** Close and reopen it. Expected: the job, its link, the timeline and the
    decision return, and the worker keeps its own execution status.
 10. **Edge cases.**
-    - Link a room the Architect does not belong to: access error, no contents shown.
-    - Cancel a linked job, then reply again from Cursor: the late reply is listed and no new
+    - Link a room the Master does not belong to: access error, no contents shown.
+    - Cancel a linked job, then reply again from the Slave: the late reply is listed and no new
       decision can be recorded.
     - Refresh several times in a row: each reply appears once.
 

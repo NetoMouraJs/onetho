@@ -22,16 +22,18 @@ pub(crate) struct TerminalRoles {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Role {
-    Architect,
-    Developer,
+    #[serde(alias = "architect")]
+    Master,
+    #[serde(alias = "developer")]
+    Slave,
 }
 
 #[cfg(windows)]
 impl Role {
     fn name(self) -> &'static str {
         match self {
-            Self::Architect => "architect",
-            Self::Developer => "developer",
+            Self::Master => "master",
+            Self::Slave => "slave",
         }
     }
 }
@@ -66,7 +68,7 @@ pub(crate) async fn openagentlink_terminal_setup(
 mod windows {
     use super::*;
     use crate::agent_events::{GROK_PROJECT_CONFIG, GROK_PROJECT_CONFIG_LOCK};
-    use crate::openagentlink::Config;
+    use crate::openagentlink::{diagnose, Config};
     use std::fs;
     use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
@@ -77,13 +79,6 @@ mod windows {
     const MANAGED: &str = "# Managed by Onetho (OpenAgentLink)";
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-    #[derive(Deserialize)]
-    struct HubProfile {
-        kind: String,
-        endpoint: String,
-        agents: std::collections::BTreeMap<String, String>,
-    }
-
     struct Connector {
         command: String,
         args: Array,
@@ -92,26 +87,34 @@ mod windows {
     impl Connector {
         fn new(config: Config, role: Role) -> Result<Self, String> {
             let role = role.name();
-            let raw = fs::read(config.state_root.join("profile.json"))
-                .map_err(|_| "Could not read the OpenAgentLink Hub profile.")?;
-            let profile: HubProfile =
-                serde_json::from_slice(&raw).map_err(|_| "Invalid OpenAgentLink Hub profile.")?;
-            let local = profile
-                .endpoint
-                .strip_prefix("http://127.0.0.1:")
-                .and_then(|endpoint| endpoint.strip_suffix("/mcp"))
-                .and_then(|port| port.parse::<u16>().ok())
-                .is_some_and(|port| port != 0);
-            if profile.kind != "mcp005-local" || !local || !profile.agents.contains_key(role) {
+            let diagnosis = tauri::async_runtime::block_on(diagnose(&config))?;
+            if !diagnosis
+                .roles
+                .iter()
+                .any(|provisioned| provisioned == role)
+            {
                 return Err(
-                    "The requested role must be provisioned in a local OpenAgentLink Hub profile."
-                        .into(),
+                    "The requested role is not provisioned in the OpenAgentLink Hub.".into(),
                 );
             }
-            let bridge = config
+            let relative = diagnosis.launcher.connector;
+            if relative.as_os_str().is_empty()
+                || !relative
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+            {
+                return Err("Invalid OpenAgentLink connector path.".into());
+            }
+            let install_root = config
                 .launcher_path
-                .with_file_name("POC/mcp-evaluation/spike/integration/project-connector.mjs");
-            if !bridge.is_file() {
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok())
+                .ok_or("The OpenAgentLink installation was not found.")?;
+            let bridge = install_root
+                .join(relative)
+                .canonicalize()
+                .map_err(|_| "The installed OpenAgentLink connector was not found.")?;
+            if !bridge.starts_with(&install_root) || !bridge.is_file() {
                 return Err("The installed OpenAgentLink connector was not found.".into());
             }
             let current_dir = std::env::current_dir()
@@ -316,7 +319,7 @@ mod windows {
 
         #[test]
         fn codex_uses_an_inline_launch_override_with_literal_windows_paths() {
-            let args = connector("architect").codex_args();
+            let args = connector("master").codex_args();
             assert_eq!(args[0], "-c");
             let parsed = args[1].parse::<DocumentMut>().unwrap();
             let server = &parsed["mcp_servers"]["openagentlink"];
@@ -326,17 +329,17 @@ mod windows {
             );
             let values = server["args"].as_array().unwrap();
             assert_eq!(values.get(1).and_then(Value::as_str), Some(r"C:\Pilot Hub"));
-            assert_eq!(values.get(2).and_then(Value::as_str), Some("architect"));
+            assert_eq!(values.get(2).and_then(Value::as_str), Some("master"));
         }
 
         #[test]
         fn grok_preserves_other_servers_and_clears_the_managed_entry() {
             let original = "# Existing configuration\n[mcp_servers.onetho]\ncommand = \"onetho\"\n";
-            let added = update_grok(original, Some(connector("developer")))
+            let added = update_grok(original, Some(connector("slave")))
                 .unwrap()
                 .unwrap();
             assert!(added.contains(MANAGED));
-            assert!(update_grok(&added, Some(connector("developer")))
+            assert!(update_grok(&added, Some(connector("slave")))
                 .unwrap()
                 .is_none());
             let removed = update_grok(&added, None).unwrap().unwrap();
@@ -346,7 +349,7 @@ mod windows {
         #[test]
         fn grok_does_not_replace_or_remove_an_unmanaged_connector() {
             let personal = "[mcp_servers.openagentlink]\ncommand = \"my-connector\"\n";
-            assert!(update_grok(personal, Some(connector("developer"))).is_err());
+            assert!(update_grok(personal, Some(connector("slave"))).is_err());
             assert!(update_grok(personal, None).unwrap().is_none());
         }
     }
