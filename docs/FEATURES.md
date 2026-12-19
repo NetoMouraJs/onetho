@@ -105,7 +105,7 @@ Custom grids support `colSpan`, `rowSpan`, drag-and-drop swapping, and resizable
 
   `Ctrl` is also accepted as `Cmd` (`e.ctrlKey || e.metaKey`). Most shortcuts are ignored while focus
   is in an editable field; `Esc`, zoom, and the `Ctrl`-prefixed shortcuts are
-  the exceptions.
+  the exceptions. A key the app handles is not sent to the focused terminal.
 
   | Shortcut | Action |
   | --- | --- |

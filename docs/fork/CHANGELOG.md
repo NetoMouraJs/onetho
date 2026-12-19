@@ -78,6 +78,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   ([#107](https://github.com/NetoMouraJs/onetho/issues/107)). Work and shells of planners from other
   projects stay off it, a board grouped with a planner never opens on another one, and planners with
   the same name are told apart by a short id.
+- Shortcuts the app handles, such as `Ctrl+T`, are no longer also sent to the focused terminal
+  ([#114](https://github.com/NetoMouraJs/onetho/issues/114)).
 
 ## [0.1.0] - 2026-12-11
 
