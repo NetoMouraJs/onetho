@@ -10,6 +10,27 @@ function statusOf(node: AgentNode): OrchestratorJobStatus {
   return node.status === 'running' ? 'running' : 'done'
 }
 
+const JOB_ID_PREFIX = 'subagent:'
+
+function jobIdFor(nodeId: string): string {
+  return nodeId.includes(':') ? nodeId : `${JOB_ID_PREFIX}${nodeId}`
+}
+
+/** The canvas node behind a native job's card. */
+export function subagentNodeId(jobId: string): string {
+  return jobId.startsWith(JOB_ID_PREFIX) ? jobId.slice(JOB_ID_PREFIX.length) : jobId
+}
+
+/** The nodes of one planner that "clear finished" drops from the board. */
+export function finishedSubagentIds(
+  nodes: readonly AgentNode[],
+  plannerId: string | null,
+): string[] {
+  return nodes
+    .filter((node) => node.plannerId === plannerId && node.status !== 'running')
+    .map((node) => node.id)
+}
+
 function runIdFor(plannerId: string | null): string {
   return `native-subagents:${plannerId ?? 'none'}`
 }
@@ -26,7 +47,7 @@ export function nativeSubagentJobs(
   return nodes.map((node) => {
     const cost = node.kind === 'background' ? undefined : costs[node.id]
     return {
-      id: node.id.includes(':') ? node.id : `subagent:${node.id}`,
+      id: jobIdFor(node.id),
       plannerId: node.plannerId,
       agent: node.sourceAgent,
       runId: runIdFor(node.plannerId),

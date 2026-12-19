@@ -2458,6 +2458,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.menuOpen': '打开',
   'orchestrator.menuStop': '停止',
   'orchestrator.menuRestart': '重启',
+  'orchestrator.menuRemove': '移除',
+  'orchestrator.menuClearFinishedSubagents': '清除已完成的子代理',
   'orchestrator.stopFailed': '无法停止工作者',
   'orchestrator.restartFailed': '无法重启工作者',
   'orchestrator.askLabel': '等你',
