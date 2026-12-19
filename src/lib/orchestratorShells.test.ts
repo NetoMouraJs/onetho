@@ -44,7 +44,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'a', owner: { kind: 'planner', id: 'p1' }, cwd: 'C:\\elsewhere' })
     const result = shellsForBoard([shell], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([{ ...shell, attachment: 'attached' as const }])
@@ -54,7 +54,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'b', owner: { kind: 'planner', id: 'p2' }, cwd: 'C:\\proj\\x' })
     const result = shellsForBoard([shell], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1', 'p2']),
+      workspacePtyIds: new Set(['p1', 'p2']),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([])
@@ -68,7 +68,7 @@ describe('shellsForBoard', () => {
     })
     const result = shellsForBoard([shell], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([{ ...shell, attachment: 'detached' as const }])
@@ -78,7 +78,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'd', owner: null, cwd: 'C:\\proj\\sub' })
     const result = shellsForBoard([shell], {
       activePlannerId: null,
-      livePlannerIds: new Set(),
+      workspacePtyIds: new Set(),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([{ ...shell, attachment: 'detached' as const }])
@@ -88,17 +88,60 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'e', owner: { kind: 'planner', id: 'p-gone' }, cwd: 'C:\\other' })
     const result = shellsForBoard([shell], {
       activePlannerId: null,
-      livePlannerIds: new Set(),
+      workspacePtyIds: new Set(),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([])
+  })
+
+  it.each([
+    ['C:\\Dev\\Scheduler', 'c:/dev/scheduler', true],
+    ['C:\\Dev\\Scheduler\\', 'c:/dev/scheduler/sub', true],
+    ['C:\\Dev\\Scheduler', 'C:\\Dev\\Scheduler2', false],
+    ['C:\\', 'c:/Dev/Scheduler', true],
+    ['\\\\Server\\Share\\Scheduler', '//server/share/scheduler/sub', true],
+    ['/srv/scheduler', '/srv/scheduler', true],
+    ['/srv/scheduler/', '/srv/scheduler/sub', true],
+    ['/srv/scheduler', '/srv/Scheduler/sub', false],
+    ['/srv/scheduler', '/srv/scheduler2', false],
+    ['/srv/scheduler', '/srv/scheduler\\sub', false],
+    ['/', '/srv/scheduler', true],
+    ['//Server/Share/Repo', '\\\\server\\share\\repo\\sub', true],
+    ['\\\\server\\share\\repo', '//SERVER/SHARE/REPO', true],
+    ['\\\\server\\share\\repo', '\\\\server\\share2\\repo', false],
+    ['\\\\server\\share\\repo', '\\\\server\\share\\..\\..\\other\\share\\repo', false],
+    ['\\\\?\\UNC\\server\\share\\repo', '//server/share/repo/sub', true],
+    ['\\\\?\\C:\\Repo', 'c:/repo/sub', true],
+    ['/srv/repo', '/srv/repo/../repo2', false],
+    ['/srv/repo', '/srv/repo/./sub/../other', true],
+    ['/srv/repo/../repo2', '/srv/repo2/sub', true],
+    ['/srv/repo', '/srv/repo/sub/../../repo', true],
+    ['/srv', '/../../srv/repo', true],
+    ['C:\\Repo', 'c:/repo/../repo2', false],
+    ['C:\\Repo\\.\\', 'C:\\repo\\sub\\..\\x', true],
+    ['C:\\Repo', 'C:\\..\\repo\\sub', true],
+    ['C:\\Repo', 'D:\\repo', false],
+    ['/srv/repo', '///srv/repo/sub', true],
+    ['/srv/repo', '//srv/repo/sub', true],
+    ['/srv/repo', '//srv/Repo/sub', false],
+    ['/srv/repo', '//srv/repo2/sub', false],
+    ['///srv/repo', '/srv/repo', true],
+    ['/srv/repo', '////srv/repo2', false],
+  ])('matches detached shells from %s against %s (included: %s)', (projectCwd, cwd, included) => {
+    const shell = makeShell({ cwd })
+    const result = shellsForBoard([shell], {
+      activePlannerId: null,
+      workspacePtyIds: new Set(),
+      projectCwd,
+    })
+    expect(result.map((entry) => entry.id)).toEqual(included ? [shell.id] : [])
   })
 
   it('falls back to keeping an orphaned shell when the project has no cwd, like jobs do', () => {
     const shell = makeShell({ id: 'f', owner: null, cwd: 'C:\\anything' })
     const result = shellsForBoard([shell], {
       activePlannerId: null,
-      livePlannerIds: new Set(),
+      workspacePtyIds: new Set(),
       projectCwd: null,
     })
     expect(result).toEqual([{ ...shell, attachment: 'detached' as const }])
@@ -148,7 +191,7 @@ describe('shellsForBoard attachment', () => {
   it("marks the active planner's own shells attached", () => {
     const shells = shellsForBoard([shell('shell-01', 'p1', 'C:\\app')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\app',
     })
     expect(shells.map((s) => s.attachment)).toEqual(['attached'])
@@ -157,7 +200,7 @@ describe('shellsForBoard attachment', () => {
   it('marks a shell whose planner is gone detached, when its cwd is under the project', () => {
     const shells = shellsForBoard([shell('shell-02', 'p9', 'C:\\app\\api')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\app',
     })
     expect(shells.map((s) => [s.id, s.attachment])).toEqual([['shell-02', 'detached']])
@@ -166,7 +209,7 @@ describe('shellsForBoard attachment', () => {
   it('marks an ownerless shell detached', () => {
     const shells = shellsForBoard([shell('shell-03', null, 'C:\\app')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\app',
     })
     expect(shells.map((s) => s.attachment)).toEqual(['detached'])
@@ -175,7 +218,7 @@ describe('shellsForBoard attachment', () => {
   it("leaves another live planner's shell to that planner's tab", () => {
     const shells = shellsForBoard([shell('shell-04', 'p2', 'C:\\app')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1', 'p2']),
+      workspacePtyIds: new Set(['p1', 'p2']),
       projectCwd: 'C:\\app',
     })
     expect(shells).toEqual([])
