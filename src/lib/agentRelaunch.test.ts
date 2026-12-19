@@ -102,11 +102,7 @@ describe('relaunchAgentPty', () => {
       expect.any(String),
       'grok',
     )
-    expect(vi.mocked(openAgentLinkTerminalSetup)).toHaveBeenCalledWith(
-      'grok',
-      'C:\\repo',
-      false,
-    )
+    expect(vi.mocked(openAgentLinkTerminalSetup)).toHaveBeenCalledWith('grok', 'C:\\repo', false)
   })
 
   it('passes the OpenAgentLink override before the Codex resume subcommand', async () => {

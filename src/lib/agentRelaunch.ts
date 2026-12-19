@@ -49,8 +49,7 @@ export async function relaunchAgentPty({
     agent === 'claude' ? await claudeLaunchExtras({ ptyId, cwd, graphifyRepo }) : undefined
   const memoryArgs = await aiMemoryTerminalArgs(agent, cwd)
 
-  const orchestratorEnabled =
-    useProjectsStore.getState().preferences.enabledFeatures.orchestrator
+  const orchestratorEnabled = useProjectsStore.getState().preferences.enabledFeatures.orchestrator
   if (orchestratorEnabled && cwd) {
     const label = plannerLabelFor(ptyId, agent)
     if (agent === 'codex') {
