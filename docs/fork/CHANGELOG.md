@@ -71,6 +71,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- `Escape` closes an open list before its dialog
+  ([#113](https://github.com/NetoMouraJs/onetho/issues/113)). It also no longer skips the question
+  about unsaved changes in Preferences.
 - Cards of finished subagents can be removed from the orchestration board
   ([#110](https://github.com/NetoMouraJs/onetho/issues/110)). Their right-click menu now offers
   **Remove** and **Clear finished subagents**, also on a detached board.

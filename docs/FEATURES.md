@@ -123,7 +123,7 @@ Custom grids support `colSpan`, `rowSpan`, drag-and-drop swapping, and resizable
   | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle project tabs without reordering them |
   | `Ctrl++` / `Ctrl+-` / `Ctrl+0` | UI zoom in, out, reset (numpad variants included) |
   | `R` | Restart the selected terminal when focus is on the UI, not inside the terminal |
-  | `Esc` | Close the open modal, or leave fullscreen |
+  | `Esc` | Close the open list, then the modal, or leave fullscreen |
 
 ## System Integration
 

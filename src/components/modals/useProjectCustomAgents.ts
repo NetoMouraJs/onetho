@@ -65,7 +65,7 @@ export function useProjectCustomAgents({
   const back = () =>
     setView((current) => (current?.kind === 'form' && current.fromManage ? MANAGE_VIEW : null))
 
-  // The app closes the dialog on Escape from a window listener, so it is held off meanwhile.
+  // Escape goes back a step instead of closing the dialog, and app shortcuts wait meanwhile.
   useEffect(() => {
     if (!open || !view) return
     const release = suspendKeybindings()

@@ -511,3 +511,18 @@ describe('what New tab creates', () => {
     ])
   })
 })
+
+it('closes only the open list on the first Escape in New session', () => {
+  const { projectId } = setup()
+  render(<App />)
+  act(() => ui().openModal_('newTerminal', { projectId }))
+  const escape = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+  click('Agent')
+  expect(screen.getByRole('listbox')).toBeInTheDocument()
+  escape()
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+  expect(screen.getByRole('dialog')).toBeInTheDocument()
+  escape()
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+})
