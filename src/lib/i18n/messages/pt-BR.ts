@@ -2916,6 +2916,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.menuOpen': 'Abrir',
   'orchestrator.menuStop': 'Parar',
   'orchestrator.menuRestart': 'Reiniciar',
+  'orchestrator.menuRemove': 'Remover',
+  'orchestrator.menuClearFinishedSubagents': 'Limpar subagentes concluídos',
   'orchestrator.restartFailed': 'Não foi possível reiniciar o worker',
   'orchestrator.inspectorClose': 'Fechar',
   'orchestrator.shellCwd': 'em {path}',

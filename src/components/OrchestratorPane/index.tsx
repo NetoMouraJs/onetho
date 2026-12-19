@@ -71,7 +71,11 @@ import {
   shellTerminalPlan,
 } from '../../lib/orchestratorShells'
 import { renderShortcut, resolveShortcuts, shortcutsForJob } from '../../lib/orchestratorShortcuts'
-import { nativeSubagentJobs } from '../../lib/orchestratorSubagents'
+import {
+  finishedSubagentIds,
+  nativeSubagentJobs,
+  subagentNodeId,
+} from '../../lib/orchestratorSubagents'
 import { shouldAutoFit } from '../../lib/orchestratorViewPolicy'
 import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
 import { canAnswerJob } from '../../lib/jobCapabilities'
@@ -90,6 +94,7 @@ import {
   orchestratorShellRestart,
   orchestratorShellStop,
   type OrchestratorSnapshot,
+  requestAgentCanvasRemoval,
 } from '../../lib/tauri'
 import type { OrchestratorShortcut, Terminal, Theme } from '../../lib/types'
 import { useAgentCanvasStore } from '../../stores/agentCanvasStore'
@@ -903,7 +908,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   useEffect(() => retainOrchestratorFeed(), [])
 
   const subagentNodes = useAgentCanvasStore((s) => s.nodes)
+  const removeNodes = useAgentCanvasStore((s) => s.remove)
   const nodeCosts = useNodeCostStore((s) => s.byNodeId)
+  // A detached board only mirrors the main window's canvas, so the main window does the removing.
+  const removeSubagents = (ids: string[]) => {
+    if (detached) void requestAgentCanvasRemoval(ids).catch(() => undefined)
+    else removeNodes(ids)
+  }
 
   // Planners live app-wide (one per agent terminal, anywhere), so the snapshot is global — but the
   // board is opened from one project, and a planner from another project is noise here, not signal.
@@ -1021,6 +1032,10 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     [runs, heights, plannerId, promotedMediaByJobId, layoutShells],
   )
   const jobById = useMemo(() => new Map(groupJobs.map((job) => [job.id, job])), [groupJobs])
+  const menuJob = workerMenu ? jobById.get(workerMenu.id) : undefined
+  const finishedInMenu = menuJob?.native
+    ? finishedSubagentIds(subagentNodes, menuJob.plannerId)
+    : []
   const plannerTarget = useMemo(
     () => (plannerId ? findPlannerTerminal(projects, plannerId) : null),
     [projects, plannerId],
@@ -1933,15 +1948,19 @@ export const OrchestratorPane = memo(function OrchestratorPane({
           t={t}
         />
       )}
-      {workerMenu && jobById.has(workerMenu.id) ? (
+      {menuJob && workerMenu ? (
         <WorkerContextMenu
-          job={jobById.get(workerMenu.id)!}
+          job={menuJob}
           x={workerMenu.x}
           y={workerMenu.y}
           onOpen={reveal}
           onStop={(id) => void stopJob(id)}
           onRestart={(id) =>
             void runWorkerAction(() => orchestratorRestart(id), t('orchestrator.restartFailed'))
+          }
+          onRemoveSubagent={(id) => removeSubagents([subagentNodeId(id)])}
+          onClearFinishedSubagents={
+            finishedInMenu.length > 0 ? () => removeSubagents(finishedInMenu) : undefined
           }
           onClose={() => setWorkerMenu(null)}
         />

@@ -46,7 +46,8 @@ fullscreen; flat mode mixes panes from several projects.
   Codex terminal; the optional **Goal** becomes its first message.
 - The **orchestration board** sits next to the planner. It shows each planner as a tab, every run
   and worker as a card, and Claude's own subagents and any shell the planner leaves running in
-  the background.
+  the background. Right-click one of those that finished to remove its card, or to clear every
+  finished one of that planner.
 - Each job snapshot (board, `oc_status`, `oc_check`) includes a `capabilities` object:
   `send`, `resume`, `steer`, `answer`, `readOnly`, `askForApproval`, `isolate`. Values follow the
   runtime and the job's current state (for example Cursor/Grok never steer or answer; a settled

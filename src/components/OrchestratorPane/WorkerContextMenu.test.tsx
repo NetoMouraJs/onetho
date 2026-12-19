@@ -30,9 +30,23 @@ function job(overrides: Partial<OrchestratorJob>): OrchestratorJob {
   }
 }
 
-function openMenu(worker: OrchestratorJob) {
-  const handlers = { onOpen: vi.fn(), onStop: vi.fn(), onRestart: vi.fn(), onClose: vi.fn() }
-  render(<WorkerContextMenu job={worker} x={10} y={20} {...handlers} />)
+function openMenu(worker: OrchestratorJob, onClearFinishedSubagents?: () => void) {
+  const handlers = {
+    onOpen: vi.fn(),
+    onStop: vi.fn(),
+    onRestart: vi.fn(),
+    onRemoveSubagent: vi.fn(),
+    onClose: vi.fn(),
+  }
+  render(
+    <WorkerContextMenu
+      job={worker}
+      x={10}
+      y={20}
+      {...handlers}
+      onClearFinishedSubagents={onClearFinishedSubagents}
+    />,
+  )
   const labels = screen.getAllByRole('menuitem').map((item) => item.textContent)
   return { handlers, labels }
 }
@@ -64,6 +78,32 @@ describe('WorkerContextMenu', () => {
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Open' }))
     expect(handlers.onOpen).toHaveBeenCalledWith('job-07')
+  })
+
+  it('removes a finished subagent and clears the finished ones (#110)', () => {
+    const finished = job({ id: 'subagent:a1', status: 'done', native: true })
+    const clear = vi.fn()
+    const { handlers, labels } = openMenu(finished, clear)
+    expect(labels).toEqual(['Open', 'Remove', 'Clear finished subagents'])
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }))
+    expect(handlers.onRemoveSubagent).toHaveBeenCalledWith('subagent:a1')
+    expect(clear).not.toHaveBeenCalled()
+    cleanup()
+
+    openMenu(finished, clear)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Clear finished subagents' }))
+    expect(clear).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a running subagent but can clear its finished siblings', () => {
+    const { labels } = openMenu(job({ status: 'running', native: true }), vi.fn())
+    expect(labels).toEqual(['Open', 'Clear finished subagents'])
+  })
+
+  it('never offers the subagent actions for a delegated worker', () => {
+    const { labels } = openMenu(job({ status: 'done' }), vi.fn())
+    expect(labels).toEqual(['Open', 'Restart'])
   })
 
   it('restarts the worker it was opened on', () => {
