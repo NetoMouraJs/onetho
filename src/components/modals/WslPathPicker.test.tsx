@@ -29,6 +29,7 @@ vi.mock('../../stores/uiStore', () => ({
     selector({ pushToast: vi.fn() }),
 }))
 
+import { Modal } from './Modal'
 import { WslPathPicker } from './WslPathPicker'
 
 afterEach(() => {
@@ -95,6 +96,24 @@ describe('WslPathPicker', () => {
       ),
     )
     expect(tauri.wslDistroHome).toHaveBeenCalledWith('Debian')
+  })
+
+  it('closes only the distro list on the first Escape inside a dialog', async () => {
+    tauri.listWslDistros.mockResolvedValue(['Debian'])
+    const onClose = vi.fn()
+    render(
+      <Modal open onClose={onClose} title="New session">
+        <WslPathPicker onPick={vi.fn()} />
+      </Modal>,
+    )
+    const escape = () => fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'WSL' }))
+    escape()
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+    escape()
+    expect(onClose).toHaveBeenCalledOnce()
   })
 
   it('leaves the field untouched when the folder browser is cancelled', async () => {

@@ -29,6 +29,28 @@ describe('plugin keybinding suspension', () => {
   })
 })
 
+describe('Escape with a dialog open', () => {
+  const openDialog = () => {
+    useUiStore.getState().openModal_('preferences')
+    renderHook(() => useKeybindings())
+  }
+
+  it('closes a dialog that leaves the key alone', () => {
+    openDialog()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(useUiStore.getState().openModal).toBeNull()
+  })
+
+  it('leaves a dialog open when it handled the key itself', () => {
+    openDialog()
+    const handle = (event: KeyboardEvent) => event.preventDefault()
+    document.addEventListener('keydown', handle)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    document.removeEventListener('keydown', handle)
+    expect(useUiStore.getState().openModal).toBe('preferences')
+  })
+})
+
 describe('repeating the last session', () => {
   const store = () => useProjectsStore.getState()
   const realCreate = store().createAgentTerminal

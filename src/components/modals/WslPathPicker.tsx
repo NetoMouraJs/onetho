@@ -91,7 +91,12 @@ export function WslPathPicker({ onPick, compact = false, triggerClassName }: Wsl
         {t('term.wslPick')}
       </button>
       {open ? (
-        <div className={styles.menu} role="menu" aria-label={t('term.wslPickTitle')}>
+        <div
+          className={styles.menu}
+          role="menu"
+          aria-label={t('term.wslPickTitle')}
+          data-alethe-dropdown-menu=""
+        >
           {distros.map((distro) => (
             <button
               key={distro}
