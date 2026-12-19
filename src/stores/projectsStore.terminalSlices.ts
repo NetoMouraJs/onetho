@@ -78,11 +78,14 @@ export function createTerminalsSlice({
           },
         })
         terminal.gridId = args.gridId
+        // A custom agent's folder is its own; the project's later sessions do not follow it.
+        const movesProjectFolder =
+          !args.worktreeAgentId && !args.firstTab.customLaunch && Boolean(finalCwd)
         const projects = state.projects.map((p) =>
           p.id === projectId
             ? {
                 ...p,
-                ...(!args.worktreeAgentId && finalCwd ? { defaultCwd: finalCwd } : {}),
+                ...(movesProjectFolder ? { defaultCwd: finalCwd } : {}),
                 terminals: [...p.terminals, terminal],
               }
             : p,

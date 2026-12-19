@@ -56,6 +56,7 @@ export function makeDefaultTerminal(args: {
   cwd: string
   firstTab: {
     type: AgentType
+    name?: string
     cwd: string
     extraArgs?: string[]
     runAsAdmin?: boolean
@@ -89,7 +90,7 @@ export function makeDefaultTerminal(args: {
       {
         id: tabId,
         type: args.firstTab.type,
-        name: args.firstTab.type,
+        name: args.firstTab.name ?? args.firstTab.type,
         cwd: args.firstTab.cwd,
         lastUsedAt: now,
         ptyId: args.firstTab.ptyId ?? null,

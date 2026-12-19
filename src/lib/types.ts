@@ -610,15 +610,19 @@ export type WorkspaceHistoryEntry = {
 }
 
 export type TerminalCreationPreset = {
+  /** Set when a project custom agent was used, since only that project offers it. */
+  projectId?: string
   name: string
   cwd: string
   firstTab: {
     type: AgentType
+    name?: string
     cwd: string
     extraArgs?: string[]
     runAsAdmin?: boolean
     runtimeProfile?: AgentRuntimeProfile
     useRouter9?: boolean
+    customLaunch?: TabCustomLaunch
   }
 }
 

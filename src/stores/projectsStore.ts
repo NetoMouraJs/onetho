@@ -225,6 +225,7 @@ export type ProjectsState = ProjectsFile & {
       cwd: string
       firstTab: {
         type: AgentType
+        name?: string
         cwd: string
         extraArgs?: string[]
         runAsAdmin?: boolean
@@ -250,6 +251,7 @@ export type ProjectsState = ProjectsFile & {
       cwd: string
       firstTab: {
         type: AgentType
+        name?: string
         cwd: string
         extraArgs?: string[]
         runAsAdmin?: boolean

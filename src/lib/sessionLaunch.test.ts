@@ -197,7 +197,12 @@ describe('buildCustomAgentLaunch', () => {
   })
 
   it('keeps the Codex subcommand first, then follows the tab', () => {
-    expect(buildCustomAgentLaunch('codex', ['resume', uuid]).args).toEqual(['resume', uuid])
+    // The id stays out of the launch: only the watcher reports a Codex session.
+    expect(buildCustomAgentLaunch('codex', ['resume', uuid])).toEqual({
+      args: ['resume', uuid],
+      sessionId: undefined,
+      createdSession: false,
+    })
     expect(buildCustomAgentLaunch('codex', ['fork', uuid, '--full-auto'], own).args).toEqual([
       'resume',
       own,

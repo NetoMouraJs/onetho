@@ -158,6 +158,52 @@ function resumedSessionId(agent: AgentType, args: readonly string[]): string | u
   return candidates.find((value) => value !== undefined && UUID_RE.test(value))
 }
 
+/** Flags that open a list to choose from when they come without a value. */
+const PICKER_FLAGS: ReadonlySet<string> = new Set(['--resume', '-r', ...CLAUDE_TYPED_SESSION_FLAGS])
+
+function opensSessionPicker(args: readonly string[]): boolean {
+  return args.some((arg, index) => {
+    const [flag, value] = arg.split('=', 2)
+    if (!PICKER_FLAGS.has(flag)) return false
+    if (value !== undefined) return value === ''
+    const next = args[index + 1]
+    return next === undefined || next.startsWith('-')
+  })
+}
+
+/** What follows `codex resume`, or null when the command does something else. */
+function codexResumeArgs(args: readonly string[]): string[] | null {
+  const index = args.findIndex((arg) => CODEX_SESSION_SUBCOMMANDS.has(arg))
+  return args[index] === 'resume' ? args.slice(index + 1) : null
+}
+
+/**
+ * The session id a typed command reopens, for finding the tab that already follows it. Kept apart
+ * from the launch, where Codex session ids only come from its watcher.
+ */
+export function typedSessionId(agent: AgentType, args: readonly string[]): string | undefined {
+  if (agent !== 'codex') return resumedSessionId(agent, args)
+  const rest = codexResumeArgs(args)
+  // With `--last`, an id is part of the prompt.
+  if (!rest || rest.includes('--last') || forksSession(args)) return undefined
+  return rest.find((arg) => UUID_RE.test(arg))
+}
+
+/** `codex resume` with a session id, a name or `--last`; on its own it opens a list. */
+function codexResumesFixedSession(args: readonly string[]): boolean {
+  const rest = codexResumeArgs(args)
+  if (!rest) return false
+  if (rest.some((arg) => arg === '--last' || UUID_RE.test(arg))) return true
+  const [name] = rest.filter((arg) => !CODEX_SESSION_FLAGS.has(arg))
+  return name !== undefined && !name.startsWith('-')
+}
+
+/** Whether the typed arguments always lead to the same conversation: no fork, nothing to choose. */
+export function namesFixedConversation(agent: AgentType, args: readonly string[]): boolean {
+  if (!hasSessionArgs(agent, args) || forksSession(args)) return false
+  return agent === 'codex' ? codexResumesFixedSession(args) : !opensSessionPicker(args)
+}
+
 /** Claude's per-launch flags for its MCP servers and hooks settings. */
 export function claudeLaunchFlags(
   mcpConfigPaths?: readonly string[],

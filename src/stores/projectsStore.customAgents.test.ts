@@ -85,6 +85,23 @@ describe('project custom agents in the store', () => {
     expect(projectById(project.id).terminals).toEqual(before)
   })
 
+  it.each([
+    ['keeps the folder of the project for a custom agent', 'claude --model opus', 'D:/repo'],
+    ['moves it for a built-in agent, as before', null, 'D:/elsewhere'],
+  ])('%s', async (_name, command, expected) => {
+    const project = store().createProject({ name: 'Repo', defaultCwd: 'D:/repo' })
+    const tab = command ? customAgentTab({ id: 'a1', command })! : { type: 'claude' as const }
+
+    const terminal = await store().createAgentTerminal(project.id, {
+      name: 'Claude',
+      cwd: 'D:/elsewhere',
+      firstTab: { cwd: 'D:/elsewhere', ...tab },
+    })
+
+    expect(terminal.cwd).toBe('D:/elsewhere')
+    expect(projectById(project.id).defaultCwd).toBe(expected)
+  })
+
   it('copies the launch into every kind of new tab', async () => {
     const { project, agent, terminal } = projectWithTab('claude agents --cwd .')
     const tab = customAgentTab(agent)!
