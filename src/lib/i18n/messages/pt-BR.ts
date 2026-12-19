@@ -2848,6 +2848,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.noPlannerTitle': 'Trabalho delegado de fora de um terminal de agente',
   'orchestrator.plannerTitle': '{label} · {agent}',
   'orchestrator.disambiguatedPlanner': '{id} · {agent} · {label}',
+  'orchestrator.disambiguatedPlannerSameAgent': '{id} · {label}',
   'orchestrator.unknownPlannerAgent': 'Agente desconhecido',
   'orchestrator.emptyPlanner': 'Este planner ainda não delegou nenhum trabalho.',
   'orchestrator.noWorkers': 'Nenhum worker sob este planner.',

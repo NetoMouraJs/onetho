@@ -106,8 +106,8 @@ Notable user-facing changes to **Alethe** are documented here. The format is bas
 
 ### Fixed
 
-- **Orchestration board.** Jobs and shells stay with their planner's project. Grouped boards wait
-  for their planner to register, and same-name tabs show the agent and a short ID.
+- **Orchestration board.** Jobs and shells stay with their planner's project. A grouped board
+  never opens on another planner, and same-name tabs show the agent and a short ID.
 - **Orchestration history on Windows.** Completed worker results are saved when another process briefly holds the history file open.
 - **Orchestration shell inspector.** Live terminal output keeps updating when the shell is open
   in the inspector without a workspace tab.

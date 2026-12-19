@@ -24,7 +24,7 @@ export type ShellsForBoardParams = {
   /** The board's current tab, if any: that planner's shells show regardless of cwd. */
   activePlannerId: string | null
   /** Planner PTYs still associated with tabs across all projects. */
-  livePlannerIds: ReadonlySet<string>
+  workspacePtyIds: ReadonlySet<string>
   /** The project's default cwd, or null when it has none. */
   projectCwd: string | null
 }
@@ -41,7 +41,7 @@ export type BoardShell = OrchestratorShell & { attachment: ShellAttachment }
  */
 export function shellsForBoard(
   shells: readonly OrchestratorShell[],
-  { activePlannerId, livePlannerIds, projectCwd }: ShellsForBoardParams,
+  { activePlannerId, workspacePtyIds, projectCwd }: ShellsForBoardParams,
 ): BoardShell[] {
   const board: BoardShell[] = []
   for (const shell of shells) {
@@ -50,7 +50,7 @@ export function shellsForBoard(
       board.push({ ...shell, attachment: 'attached' })
       continue
     }
-    if (ownerId !== null && livePlannerIds.has(ownerId)) continue
+    if (ownerId !== null && workspacePtyIds.has(ownerId)) continue
     if (!projectCwd || isCwdWithin(shell.cwd, projectCwd)) {
       board.push({ ...shell, attachment: 'detached' })
     }

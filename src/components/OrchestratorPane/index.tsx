@@ -84,7 +84,6 @@ import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
 import { basename, isCwdWithin } from '../../lib/paths'
 import {
   listenOrchestratorFocusPlanner,
-  listenPtyExit,
   openOrchestrationWindow,
   orchestratorAnswer,
   orchestratorCancelJob,
@@ -99,7 +98,6 @@ import {
   orchestratorShellStop,
   type OrchestratorSnapshot,
   requestAgentCanvasRemoval,
-  ptyExists,
 } from '../../lib/tauri'
 import type { OrchestratorShortcut, Terminal, Theme } from '../../lib/types'
 import { useAgentCanvasStore } from '../../stores/agentCanvasStore'
@@ -163,13 +161,14 @@ function disambiguatePlannerLabels(groups: PlannerGroup[], t: TFunction): Planne
     ) {
       length += 1
     }
+    const shortId = id.slice(0, length)
+    const agentName = agent ? agentLabel(agent) : t('orchestrator.unknownPlannerAgent')
     return {
       ...group,
-      label: t('orchestrator.disambiguatedPlanner', {
-        id: id.slice(0, length),
-        agent: agent ? agentLabel(agent) : t('orchestrator.unknownPlannerAgent'),
-        label,
-      }),
+      label:
+        agentName === label
+          ? t('orchestrator.disambiguatedPlannerSameAgent', { id: shortId, label })
+          : t('orchestrator.disambiguatedPlanner', { id: shortId, agent: agentName, label }),
     }
   })
 }
@@ -799,7 +798,7 @@ function PlannerTab({ group, selected, theme, shells, onSelect, t }: PlannerTabP
   const { count, live } = plannerTabActivity(group.jobs.length, shells, group.id, terminalAlive)
   const title = group.label
     ? live
-      ? group.agent
+      ? group.agent && !group.label.includes(agentLabel(group.agent))
         ? t('orchestrator.plannerTitle', { label: group.label, agent: group.agent })
         : group.label
       : t('orchestrator.plannerGone')
@@ -873,92 +872,6 @@ function ShellGroupNode({ node, attachment, count, bind, t }: ShellGroupNodeProp
       </div>
     </article>
   )
-}
-
-/** How often a waiting detached board asks again whether its registered planner PTY exists. */
-export const PLANNER_PTY_RETRY_MS = 1000
-
-/**
- * The detached window is its own webview with an empty terminal runtime store, so it asks the
- * backend which registered planner PTYs exist. A restored registration can precede the PTY's
- * spawn without a later snapshot, so while none is confirmed it retries on a timer and on each
- * snapshot; it stops once one is confirmed or the board unmounts. A confirmed PTY's exit event
- * sends the board back to waiting, which also picks up a restart under the same id.
- */
-function useBackendRunningPlanners(
-  detached: boolean,
-  registeredIds: string[],
-  planners: OrchestratorSnapshot['planners'],
-): string[] {
-  const [running, setRunning] = useState<string[]>([])
-  const [listeningKey, setListeningKey] = useState<string | null>(null)
-  const exitGeneration = useRef(0)
-  const delayNextCheck = useRef(false)
-  const registeredKey = registeredIds.join(',')
-  const confirmed = registeredIds.some((id) => running.includes(id))
-  const recheck = detached && !confirmed && listeningKey === registeredKey ? planners : null
-  // Side effect: exit subscriptions for the registered planner PTYs, set up before any check so an
-  // exit can never slip between a positive check and its subscription.
-  useEffect(() => {
-    if (!detached || registeredKey === '') return
-    let disposed = false
-    const subscriptions = registeredKey.split(',').map((id) =>
-      listenPtyExit(id, () => {
-        // The backend emits the exit before it drops the session, so an immediate check could
-        // still see it: invalidate checks in flight and let the next one wait a retry interval.
-        exitGeneration.current += 1
-        delayNextCheck.current = true
-        setRunning((current) => current.filter((entry) => entry !== id))
-      }),
-    )
-    // Without exit events a confirmation could go stale, so a failed subscription keeps waiting.
-    void Promise.all(subscriptions).then(
-      () => {
-        if (!disposed) setListeningKey(registeredKey)
-      },
-      () => {
-        if (!disposed) setListeningKey(null)
-      },
-    )
-    return () => {
-      disposed = true
-      for (const subscription of subscriptions) {
-        void subscription.then(
-          (unlisten) => unlisten(),
-          () => undefined,
-        )
-      }
-    }
-  }, [detached, registeredKey])
-  // Side effect: backend polling whose answer gates the board, only while it waits on its planner.
-  useEffect(() => {
-    if (recheck === null || registeredKey === '') return
-    const ids = registeredKey.split(',')
-    let cancelled = false
-    let retry: ReturnType<typeof setTimeout> | undefined
-    const check = async () => {
-      const generation = exitGeneration.current
-      const exists = await Promise.all(ids.map((id) => ptyExists(id).catch(() => false)))
-      if (cancelled) return
-      const found = ids.filter((_, index) => exists[index])
-      if (found.length > 0 && generation === exitGeneration.current) {
-        setRunning(found)
-        return
-      }
-      retry = setTimeout(() => void check(), PLANNER_PTY_RETRY_MS)
-    }
-    if (delayNextCheck.current) {
-      delayNextCheck.current = false
-      retry = setTimeout(() => void check(), PLANNER_PTY_RETRY_MS)
-    } else {
-      void check()
-    }
-    return () => {
-      cancelled = true
-      clearTimeout(retry)
-    }
-  }, [recheck, registeredKey])
-  return running
 }
 
 export type OrchestratorPaneProps = {
@@ -1057,40 +970,24 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     })
   }, [openModal, project?.defaultCwd, projectId, selectedPlanner])
   // Workspace tabs locate owners. The backend retains registrations for historical work.
-  const { projectTabs, livePlannerIds } = useMemo(() => {
+  const { projectTabs, workspacePtyIds } = useMemo(() => {
     const projectTabs = new Map<string, Terminal['tabs'][number]>()
-    const livePlannerIds = new Set<string>()
+    const workspacePtyIds = new Set<string>()
     for (const item of projects) {
       for (const term of item.terminals) {
         for (const tab of term.tabs) {
           if (!tab.ptyId) continue
-          livePlannerIds.add(tab.ptyId)
+          workspacePtyIds.add(tab.ptyId)
           if (item.id === projectId) projectTabs.set(tab.ptyId, tab)
         }
       }
     }
-    return { projectTabs, livePlannerIds }
+    return { projectTabs, workspacePtyIds }
   }, [projects, projectId])
   const ownPlannerIds = useMemo(
     () => boardPlannerIds(project ?? undefined, terminal.id),
     [project, terminal.id],
   )
-  // A restored tab keeps its PTY id and the backend keeps that id's old registration, so only a
-  // PTY running in this session makes the grouped planner's registration current.
-  const registeredOwnPlannerIds = (ownPlannerIds ?? []).filter((id) =>
-    snapshot.planners.some((p) => p.id === id),
-  )
-  const storeRunningKey = useTerminalsStore((state) =>
-    registeredOwnPlannerIds.filter((id) => state.byPtyId[id]?.alive).join(','),
-  )
-  const backendRunningIds = useBackendRunningPlanners(
-    detached,
-    registeredOwnPlannerIds,
-    snapshot.planners,
-  )
-  const runningOwnPlannerIds = detached ? backendRunningIds : storeRunningKey.split(',')
-  const ownPlannerId = registeredOwnPlannerIds.find((id) => runningOwnPlannerIds.includes(id))
-  const waitingForPlanner = ownPlannerIds !== null && ownPlannerId === undefined
   const projectCwd = project?.defaultCwd ?? null
 
   const projectSubagentNodes = useMemo(
@@ -1101,22 +998,14 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   useNodeCostPolling(projectSubagentNodes)
 
   const jobs = useMemo(() => {
-    if (waitingForPlanner) return []
     const native = nativeSubagentJobs(subagentNodes, nodeCosts)
     const all = native.length > 0 ? [...snapshot.jobs, ...native] : snapshot.jobs
     return all.filter(({ plannerId, cwd }) => {
-      if (plannerId && livePlannerIds.has(plannerId)) return projectTabs.has(plannerId)
-      return !projectCwd || isCwdWithin(cwd, projectCwd)
+      if (plannerId && workspacePtyIds.has(plannerId)) return projectTabs.has(plannerId)
+      // Without a folder nothing ties a closed planner's work to this project.
+      return projectCwd ? isCwdWithin(cwd, projectCwd) : !plannerId
     })
-  }, [
-    snapshot.jobs,
-    subagentNodes,
-    nodeCosts,
-    projectTabs,
-    livePlannerIds,
-    projectCwd,
-    waitingForPlanner,
-  ])
+  }, [snapshot.jobs, subagentNodes, nodeCosts, projectTabs, workspacePtyIds, projectCwd])
   // Every planner id these jobs could point at, so a shortcut's visibility can react to that one
   // terminal dying without depending on the whole `byPtyId` map (which changes for any terminal).
   const jobPlannerIds = useMemo(
@@ -1131,12 +1020,11 @@ export const OrchestratorPane = memo(function OrchestratorPane({
       .sort()
       .join(','),
   )
-  const alivePlannerIds = useMemo(
+  const aworkspacePtyIds = useMemo(
     () => new Set(alivePlannerKey ? alivePlannerKey.split(',') : []),
     [alivePlannerKey],
   )
   const groups = useMemo(() => {
-    if (waitingForPlanner) return []
     const planners = snapshot.planners
       .filter(({ id }) => projectTabs.has(id))
       .map((planner) => ({
@@ -1144,12 +1032,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
         agent: planner.agent.trim() || projectTabs.get(planner.id)?.type || '',
       }))
     return disambiguatePlannerLabels(groupPlanners(jobs, planners, snapshot.planners), t)
-  }, [jobs, projectTabs, snapshot.planners, t, waitingForPlanner])
+  }, [jobs, projectTabs, snapshot.planners, t])
+  // A board grouped with a planner opens on that planner or on none, never on another one.
+  const defaultGroup = ownPlannerIds
+    ? ownPlannerIds.map((id) => groups.find((group) => group.id === id)).find(Boolean)
+    : groups[0]
   const activeGroup =
-    groups.find((group) => plannerKey(group) === selectedPlanner) ??
-    groups.find((group) => group.id === ownPlannerId) ??
-    groups[0] ??
-    null
+    groups.find((group) => plannerKey(group) === selectedPlanner) ?? defaultGroup ?? null
   const groupJobs = useMemo(() => activeGroup?.jobs ?? [], [activeGroup])
   const spendByAgent = useMemo(
     () => aggregateAgentSpend([...groupJobs, ...(activeGroup?.superseded ?? [])]),
@@ -1158,14 +1047,15 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   const runs = useMemo(() => activeGroup?.runs ?? [], [activeGroup])
   const plannerId = activeGroup?.id ?? null
   const liveActivePlannerId = plannerId !== null && projectTabs.has(plannerId) ? plannerId : null
-  const shells = useMemo(() => {
-    if (waitingForPlanner) return []
-    return shellsForBoard(snapshot.shells, {
-      activePlannerId: liveActivePlannerId,
-      livePlannerIds,
-      projectCwd,
-    })
-  }, [snapshot.shells, liveActivePlannerId, livePlannerIds, projectCwd, waitingForPlanner])
+  const shells = useMemo(
+    () =>
+      shellsForBoard(snapshot.shells, {
+        activePlannerId: liveActivePlannerId,
+        workspacePtyIds,
+        projectCwd,
+      }),
+    [snapshot.shells, liveActivePlannerId, workspacePtyIds, projectCwd],
+  )
   const shellById = useMemo(() => new Map(shells.map((shell) => [shell.id, shell])), [shells])
   const layoutShells = useMemo<LayoutShell[]>(
     () =>
@@ -1454,10 +1344,10 @@ export const OrchestratorPane = memo(function OrchestratorPane({
 
   // Whether the terminal this job's agent runs in is still alive, independent of the job's own
   // status — a finished worker's planner can easily have moved on to another terminal by then.
-  // Backed by the subscribed `alivePlannerIds` above, so a planner dying while its jobs sit idle
+  // Backed by the subscribed `aworkspacePtyIds` above, so a planner dying while its jobs sit idle
   // still hides its shortcuts instead of leaving stale buttons pointed at a dead terminal.
   const plannerAliveFor = (job: OrchestratorJob): boolean =>
-    job.plannerId ? alivePlannerIds.has(job.plannerId) : false
+    job.plannerId ? aworkspacePtyIds.has(job.plannerId) : false
 
   // The instruction is typed into the planner's input and left there: the person edits it and sends.
   const sendShortcut = async (job: OrchestratorJob, shortcut: OrchestratorShortcut) => {
@@ -1798,7 +1688,9 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                 group={group}
                 selected={plannerKey(group) === activeKey}
                 theme={theme}
-                shells={group.id !== null && projectTabs.has(group.id) ? snapshot.shells : EMPTY.shells}
+                shells={
+                  group.id !== null && projectTabs.has(group.id) ? snapshot.shells : EMPTY.shells
+                }
                 onSelect={openPlanner}
                 t={t}
               />

@@ -58,12 +58,6 @@ const fixtures = vi.hoisted(() => {
       roles: [],
     },
     jobs: vi.fn(),
-    ptyExists: vi.fn(async (_id: string) => false),
-    exitHandlers: new Map<string, () => void>(),
-    listenPtyExit: vi.fn(async (id: string, handler: () => void) => {
-      fixtures.exitHandlers.set(id, handler)
-      return () => fixtures.exitHandlers.delete(id)
-    }),
     push: undefined as ((snapshot: unknown) => void) | undefined,
     listen: vi.fn((handler: (snapshot: unknown) => void) => {
       fixtures.push = handler
@@ -78,7 +72,10 @@ vi.mock('../../hooks/useOrchestratorQuotaWarnings', () => ({
 vi.mock('../../lib/i18n', async () => {
   const { en } = await import('../../lib/i18n/messages/en')
   const translate = (key: string, values?: Record<string, string | number>) => {
-    if (key === 'orchestrator.disambiguatedPlanner') {
+    if (
+      key === 'orchestrator.disambiguatedPlanner' ||
+      key === 'orchestrator.disambiguatedPlannerSameAgent'
+    ) {
       return en[key].replace(/\{(\w+)\}/g, (_, field) => String(values?.[field]))
     }
     if (key === 'orchestrator.percent') return `${values?.value}%`
@@ -98,8 +95,6 @@ vi.mock('../../lib/tauri', () => ({
   orchestratorShellStop: vi.fn(),
   orchestratorRestart: vi.fn(),
   openOrchestrationWindow: vi.fn(),
-  ptyExists: fixtures.ptyExists,
-  listenPtyExit: fixtures.listenPtyExit,
 }))
 vi.mock('../../lib/agentCanvasMirror', () => ({ startAgentCanvasMirror: vi.fn() }))
 vi.mock('../../stores/agentCanvasStore', () => ({
@@ -160,7 +155,7 @@ vi.mock('./ShellNode', () => ({
 vi.mock('./WorkerContextMenu', () => ({ WorkerContextMenu: () => null }))
 vi.mock('../XTermView/terminalWrite', () => ({ writePtyChunked: vi.fn() }))
 
-import { OrchestratorPane, PLANNER_PTY_RETRY_MS } from './index'
+import { OrchestratorPane } from './index'
 
 let resizeCallback: ResizeObserverCallback | undefined
 
@@ -186,10 +181,6 @@ afterEach(() => {
   fixtures.quotaWarnings = []
   fixtures.projects = [fixtures.project]
   fixtures.alivePtys = new Set(['planner-pty'])
-  fixtures.ptyExists.mockReset()
-  fixtures.ptyExists.mockResolvedValue(false)
-  fixtures.listenPtyExit.mockClear()
-  fixtures.exitHandlers.clear()
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -197,7 +188,9 @@ afterEach(() => {
   fixtures.snapshot.jobs[0].routing = null
 })
 
-const board = <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />
+const board = (
+  <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />
+)
 
 function plannerShell(name: string, plannerId: string | null, cwd = 'C:\\repo'): OrchestratorShell {
   return {
@@ -210,6 +203,28 @@ function plannerShell(name: string, plannerId: string | null, cwd = 'C:\\repo'):
     status: 'running',
     exitCode: null,
     startedAtMs: 0,
+  }
+}
+
+function groupedWith(ptyId: string | null) {
+  const [other] = fixtures.project.terminals
+  return {
+    ...fixtures.project,
+    paneGroups: [
+      {
+        id: 'group',
+        kind: 'orchestration' as const,
+        paneIds: ['grouped-terminal', 'board-terminal'],
+      },
+    ],
+    terminals: [
+      other,
+      {
+        id: 'grouped-terminal',
+        activeTabId: 'grouped-tab',
+        tabs: [{ id: 'grouped-tab', type: 'claude', ptyId }],
+      },
+    ],
   }
 }
 
@@ -240,7 +255,13 @@ describe('OrchestratorPane planner ownership', () => {
       jobs: [
         { ...job, cwd: 'C:\\elsewhere' },
         { ...job, id: 'foreign-job', plannerId: 'foreign-pty', spec: 'Foreign job' },
-        { ...job, id: 'old-job', plannerId: 'gone-pty', spec: 'Historical job', cwd: 'c:/REPO/sub' },
+        {
+          ...job,
+          id: 'old-job',
+          plannerId: 'gone-pty',
+          spec: 'Historical job',
+          cwd: 'c:/REPO/sub',
+        },
         { ...job, id: 'unowned-job', plannerId: null, spec: 'Ownerless job', cwd: 'c:/REPO' },
         { ...job, id: 'sibling-job', plannerId: null, spec: 'Sibling job', cwd: 'C:\\repo2' },
       ],
@@ -275,385 +296,123 @@ describe('OrchestratorPane planner ownership', () => {
     expect(screen.queryByText('Foreign job')).toBeNull()
   })
 
-  it.each(['pending-pty', null])('waits for its grouped planner to register (initial PTY: %s)', async (ptyId) => {
-    const [other] = fixtures.project.terminals
-    const groupedTerminal = {
-      id: 'grouped-terminal',
-      activeTabId: 'grouped-tab',
-      tabs: [{ id: 'grouped-tab', type: 'claude', ptyId }],
-    }
-    fixtures.projects = [
-      {
-        ...fixtures.project,
-        paneGroups: [
-          { id: 'group', kind: 'orchestration', paneIds: [groupedTerminal.id, 'board-terminal'] },
-        ],
-        terminals: [other, groupedTerminal],
-      },
-    ]
-    fixtures.jobs.mockResolvedValue({
-      ...fixtures.snapshot,
-      shells: [plannerShell('Other shell', 'planner-pty')],
-    })
-    const { rerender } = render(board)
-    await act(async () => {})
-
-    expect(screen.getByText('orchestrator.emptyTitle')).toBeVisible()
-    expect(screen.queryByRole('tab')).toBeNull()
-    expect(screen.queryByText('Build a thing')).toBeNull()
-    expect(screen.queryByText('Other shell')).toBeNull()
-
-    const ownPty = 'pending-pty'
-    fixtures.projects = [
-      {
-        ...fixtures.projects[0],
-        terminals: [
-          other,
-          { ...groupedTerminal, tabs: [{ ...groupedTerminal.tabs[0], ptyId: ownPty }] },
-        ],
-      },
-    ]
-    fixtures.alivePtys.add(ownPty)
-    rerender(<OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />)
-    await act(async () => {
-      fixtures.push?.({
+  it.each(['pending-pty', null])(
+    'opens on no planner until its own registers (initial PTY: %s)',
+    async (ptyId) => {
+      fixtures.projects = [groupedWith(ptyId)]
+      fixtures.jobs.mockResolvedValue({
         ...fixtures.snapshot,
-        planners: [
-          ...fixtures.snapshot.planners,
-          { id: ownPty, label: 'Zulu planner', agent: 'claude' },
-        ],
+        shells: [plannerShell('Other shell', 'planner-pty'), plannerShell('Folder shell', null)],
       })
-    })
-    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Zulu planner')
-    expect(screen.getByText('orchestrator.emptyPlanner')).toBeVisible()
-    expect(screen.queryByText('Build a thing')).toBeNull()
+      const { rerender } = render(board)
 
-    const otherTab = screen.getByRole('tab', { selected: false })
-    fireEvent.click(otherTab)
-    expect(otherTab).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText('Build a thing')).toBeVisible()
-  })
+      // A shell still running in the folder has to stay within reach while the planner is missing.
+      expect(await screen.findByText('Folder shell')).toBeVisible()
+      expect(screen.getByRole('tab')).toHaveAttribute('aria-selected', 'false')
+      expect(screen.queryByText('Build a thing')).toBeNull()
+      expect(screen.queryByText('Other shell')).toBeNull()
 
-  it('waits on a restored planner registration until its PTY runs again', async () => {
-    const [other] = fixtures.project.terminals
-    const restoredPty = 'restored-pty'
-    const groupedTerminal = {
-      id: 'grouped-terminal',
-      activeTabId: 'grouped-tab',
-      tabs: [{ id: 'grouped-tab', type: 'claude', ptyId: restoredPty }],
-    }
-    fixtures.projects = [
-      {
-        ...fixtures.project,
-        paneGroups: [
-          { id: 'group', kind: 'orchestration', paneIds: [groupedTerminal.id, 'board-terminal'] },
-        ],
-        terminals: [other, groupedTerminal],
-      },
-    ]
-    fixtures.jobs.mockResolvedValue({
-      ...fixtures.snapshot,
-      planners: [
-        ...fixtures.snapshot.planners,
-        { id: restoredPty, label: 'Restored planner', agent: 'claude' },
-      ],
-      shells: [plannerShell('Other shell', 'planner-pty')],
-    })
-    const { rerender } = render(board)
-    await act(async () => {})
-
-    expect(screen.getByText('orchestrator.emptyTitle')).toBeVisible()
-    expect(screen.queryByRole('tab')).toBeNull()
-    expect(screen.queryByText('Build a thing')).toBeNull()
-    expect(screen.queryByText('Other shell')).toBeNull()
-
-    fixtures.alivePtys.add(restoredPty)
-    rerender(<OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />)
-
-    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Restored planner')
-    expect(screen.getByText('orchestrator.emptyPlanner')).toBeVisible()
-    expect(screen.queryByText('Build a thing')).toBeNull()
-  })
-
-  it('asks the backend whether a detached grouped board\'s restored planner runs', async () => {
-    const [other] = fixtures.project.terminals
-    const restoredPty = 'restored-pty'
-    const groupedTerminal = {
-      id: 'grouped-terminal',
-      activeTabId: 'grouped-tab',
-      tabs: [{ id: 'grouped-tab', type: 'claude', ptyId: restoredPty }],
-    }
-    fixtures.projects = [
-      {
-        ...fixtures.project,
-        paneGroups: [
-          { id: 'group', kind: 'orchestration', paneIds: [groupedTerminal.id, 'board-terminal'] },
-        ],
-        terminals: [other, groupedTerminal],
-      },
-    ]
-    // The detached webview's runtime store never sees the planner PTY.
-    fixtures.alivePtys = new Set()
-    const restored = {
-      ...fixtures.snapshot,
-      planners: [
-        ...fixtures.snapshot.planners,
-        { id: restoredPty, label: 'Restored planner', agent: 'claude' },
-      ],
-    }
-    fixtures.jobs.mockResolvedValue(restored)
-    render(
-      <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} detached />,
-    )
-    await act(async () => {})
-
-    expect(fixtures.ptyExists).toHaveBeenCalledWith(restoredPty)
-    expect(screen.getByText('orchestrator.emptyTitle')).toBeVisible()
-    expect(screen.queryByRole('tab')).toBeNull()
-
-    fixtures.ptyExists.mockResolvedValue(true)
-    await act(async () => {
-      fixtures.push?.({ ...restored, planners: [...restored.planners] })
-    })
-    expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Restored planner')
-
-    const calls = fixtures.ptyExists.mock.calls.length
-    await act(async () => {
-      fixtures.push?.({ ...restored, planners: [...restored.planners] })
-    })
-    expect(fixtures.ptyExists).toHaveBeenCalledTimes(calls)
-  })
-
-  it('retries a detached grouped board\'s planner PTY until it spawns, without a new snapshot', async () => {
-    vi.useFakeTimers()
-    const [other] = fixtures.project.terminals
-    const restoredPty = 'restored-pty'
-    const groupedTerminal = {
-      id: 'grouped-terminal',
-      activeTabId: 'grouped-tab',
-      tabs: [{ id: 'grouped-tab', type: 'claude', ptyId: restoredPty }],
-    }
-    fixtures.projects = [
-      {
-        ...fixtures.project,
-        paneGroups: [
-          { id: 'group', kind: 'orchestration', paneIds: [groupedTerminal.id, 'board-terminal'] },
-        ],
-        terminals: [other, groupedTerminal],
-      },
-    ]
-    fixtures.alivePtys = new Set()
-    fixtures.jobs.mockResolvedValue({
-      ...fixtures.snapshot,
-      planners: [
-        ...fixtures.snapshot.planners,
-        { id: restoredPty, label: 'Restored planner', agent: 'claude' },
-      ],
-    })
-    try {
-      const { unmount } = render(
-        <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} detached />,
+      fixtures.projects = [groupedWith('pending-pty')]
+      rerender(
+        <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />,
       )
-      await act(async () => {})
-      expect(screen.getByText('orchestrator.emptyTitle')).toBeVisible()
-      expect(fixtures.ptyExists).toHaveBeenCalledTimes(1)
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS)
-      })
-      expect(fixtures.ptyExists).toHaveBeenCalledTimes(2)
-      expect(screen.queryByRole('tab')).toBeNull()
-
-      fixtures.ptyExists.mockResolvedValue(true)
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS)
-      })
-      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Restored planner')
-
-      const confirmedCalls = fixtures.ptyExists.mock.calls.length
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS * 3)
-      })
-      expect(fixtures.ptyExists).toHaveBeenCalledTimes(confirmedCalls)
-      unmount()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('readies a detached board whose planner registered before its PTY spawned, with no later snapshot', async () => {
-    vi.useFakeTimers()
-    const [other] = fixtures.project.terminals
-    const codexPty = 'codex-pty'
-    const groupedTerminal = {
-      id: 'grouped-terminal',
-      activeTabId: 'grouped-tab',
-      tabs: [{ id: 'grouped-tab', type: 'codex', ptyId: codexPty }],
-    }
-    fixtures.projects = [
-      {
-        ...fixtures.project,
-        paneGroups: [
-          { id: 'group', kind: 'orchestration', paneIds: [groupedTerminal.id, 'board-terminal'] },
-        ],
-        terminals: [other, groupedTerminal],
-      },
-    ]
-    fixtures.alivePtys = new Set()
-    try {
-      render(
-        <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} detached />,
-      )
-      await act(async () => {})
-      expect(fixtures.ptyExists).not.toHaveBeenCalled()
-
-      // The Codex MCP config write registers the planner, pushing this last snapshot, before
-      // spawnPty resolves.
       await act(async () => {
         fixtures.push?.({
           ...fixtures.snapshot,
           planners: [
             ...fixtures.snapshot.planners,
-            { id: codexPty, label: 'Codex planner', agent: 'codex' },
+            { id: 'pending-pty', label: 'Zulu planner', agent: 'claude' },
           ],
         })
       })
-      expect(fixtures.ptyExists).toHaveBeenCalledWith(codexPty)
-      expect(screen.getByText('orchestrator.emptyTitle')).toBeVisible()
+      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Zulu planner')
+      expect(screen.getByText('orchestrator.emptyPlanner')).toBeVisible()
+      expect(screen.queryByText('Build a thing')).toBeNull()
 
-      fixtures.ptyExists.mockResolvedValue(true)
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS)
-      })
-      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Codex planner')
-    } finally {
-      vi.useRealTimers()
-    }
-  })
+      const otherTab = screen.getByRole('tab', { selected: false })
+      fireEvent.click(otherTab)
+      expect(otherTab).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByText('Build a thing')).toBeVisible()
+    },
+  )
 
-  it('sends a detached board back to waiting when its planner PTY exits and readies it on restart', async () => {
-    vi.useFakeTimers()
-    const [other] = fixtures.project.terminals
-    const plannerPty = 'restored-pty'
-    const groupedTerminal = {
-      id: 'grouped-terminal',
-      activeTabId: 'grouped-tab',
-      tabs: [{ id: 'grouped-tab', type: 'claude', ptyId: plannerPty }],
-    }
-    fixtures.projects = [
-      {
-        ...fixtures.project,
-        paneGroups: [
-          { id: 'group', kind: 'orchestration', paneIds: [groupedTerminal.id, 'board-terminal'] },
+  it.each([false, true])(
+    'keeps the finished work of a planner that is not running (detached: %s)',
+    async (detached) => {
+      fixtures.projects = [groupedWith('stopped-pty')]
+      const [job] = fixtures.snapshot.jobs
+      fixtures.jobs.mockResolvedValue({
+        ...fixtures.snapshot,
+        planners: [
+          ...fixtures.snapshot.planners,
+          { id: 'stopped-pty', label: 'Stopped planner', agent: 'claude' },
         ],
-        terminals: [other, groupedTerminal],
-      },
-    ]
-    fixtures.alivePtys = new Set()
-    fixtures.ptyExists.mockResolvedValue(true)
-    fixtures.jobs.mockResolvedValue({
-      ...fixtures.snapshot,
-      planners: [
-        ...fixtures.snapshot.planners,
-        { id: plannerPty, label: 'Restored planner', agent: 'claude' },
-      ],
-    })
-    try {
-      const { unmount } = render(
-        <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} detached />,
-      )
-      await act(async () => {})
-      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Restored planner')
-      const confirmedCalls = fixtures.ptyExists.mock.calls.length
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS * 3)
-      })
-      expect(fixtures.ptyExists).toHaveBeenCalledTimes(confirmedCalls)
-
-      // The exit lands while the backend still holds the session, so ptyExists still says true.
-      await act(async () => {
-        fixtures.exitHandlers.get(plannerPty)?.()
-      })
-      expect(screen.getByText('orchestrator.emptyTitle')).toBeVisible()
-      expect(fixtures.ptyExists).toHaveBeenCalledTimes(confirmedCalls)
-
-      fixtures.ptyExists.mockResolvedValue(false)
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS)
-      })
-      expect(fixtures.ptyExists).toHaveBeenCalledTimes(confirmedCalls + 1)
-      expect(screen.queryByRole('tab')).toBeNull()
-
-      fixtures.ptyExists.mockResolvedValue(true)
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS)
-      })
-      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Restored planner')
-
-      unmount()
-      await act(async () => {})
-      expect(fixtures.exitHandlers.size).toBe(0)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('stops retrying a waiting detached board\'s planner PTY once it unmounts', async () => {
-    vi.useFakeTimers()
-    const [other] = fixtures.project.terminals
-    const groupedTerminal = {
-      id: 'grouped-terminal',
-      activeTabId: 'grouped-tab',
-      tabs: [{ id: 'grouped-tab', type: 'claude', ptyId: 'restored-pty' }],
-    }
-    fixtures.projects = [
-      {
-        ...fixtures.project,
-        paneGroups: [
-          { id: 'group', kind: 'orchestration', paneIds: [groupedTerminal.id, 'board-terminal'] },
+        jobs: [
+          job,
+          { ...job, id: 'own-job', plannerId: 'stopped-pty', spec: 'Own result', status: 'done' },
         ],
-        terminals: [other, groupedTerminal],
-      },
-    ]
-    fixtures.alivePtys = new Set()
-    fixtures.jobs.mockResolvedValue({
-      ...fixtures.snapshot,
-      planners: [
-        ...fixtures.snapshot.planners,
-        { id: 'restored-pty', label: 'Restored planner', agent: 'claude' },
-      ],
-    })
-    try {
-      const { unmount } = render(
-        <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} detached />,
-      )
-      await act(async () => {})
-      unmount()
-      const calls = fixtures.ptyExists.mock.calls.length
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS * 3)
       })
-      expect(fixtures.ptyExists).toHaveBeenCalledTimes(calls)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('does not poll the backend for a standalone or attached board', async () => {
-    vi.useFakeTimers()
-    try {
-      render(board)
-      await act(async () => {})
       render(
-        <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} detached />,
+        <OrchestratorPane
+          projectId="project-1"
+          terminal={{ id: 'board-terminal' } as never}
+          detached={detached}
+        />,
       )
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(PLANNER_PTY_RETRY_MS * 3)
-      })
-      expect(fixtures.ptyExists).not.toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-    }
+
+      expect(await screen.findByText('Own result')).toBeVisible()
+      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Stopped planner')
+      expect(screen.queryByText('Build a thing')).toBeNull()
+    },
+  )
+
+  it('leaves closed planners of other projects off a board whose project has no folder', async () => {
+    fixtures.projects = [{ ...fixtures.project, defaultCwd: undefined as unknown as string }]
+    const [job] = fixtures.snapshot.jobs
+    fixtures.jobs.mockResolvedValue({
+      ...fixtures.snapshot,
+      planners: [
+        ...fixtures.snapshot.planners,
+        { id: 'gone-pty', label: 'Former planner', agent: 'claude' },
+      ],
+      jobs: [
+        job,
+        { ...job, id: 'old-job', plannerId: 'gone-pty', spec: 'Historical job' },
+        { ...job, id: 'unowned-job', plannerId: null, spec: 'Ownerless job' },
+      ],
+    })
+    render(board)
+
+    await screen.findByText('Build a thing')
+    expect(screen.queryByRole('tab', { name: 'Former planner' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'orchestrator.noPlanner' })).toBeVisible()
+  })
+
+  it('does not repeat the agent when planners are named after it', async () => {
+    const [terminal] = fixtures.project.terminals
+    fixtures.projects = [
+      {
+        ...fixtures.project,
+        terminals: [
+          {
+            ...terminal,
+            tabs: [...terminal.tabs, { id: 'tab-2', ptyId: 'second', type: 'codex' }],
+          },
+        ],
+      },
+    ]
+    fixtures.jobs.mockResolvedValue({
+      ...fixtures.snapshot,
+      planners: [
+        { id: 'planner-pty', label: 'Codex', agent: 'codex' },
+        { id: 'second', label: 'Codex', agent: 'codex' },
+      ],
+    })
+    render(board)
+
+    const tab = await screen.findByRole('tab', { name: 'planne · Codex' })
+    expect(tab).toHaveAttribute('title', 'planne · Codex')
+    expect(screen.getByRole('tab', { name: 'second · Codex' })).toBeVisible()
   })
 
   it('labels same-name live and historical planners consistently across snapshot order changes', async () => {

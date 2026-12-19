@@ -2802,6 +2802,7 @@ export const en = {
   'orchestrator.noPlannerTitle': 'Work delegated from outside an agent terminal',
   'orchestrator.plannerTitle': '{label} · {agent}',
   'orchestrator.disambiguatedPlanner': '{id} · {agent} · {label}',
+  'orchestrator.disambiguatedPlannerSameAgent': '{id} · {label}',
   'orchestrator.unknownPlannerAgent': 'Unknown agent',
   'orchestrator.emptyPlanner': 'This planner has not delegated any work yet.',
   'orchestrator.noWorkers': 'No workers under this planner.',

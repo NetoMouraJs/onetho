@@ -72,6 +72,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - Cards of finished subagents can be removed from the orchestration board
   ([#110](https://github.com/NetoMouraJs/onetho/issues/110)). Their right-click menu now offers
   **Remove** and **Clear finished subagents**, also on a detached board.
+- The orchestration board keeps to its own planner
+  ([#107](https://github.com/NetoMouraJs/onetho/issues/107)). Work and shells of planners from other
+  projects stay off it, a board grouped with a planner never opens on another one, and planners with
+  the same name are told apart by a short id.
 
 ## [0.1.0] - 2026-12-11
 

@@ -44,7 +44,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'a', owner: { kind: 'planner', id: 'p1' }, cwd: 'C:\\elsewhere' })
     const result = shellsForBoard([shell], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([{ ...shell, attachment: 'attached' as const }])
@@ -54,7 +54,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'b', owner: { kind: 'planner', id: 'p2' }, cwd: 'C:\\proj\\x' })
     const result = shellsForBoard([shell], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1', 'p2']),
+      workspacePtyIds: new Set(['p1', 'p2']),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([])
@@ -68,7 +68,7 @@ describe('shellsForBoard', () => {
     })
     const result = shellsForBoard([shell], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([{ ...shell, attachment: 'detached' as const }])
@@ -78,7 +78,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'd', owner: null, cwd: 'C:\\proj\\sub' })
     const result = shellsForBoard([shell], {
       activePlannerId: null,
-      livePlannerIds: new Set(),
+      workspacePtyIds: new Set(),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([{ ...shell, attachment: 'detached' as const }])
@@ -88,7 +88,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'e', owner: { kind: 'planner', id: 'p-gone' }, cwd: 'C:\\other' })
     const result = shellsForBoard([shell], {
       activePlannerId: null,
-      livePlannerIds: new Set(),
+      workspacePtyIds: new Set(),
       projectCwd: 'C:\\proj',
     })
     expect(result).toEqual([])
@@ -131,7 +131,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ cwd })
     const result = shellsForBoard([shell], {
       activePlannerId: null,
-      livePlannerIds: new Set(),
+      workspacePtyIds: new Set(),
       projectCwd,
     })
     expect(result.map((entry) => entry.id)).toEqual(included ? [shell.id] : [])
@@ -141,7 +141,7 @@ describe('shellsForBoard', () => {
     const shell = makeShell({ id: 'f', owner: null, cwd: 'C:\\anything' })
     const result = shellsForBoard([shell], {
       activePlannerId: null,
-      livePlannerIds: new Set(),
+      workspacePtyIds: new Set(),
       projectCwd: null,
     })
     expect(result).toEqual([{ ...shell, attachment: 'detached' as const }])
@@ -191,7 +191,7 @@ describe('shellsForBoard attachment', () => {
   it("marks the active planner's own shells attached", () => {
     const shells = shellsForBoard([shell('shell-01', 'p1', 'C:\\app')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\app',
     })
     expect(shells.map((s) => s.attachment)).toEqual(['attached'])
@@ -200,7 +200,7 @@ describe('shellsForBoard attachment', () => {
   it('marks a shell whose planner is gone detached, when its cwd is under the project', () => {
     const shells = shellsForBoard([shell('shell-02', 'p9', 'C:\\app\\api')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\app',
     })
     expect(shells.map((s) => [s.id, s.attachment])).toEqual([['shell-02', 'detached']])
@@ -209,7 +209,7 @@ describe('shellsForBoard attachment', () => {
   it('marks an ownerless shell detached', () => {
     const shells = shellsForBoard([shell('shell-03', null, 'C:\\app')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1']),
+      workspacePtyIds: new Set(['p1']),
       projectCwd: 'C:\\app',
     })
     expect(shells.map((s) => s.attachment)).toEqual(['detached'])
@@ -218,7 +218,7 @@ describe('shellsForBoard attachment', () => {
   it("leaves another live planner's shell to that planner's tab", () => {
     const shells = shellsForBoard([shell('shell-04', 'p2', 'C:\\app')], {
       activePlannerId: 'p1',
-      livePlannerIds: new Set(['p1', 'p2']),
+      workspacePtyIds: new Set(['p1', 'p2']),
       projectCwd: 'C:\\app',
     })
     expect(shells).toEqual([])
