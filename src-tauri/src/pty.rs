@@ -2209,9 +2209,10 @@ mod tests {
     fn integration_spawn_sh_emits_expected_bytes() {
         use portable_pty::{native_pty_system, CommandBuilder, PtySize};
         use std::io::Read;
-        use std::thread;
-        use std::time::Duration;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
 
+        const EXPECTED: &str = "onetho-pty-smoke";
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -2221,24 +2222,36 @@ mod tests {
                 pixel_height: 0,
             })
             .expect("openpty");
-        let mut cmd = CommandBuilder::new("sh");
-        cmd.arg("-c");
-        cmd.arg("printf onetho-pty-smoke");
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .expect("spawn sh");
+        #[cfg(windows)]
+        let (shell, args) = ("cmd.exe", ["/D", "/C", "echo onetho-pty-smoke"].as_slice());
+        #[cfg(not(windows))]
+        let (shell, args) = ("sh", ["-c", "printf onetho-pty-smoke"].as_slice());
+        let mut cmd = CommandBuilder::new(shell);
+        cmd.args(args);
+        let mut child = pair.slave.spawn_command(cmd).expect("spawn shell");
         drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().expect("pty reader");
-        thread::sleep(Duration::from_millis(250));
-        let mut buf = [0u8; 64];
-        let n = reader.read(&mut buf).expect("read pty output");
-        let out = String::from_utf8_lossy(&buf[..n]);
-        assert!(
-            out.contains("onetho-pty-smoke"),
-            "unexpected PTY output: {out:?}"
-        );
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        // ConPTY sends its own setup sequences first, so the text may need more than one read.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut bytes = Vec::new();
+        while !String::from_utf8_lossy(&bytes).contains(EXPECTED) {
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(chunk) => bytes.extend(chunk),
+                Err(_) => break,
+            }
+        }
         let _ = child.kill();
+        let out = String::from_utf8_lossy(&bytes);
+        assert!(out.contains(EXPECTED), "unexpected PTY output: {out:?}");
     }
 }
