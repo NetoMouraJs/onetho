@@ -221,7 +221,7 @@ A few more, less often hit:
 
 ## Commits and pull requests
 
-**Branch** off `main`: `fix/terminal-scroll-wheel`, `feat/cli-open-project`, `docs/linux-setup`.
+**Branch** off `dev` ([branch guide](docs/fork/BRANCHES.md)): `fix/terminal-scroll-wheel`, `feat/cli-open-project`, `docs/linux-setup`.
 
 **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org):
 

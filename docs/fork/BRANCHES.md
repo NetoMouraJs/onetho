@@ -1,46 +1,53 @@
 # Onetho branches and pull requests
 
-OwnerCode rule of record: `00_policies/client.ownercode.md` in the Memória Base. This file is the
-in-repo mirror for anyone cloning the fork.
+Onetho follows [GitFlow](https://nvie.com/posts/a-successful-git-branching-model/), with `dev` as its
+`develop` branch.
 
-## Integration lines
+## Branches
 
-| Line | Role |
-|---|---|
-| **`dev`** | Integration for features and other non-hotfix work. Open feature PRs here. |
-| **`main`** | What release candidates and installers are cut from. Bugfix PRs land here first. |
+| Branch | Starts from | Merges into | Holds |
+|---|---|---|---|
+| `main` | — | — | Delivered versions only, each one tagged |
+| `dev` | — | — | Day-to-day work |
+| `feat/…`, `fix/…`, `docs/…`, `chore/…` | `dev` | `dev` | One issue |
+| `release/<version>` | `dev` | `main`, then `dev` | Closing a version: version number, notes and fixes |
+| `hotfix/<version>` | `main` | `main`, then `dev` | An urgent fix to a delivered version |
 
-### Features
+**One adaptation:** every release candidate is a delivery of its own (`release/0.1.0-rc07`), instead of
+one long `release/0.1.0` branch. `main` therefore holds candidates as well as final versions.
 
-1. Branch from current `origin/dev`.
-2. Open the PR with base **`dev`**.
-3. After merge, the change stays on `dev` until a promotion / RC that includes it.
+## Rules
 
-### Bugfixes
+- **Bugs go to `dev`**, like features. Only a fix that cannot wait for the next release is a hotfix.
+- **A release branch takes only fixes.** New work keeps going into `dev` and waits for the next one.
+- **Once merged, a release branch is closed.** A problem found later goes to the next release, or to a
+  hotfix.
+- **`main` goes back into `dev`** after every release and hotfix. `npm run release` refuses to open a
+  release from a `dev` that lacks it.
+- **Merge commits, never squash**, for releases and hotfixes, so `main` keeps the history and the tag
+  points at what was tried.
+- **Issues close on delivery.** `Closes #N` acts when the commit reaches `main`, the default branch, so
+  an issue merged into `dev` stays open until its release.
 
-1. Branch from current `origin/main`.
-2. Open the PR with base **`main`**.
-3. After merge, **merge `main` back into `dev`** so feature work does not rebase onto a stale tip.
+What a release holds is the difference between its branch and `main`:
 
-### Sync `main` → `dev`
-
-Whenever `main` moves ahead of `dev` (fixes, RC stamps, hotfixes), merge `main` into `dev` before
-opening or rebasing feature PRs. Do not retarget a feature PR to `main` to “skip” a stale `dev`.
+```powershell
+git log --no-merges --oneline origin/main..origin/release/0.1.0-rc07
+```
 
 ## Branch names
 
 | Kind | Pattern | Example |
 |---|---|---|
-| Feature | `feat/<issue>-<slug>` or `feat/<slug>` | `feat/84-planner-mcp-cursor-grok` |
+| Feature | `feat/<issue>-<slug>` | `feat/84-planner-mcp-cursor-grok` |
 | Bugfix | `fix/<issue>-<slug>` | `fix/66-inspector-live-output` |
 | Docs | `docs/<issue>-<slug>` | `docs/81-branch-naming` |
-| Sync / chore | `chore/<slug>` or `sync/<slug>` | `chore/release-rc06` |
+| Chore | `chore/<issue>-<slug>` | `chore/13-hardcoded-brand` |
+| Release | `release/<version>` | `release/0.1.0-rc07` |
+| Hotfix | `hotfix/<version>` | `hotfix/0.1.1` |
+| Upstream sync | `sync/upstream-<version>`, from and into `dev` | `sync/upstream-1.7.7` |
 
-Worktree folders under `.ai/.local/worktrees/` should match the issue when there is one (`ON-84`,
-`ON-83`). Agent-generated names (`cursor/…`) are acceptable when the PR still targets the correct
-base.
+Worktree folders under `.ai/.local/worktrees/` match the issue when there is one (`ON-84`).
+Agent-generated names (`cursor/…`) are acceptable when the PR targets the correct base.
 
-## Releases
-
-Candidates (`X.Y.Z-rcNN`) and finals follow [`RELEASES.md`](RELEASES.md). Promote work from `dev`
-into the release line when cutting an RC; do not open ordinary feature PRs against `main`.
+The steps to open, close and tag a release are in [`RELEASES.md`](RELEASES.md).
