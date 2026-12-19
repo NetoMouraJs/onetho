@@ -1,4 +1,4 @@
-import { Eye, RotateCcw, Square } from 'lucide-react'
+import { Eye, ListX, RotateCcw, Square, Trash2 } from 'lucide-react'
 
 import { useT } from '../../lib/i18n'
 import type { OrchestratorJob } from '../../lib/tauri/orchestrator'
@@ -11,6 +11,9 @@ type Props = {
   onOpen: (jobId: string) => void
   onStop: (jobId: string) => void
   onRestart: (jobId: string) => void
+  onRemoveSubagent: (jobId: string) => void
+  /** Absent when the planner has no finished subagent to clear. */
+  onClearFinishedSubagents?: () => void
   onClose: () => void
 }
 
@@ -18,9 +21,20 @@ const ACTIVE_STATUSES = new Set<OrchestratorJob['status']>(['queued', 'running',
 
 /**
  * What right-clicking a worker offers. Claude's own subagents and background shells live inside
- * the planner's process, out of Alethe's reach, so they can only be opened.
+ * the planner's process, out of Alethe's reach, so they cannot be stopped or restarted; once they
+ * finish, their cards can be removed from the board.
  */
-export function WorkerContextMenu({ job, x, y, onOpen, onStop, onRestart, onClose }: Props) {
+export function WorkerContextMenu({
+  job,
+  x,
+  y,
+  onOpen,
+  onStop,
+  onRestart,
+  onRemoveSubagent,
+  onClearFinishedSubagents,
+  onClose,
+}: Props) {
   const t = useT()
   const items: MenuItem[] = [
     {
@@ -45,6 +59,22 @@ export function WorkerContextMenu({ job, x, y, onOpen, onStop, onRestart, onClos
       label: t('orchestrator.menuRestart'),
       icon: <RotateCcw size={13} />,
       onClick: () => onRestart(job.id),
+    })
+  }
+  if (job.native && !ACTIVE_STATUSES.has(job.status)) {
+    items.push({
+      kind: 'item',
+      label: t('orchestrator.menuRemove'),
+      icon: <Trash2 size={13} />,
+      onClick: () => onRemoveSubagent(job.id),
+    })
+  }
+  if (job.native && onClearFinishedSubagents) {
+    items.push({
+      kind: 'item',
+      label: t('orchestrator.menuClearFinishedSubagents'),
+      icon: <ListX size={13} />,
+      onClick: onClearFinishedSubagents,
     })
   }
   return <ContextMenu x={x} y={y} items={items} onClose={onClose} />

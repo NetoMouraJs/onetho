@@ -71,6 +71,7 @@ pub fn agent_hooks_token() -> String {
 /// instead (#247).
 static CANVAS_MIRROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 const CANVAS_MIRROR_EVENT: &str = "agent-canvas://mirror";
+const CANVAS_REMOVE_EVENT: &str = "agent-canvas://remove";
 
 #[tauri::command]
 pub fn set_agent_canvas_mirror(app: AppHandle, snapshot: String) {
@@ -83,6 +84,13 @@ pub fn set_agent_canvas_mirror(app: AppHandle, snapshot: String) {
 #[tauri::command]
 pub fn agent_canvas_mirror() -> Option<String> {
     CANVAS_MIRROR.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// A detached board removes cards through the main window, which owns the canvas. It goes through a
+/// command because that window is not allowed to emit events.
+#[tauri::command]
+pub fn request_agent_canvas_removal(app: AppHandle, ids: Vec<String>) {
+    let _ = app.emit_to("main", CANVAS_REMOVE_EVENT, ids);
 }
 
 const HOOK_TIMEOUT_SECS: u64 = 5;

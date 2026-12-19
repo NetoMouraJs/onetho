@@ -2913,6 +2913,8 @@ export const en = {
   'orchestrator.menuOpen': 'Open',
   'orchestrator.menuStop': 'Stop',
   'orchestrator.menuRestart': 'Restart',
+  'orchestrator.menuRemove': 'Remove',
+  'orchestrator.menuClearFinishedSubagents': 'Clear finished subagents',
   'orchestrator.restartFailed': 'Could not restart the worker',
   'orchestrator.inspectorClose': 'Close',
   'orchestrator.shellCwd': 'in {path}',

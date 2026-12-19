@@ -67,6 +67,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   example `onetho.oc_shell_output`). Calls that still use the `alethe_*` names keep working
   ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
 
+### Fixed
+
+- Cards of finished subagents can be removed from the orchestration board
+  ([#110](https://github.com/NetoMouraJs/onetho/issues/110)). Their right-click menu now offers
+  **Remove** and **Clear finished subagents**, also on a detached board.
+
 ## [0.1.0] - 2026-12-11
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
