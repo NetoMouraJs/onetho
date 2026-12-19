@@ -8,8 +8,41 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-19
+
+Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
+
 ### Added
 
+- Its own identity: the name Onetho, the `onetho` terminal command, the `com.netomoura.onetho`
+  identifier, and updates from this repository's releases.
+- Its own icon, the Open orbit ring, in the executable, the installer, the taskbar and the four
+  options of the app icon picker. The workspace empty state and the default profile picture use it
+  too.
+- Its own version line, starting at 0.1.0, with release candidates (`0.1.0-rcNN`) before the tag.
+  The What's New panel lists Onetho's releases first, each with its upstream base, then upstream's.
+- A local Dev diagnostics dashboard records Claude and Codex usage refresh attempts and frontend failures with safe metadata, correlation IDs, filters and JSON export.
+- Error rows in Dev diagnostics now expand to show their event details and a sanitized frontend stack when available.
+- Codex usage updates on every Codex turn, read from the session files Codex already writes, so the
+  card no longer waits for the next poll and the API is asked less often. The card says whether its
+  reading came from a session or the API, and how old it is.
+- Claude usage updates after every response in a Claude terminal Onetho starts, read from the rate
+  limits Claude Code passes to its status line, so the card no longer depends on the usage API,
+  which often refuses requests. A status line of your own keeps working and shows the same output.
+  The card says whether its reading came from a session or the API, and how old it is.
+- Preferences can start and stop the AI Memory service and show whether it is running.
+- Open a project folder in VS Code or Cursor from Onetho.
+- Smoke-test guide in `docs/TESTING.md` (with a pt-BR companion) for mock IPC and PTY checks.
+- Planners can delegate read-only reviews to Cursor CLI (`agent: "cursor"` or a Cursor role), follow
+  them on the board, and send follow-ups that continue the same Cursor conversation. Cursor workers
+  cannot write files, run commands, ask for approval or be steered mid-turn. The folder the planner
+  delegates to is trusted for Cursor CLI on its behalf
+  ([#11](https://github.com/NetoMouraJs/onetho/issues/11)).
+- In Preferences → Orchestration, More options on a role adds extra command-line arguments,
+  environment variables and instructions for the workers it starts, on Codex, Claude and Cursor.
+  Flags and variables Onetho sets itself cannot be overridden, and environment values never appear
+  on the board or in status responses
+  ([#72](https://github.com/NetoMouraJs/onetho/issues/72)).
 - **Shared usage throttle (#14, first slice).** Claude and Grok usage reads share one request
   throttle. Codex, Antigravity, Kimi, OpenRouter and a shared card shell remain follow-ups.
 - **Custom agents per project (#111).** New session and New tab offer agents you save in a project,
@@ -46,8 +79,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - Grok Build as an orchestration worker runtime (`agent: "grok"`): planners can `oc_delegate` /
   `alethe_delegate` to a Grok role, follow jobs on the board, and resume with `oc_send`. Workers are
   read-only (`--permission-mode plan`); missing CLI/auth fails clearly without exposing credentials.
-- Fork branch guide ([`BRANCHES.md`](BRANCHES.md)): features PR to `dev`, bugfixes to `main` with
-  merge-back into `dev`, and naming for branches/worktrees.
+- Branch guide ([`BRANCHES.md`](BRANCHES.md)): the fork follows GitFlow. Features and bug fixes go to
+  `dev`, and `main` only takes releases and hotfixes
+  ([#118](https://github.com/NetoMouraJs/onetho/issues/118)).
 - Cursor and Grok Build planner panes attach the Onetho orchestration MCP (same `onetho` / `oc_*`
   tools as Claude and Codex) when orchestration is enabled, with per-planner identity for the board.
 - Grok Build usage card on the home usage strip and in the AI usage modal, reading the same
@@ -62,63 +96,6 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   receipt acknowledgements in the worker inspector, and record a validation decision with an
   evidence reference. The Windows pilot (phase 4) and forwarding a reply to a reviewer (phase 5)
   are not in this cut.
-
-### Changed
-
-- The orchestration MCP server is registered as `onetho`, and its tools use the `oc_` prefix (for
-  example `onetho.oc_shell_output`). Calls that still use the `alethe_*` names keep working
-  ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
-
-### Fixed
-
-- `Escape` closes an open list before its dialog
-  ([#113](https://github.com/NetoMouraJs/onetho/issues/113)). It also no longer skips the question
-  about unsaved changes in Preferences.
-- Cards of finished subagents can be removed from the orchestration board
-  ([#110](https://github.com/NetoMouraJs/onetho/issues/110)). Their right-click menu now offers
-  **Remove** and **Clear finished subagents**, also on a detached board.
-- The orchestration board keeps to its own planner
-  ([#107](https://github.com/NetoMouraJs/onetho/issues/107)). Work and shells of planners from other
-  projects stay off it, a board grouped with a planner never opens on another one, and planners with
-  the same name are told apart by a short id.
-- Shortcuts the app handles, such as `Ctrl+T`, are no longer also sent to the focused terminal
-  ([#114](https://github.com/NetoMouraJs/onetho/issues/114)).
-
-## [0.1.0] - 2026-12-11
-
-Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
-
-### Added
-
-- Its own identity: the name Onetho, the `onetho` terminal command, the `com.netomoura.onetho`
-  identifier, and updates from this repository's releases.
-- Its own icon, the Open orbit ring, in the executable, the installer, the taskbar and the four
-  options of the app icon picker. The workspace empty state and the default profile picture use it
-  too.
-- Its own version line, starting at 0.1.0, with release candidates (`0.1.0-rcNN`) before the tag.
-  The What's New panel lists Onetho's releases first, each with its upstream base, then upstream's.
-- A local Dev diagnostics dashboard records Claude and Codex usage refresh attempts and frontend failures with safe metadata, correlation IDs, filters and JSON export.
-- Error rows in Dev diagnostics now expand to show their event details and a sanitized frontend stack when available.
-- Codex usage updates on every Codex turn, read from the session files Codex already writes, so the
-  card no longer waits for the next poll and the API is asked less often. The card says whether its
-  reading came from a session or the API, and how old it is.
-- Claude usage updates after every response in a Claude terminal Onetho starts, read from the rate
-  limits Claude Code passes to its status line, so the card no longer depends on the usage API,
-  which often refuses requests. A status line of your own keeps working and shows the same output.
-  The card says whether its reading came from a session or the API, and how old it is.
-- Preferences can start and stop the AI Memory service and show whether it is running.
-- Open a project folder in VS Code or Cursor from Onetho.
-- Smoke-test guide in `docs/TESTING.md` (with a pt-BR companion) for mock IPC and PTY checks.
-- Planners can delegate read-only reviews to Cursor CLI (`agent: "cursor"` or a Cursor role), follow
-  them on the board, and send follow-ups that continue the same Cursor conversation. Cursor workers
-  cannot write files, run commands, ask for approval or be steered mid-turn. The folder the planner
-  delegates to is trusted for Cursor CLI on its behalf
-  ([#11](https://github.com/NetoMouraJs/onetho/issues/11)).
-- In Preferences → Orchestration, More options on a role adds extra command-line arguments,
-  environment variables and instructions for the workers it starts, on Codex, Claude and Cursor.
-  Flags and variables Onetho sets itself cannot be overridden, and environment values never appear
-  on the board or in status responses
-  ([#72](https://github.com/NetoMouraJs/onetho/issues/72)).
 
 ### Changed
 
@@ -149,6 +126,9 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   snapshot. Builders can still query memory on demand; reviewer and QA workers still have no
   ai-memory tools. Capture still records every worker, with its role and job label
   ([#54](https://github.com/NetoMouraJs/onetho/issues/54)).
+- The orchestration MCP server is registered as `onetho`, and its tools use the `oc_` prefix (for
+  example `onetho.oc_shell_output`). Calls that still use the `alethe_*` names keep working
+  ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
 
 ### Fixed
 
@@ -185,3 +165,15 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
 - On Windows, a completed worker's result is kept when another process briefly holds the history
   file open, so the next launch does not restore that worker as interrupted
   ([#78](https://github.com/NetoMouraJs/onetho/pull/78)).
+- `Escape` closes an open list before its dialog
+  ([#113](https://github.com/NetoMouraJs/onetho/issues/113)). It also no longer skips the question
+  about unsaved changes in Preferences.
+- Cards of finished subagents can be removed from the orchestration board
+  ([#110](https://github.com/NetoMouraJs/onetho/issues/110)). Their right-click menu now offers
+  **Remove** and **Clear finished subagents**, also on a detached board.
+- The orchestration board keeps to its own planner
+  ([#107](https://github.com/NetoMouraJs/onetho/issues/107)). Work and shells of planners from other
+  projects stay off it, a board grouped with a planner never opens on another one, and planners with
+  the same name are told apart by a short id.
+- Shortcuts the app handles, such as `Ctrl+T`, are no longer also sent to the focused terminal
+  ([#114](https://github.com/NetoMouraJs/onetho/issues/114)).

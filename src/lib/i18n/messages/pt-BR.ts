@@ -1735,6 +1735,28 @@ export const ptBR: Record<MessageKey, string> = {
     'Um papel de orquestração pode definir argumentos extra, variáveis de ambiente e instruções para os workers.',
   'whatsNew.fork.v010.note23':
     'No Windows, o resultado de um worker concluído mantém-se quando outro processo segura por instantes o ficheiro de histórico.',
+  'whatsNew.fork.v010.note24':
+    'Nova sessão e Nova tab oferecem agentes personalizados salvos no projeto, cada um com seu próprio comando e pasta. A engrenagem ao lado da lista permite editá-los.',
+  'whatsNew.fork.v010.note25':
+    'O Grok Build pode rodar como worker de orquestração, e o uso do plano aparece ao lado do Claude e do Codex.',
+  'whatsNew.fork.v010.note26':
+    'Terminais do Cursor e do Grok Build podem delegar trabalho a outros agentes, como o Claude e o Codex já podiam.',
+  'whatsNew.fork.v010.note27':
+    'Um papel de orquestração pode permitir que workers do Cursor e do Grok escrevam arquivos, e que workers do Cursor e do Claude usem ferramentas MCP. As duas opções vêm desligadas.',
+  'whatsNew.fork.v010.note28':
+    'Uma sessão existente do Codex pode ser anexada ao quadro de orquestração e continuar ali como um job.',
+  'whatsNew.fork.v010.note29':
+    'Os cartões de shell do quadro de orquestração abrem um terminal ao vivo, para usar os menus dele sem sair do quadro.',
+  'whatsNew.fork.v010.note30':
+    'Focar no orquestrador, nos terminais do Claude e do Codex, leva você a esse terminal no quadro.',
+  'whatsNew.fork.v010.note31':
+    'Piloto: vincule um job de orquestração a uma sala do OpenAgentLink para acompanhar perguntas e respostas no quadro.',
+  'whatsNew.fork.v010.note32':
+    'As ferramentas de orquestração agora começam com oc_ em vez de alethe_. Os nomes antigos continuam funcionando.',
+  'whatsNew.fork.v010.note33':
+    'O quadro de orquestração mostra só o trabalho do próprio projeto, e os cartões de subagentes concluídos podem ser removidos.',
+  'whatsNew.fork.v010.note34':
+    'Escape fecha a lista aberta antes do diálogo, e atalhos como Ctrl+T não são mais enviados também ao terminal.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',
