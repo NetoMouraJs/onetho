@@ -1423,6 +1423,24 @@ export const zhCN: Record<MessageKey, string> = {
   'whatsNew.fork.v010.note22': '编排角色可以为它启动的 worker 设置额外参数、环境变量和说明。',
   'whatsNew.fork.v010.note23':
     '在 Windows 上，当其他进程短暂占用历史文件时，已完成 worker 的结果仍会保存。',
+  'whatsNew.fork.v010.note24':
+    '“新会话”和“新标签页”可使用保存在项目中的自定义智能体，每个都有自己的命令和文件夹。列表旁的齿轮可编辑它们。',
+  'whatsNew.fork.v010.note25':
+    'Grok Build 可作为编排 worker 运行，其套餐用量会与 Claude 和 Codex 一起显示。',
+  'whatsNew.fork.v010.note26':
+    'Cursor 和 Grok Build 终端也可以像 Claude 和 Codex 一样，将工作委派给其他智能体。',
+  'whatsNew.fork.v010.note27':
+    '编排角色可以允许 Cursor 和 Grok worker 写入文件，并允许 Cursor 和 Claude worker 使用 MCP 工具。两者默认关闭。',
+  'whatsNew.fork.v010.note28': '可将现有的 Codex 会话挂接到编排看板，并在其中作为任务继续。',
+  'whatsNew.fork.v010.note29':
+    '编排看板上的 shell 卡片可打开实时终端，无需离开看板即可使用其中的菜单。',
+  'whatsNew.fork.v010.note30': 'Claude 和 Codex 终端上的“在编排中聚焦”会带你到看板上的对应终端。',
+  'whatsNew.fork.v010.note31':
+    '试点：将编排任务关联到 OpenAgentLink 房间，即可在看板上跟踪其提问和回复。',
+  'whatsNew.fork.v010.note32': '编排工具现在以 oc_ 开头，不再使用 alethe_。旧名称仍然可用。',
+  'whatsNew.fork.v010.note33': '编排看板只显示所属项目的工作，并且可以移除已完成子代理的卡片。',
+  'whatsNew.fork.v010.note34':
+    '按 Escape 会先关闭打开的列表，再关闭对话框；Ctrl+T 等快捷键不再同时发送到终端。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',

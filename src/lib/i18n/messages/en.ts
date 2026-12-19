@@ -1697,6 +1697,28 @@ export const en = {
     'An orchestration role can set extra arguments, environment variables and instructions for its workers.',
   'whatsNew.fork.v010.note23':
     'On Windows, a completed worker result is kept when another process briefly holds the history file open.',
+  'whatsNew.fork.v010.note24':
+    'New session and New tab offer custom agents saved in the project, each with its own command and folder. The gear next to the list edits them.',
+  'whatsNew.fork.v010.note25':
+    'Grok Build can run as an orchestration worker, and its plan usage shows next to Claude and Codex.',
+  'whatsNew.fork.v010.note26':
+    'Cursor and Grok Build terminals can delegate work to other agents, as Claude and Codex already could.',
+  'whatsNew.fork.v010.note27':
+    'An orchestration role can let Cursor and Grok workers write files, and let Cursor and Claude workers use MCP tools. Both are off by default.',
+  'whatsNew.fork.v010.note28':
+    'An existing Codex session can be attached to the orchestration board and continued there as a job.',
+  'whatsNew.fork.v010.note29':
+    'Shell cards on the orchestration board open a live terminal, so menus inside it can be used without leaving the board.',
+  'whatsNew.fork.v010.note30':
+    'Focus in orchestrator, on Claude and Codex terminals, takes you to that terminal on the board.',
+  'whatsNew.fork.v010.note31':
+    'Pilot: link an orchestration job to an OpenAgentLink room to follow its questions and replies on the board.',
+  'whatsNew.fork.v010.note32':
+    'Orchestration tools now start with oc_ instead of alethe_. The old names keep working.',
+  'whatsNew.fork.v010.note33':
+    'The orchestration board shows only the work of its own project, and cards of finished subagents can be removed.',
+  'whatsNew.fork.v010.note34':
+    'Escape closes an open list before its dialog, and shortcuts such as Ctrl+T are no longer also sent to the terminal.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',
