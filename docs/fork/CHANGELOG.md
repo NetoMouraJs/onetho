@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- A planner can stop a shell it opened with `oc_stop_shell`. Opening the same
+  command again reuses a running shell only when that planner may own it; a shell
+  whose planner is still there stays with its owner
+  ([#137](https://github.com/NetoMouraJs/onetho/issues/137)).
 - Preferences has an OpenAgentLink page that shows whether setup is ready and
   saves the profile configuration. The Features row links to that page and warns
   while the option is on and setup is not ready

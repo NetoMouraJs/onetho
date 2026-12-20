@@ -19,6 +19,18 @@ pub trait ShellHost: Send + Sync {
     /// Stops the shell and releases its PTY: Ctrl+C first, the whole process tree if it has not
     /// exited in time. Safe on a shell whose process already ended.
     fn stop(&self, pty_id: &str) -> Result<(), String>;
+    /// Whether the planner terminal `planner_id` is still around. The default assumes it is, so a
+    /// host that cannot tell never hands a shell to someone else.
+    fn planner_exists(&self, _planner_id: &str) -> bool {
+        true
+    }
+}
+
+/// A planner still exists while its PTY session or its saved scrollback is present. A sleeping
+/// terminal has no session and keeps the scrollback, so it still counts. `None` means that check
+/// failed: the planner is treated as present, and the shell does not change owner.
+pub fn planner_still_present(session: Option<bool>, scrollback: Option<bool>) -> bool {
+    session != Some(false) || scrollback != Some(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,6 +347,18 @@ mod tests {
             "npm run dev",
             "C:\\other"
         ));
+    }
+
+    #[test]
+    fn a_sleeping_planner_counts_as_present_and_a_failed_check_does_too() {
+        assert!(planner_still_present(Some(true), Some(false)));
+        assert!(
+            planner_still_present(Some(false), Some(true)),
+            "a sleeping planner keeps its scrollback"
+        );
+        assert!(!planner_still_present(Some(false), Some(false)));
+        assert!(planner_still_present(None, Some(false)));
+        assert!(planner_still_present(Some(false), None));
     }
 
     #[test]

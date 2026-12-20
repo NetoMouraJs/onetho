@@ -21,6 +21,9 @@ use serde_json::{json, Map, Value};
 #[path = "orchestrator_shells.rs"]
 mod shells;
 pub use shells::{Shell, ShellHost, ShellOwner, SHELL_EXITED, SHELL_RUNNING, SHELL_STOPPED};
+// The desktop host uses this; the standalone MCP binary compiles this file without that host.
+#[allow(unused_imports)]
+pub use shells::planner_still_present;
 
 #[path = "orchestrator_rules.rs"]
 mod rules;
@@ -2328,35 +2331,89 @@ impl Core {
         cwd: &str,
     ) -> Result<Value, String> {
         let host = self.shell_host()?;
+        // A blank planner header names nobody: it must neither take a shell nor own a new one.
+        let planner = planner.filter(|id| !id.trim().is_empty());
         let command = command.trim();
         if command.is_empty() {
             return Err("command is empty".to_string());
         }
-        // A planner that reconnected (app reopened, a fresh planner terminal) has no memory of a
-        // shell it started earlier and calls this again with the same command. Adopting the
-        // running one instead of starting a second process avoids a duplicate dev server/watcher
-        // on the board. A shell that already stopped or exited does not match: the person may
-        // want a fresh run.
-        {
-            let mut inner = guard(&self.inner);
-            if let Some(shell) = inner
-                .shells
-                .iter_mut()
-                .find(|entry| shells::is_equivalent_running(entry, command, cwd))
-            {
-                shell.owner = planner.map(ShellOwner::planner);
-                let payload = json!({
-                    "shellId": shell.id,
-                    "name": shell.name,
-                    "cwd": shell.cwd,
-                    "status": shell.status,
+        // A planner that reconnected has no memory of a shell it started earlier and calls this
+        // again with the same command. Reusing the running one avoids a duplicate process. The
+        // owner changes only when the shell has none, or its planner is gone. A shell that already
+        // stopped or exited does not match: the person may want a fresh run.
+        loop {
+            let found = {
+                let inner = guard(&self.inner);
+                inner
+                    .shells
+                    .iter()
+                    .find(|entry| shells::is_equivalent_running(entry, command, cwd))
+                    .map(|shell| {
+                        (
+                            shell.id.clone(),
+                            shell.name.clone(),
+                            shell.cwd.clone(),
+                            shell.status.clone(),
+                            shell.owner.clone(),
+                        )
+                    })
+            };
+            let Some((shell_id, shell_name, shell_cwd, status, owner)) = found else {
+                break;
+            };
+            let take = match (planner, owner.as_ref()) {
+                (None, _) => false,
+                (Some(caller), Some(current))
+                    if current.kind == shells::ShellOwnerKind::Planner && current.id == caller =>
+                {
+                    false
+                }
+                (Some(_), None) => true,
+                (Some(_), Some(current)) if current.kind == shells::ShellOwnerKind::Planner => {
+                    // Another lock: ask only after the inner lock is released.
+                    !host.planner_exists(&current.id)
+                }
+                (Some(_), Some(_)) => false,
+            };
+            if !take {
+                let owned_by_another = match (planner, owner.as_ref()) {
+                    (Some(caller), Some(current)) => {
+                        current.kind != shells::ShellOwnerKind::Planner || current.id != caller
+                    }
+                    _ => false,
+                };
+                let mut payload = json!({
+                    "shellId": shell_id,
+                    "name": shell_name,
+                    "cwd": shell_cwd,
+                    "status": status,
                     "reused": true
                 });
-                self.notify(&inner);
-                drop(inner);
-                self.persist();
+                if owned_by_another {
+                    payload["ownedByAnotherPlanner"] = json!(true);
+                    payload["note"] = json!("You can read this shell, but you cannot stop it.");
+                }
                 return Ok(payload);
             }
+            let mut inner = guard(&self.inner);
+            let Some(shell) = inner.shells.iter_mut().find(|entry| entry.id == shell_id) else {
+                continue;
+            };
+            if !shells::is_equivalent_running(shell, command, cwd) || shell.owner != owner {
+                continue;
+            }
+            shell.owner = planner.map(ShellOwner::planner);
+            let payload = json!({
+                "shellId": shell.id,
+                "name": shell.name,
+                "cwd": shell.cwd,
+                "status": shell.status,
+                "reused": true
+            });
+            self.notify(&inner);
+            drop(inner);
+            self.persist();
+            return Ok(payload);
         }
         let shell = {
             let mut inner = guard(&self.inner);
@@ -2464,8 +2521,24 @@ impl Core {
     }
 
     /// Marks the shell stopped before stopping it, so the exit its own Ctrl+C causes is not
-    /// reported as the command failing.
+    /// reported as the command failing. The board stops any shell; a planner may stop only its own.
     pub fn stop_shell(&self, shell_id: &str) -> Result<Value, String> {
+        self.stop_shell_checked(shell_id, None)
+    }
+
+    /// `oc_stop_shell`: the calling planner stops a shell it owns.
+    pub fn stop_shell_for_planner(
+        &self,
+        planner: Option<&str>,
+        shell_id: &str,
+    ) -> Result<Value, String> {
+        let Some(planner) = planner.filter(|id| !id.trim().is_empty()) else {
+            return Err("oc_stop_shell requires a planner".to_string());
+        };
+        self.stop_shell_checked(shell_id, Some(planner))
+    }
+
+    fn stop_shell_checked(&self, shell_id: &str, planner: Option<&str>) -> Result<Value, String> {
         let host = self.shell_host()?;
         let pty_id = {
             let inner = guard(&self.inner);
@@ -2476,6 +2549,22 @@ impl Core {
                 .ok_or_else(|| format!("unknown shell {shell_id}"))?;
             if shell.status != SHELL_RUNNING {
                 return Err(format!("{shell_id} is not running"));
+            }
+            if let Some(planner) = planner {
+                match shell.owner.as_ref() {
+                    Some(owner)
+                        if owner.kind == shells::ShellOwnerKind::Planner && owner.id == planner => {
+                    }
+                    Some(owner) if owner.kind == shells::ShellOwnerKind::Worker => {
+                        return Err(format!("{shell_id} belongs to a worker"));
+                    }
+                    Some(_) => {
+                        return Err(format!("{shell_id} belongs to another planner"));
+                    }
+                    None => {
+                        return Err(format!("{shell_id} has no owner"));
+                    }
+                }
             }
             shell.pty_id()
         };
@@ -4397,6 +4486,8 @@ Shells - plain terminals
 - Keep the command in the foreground (docker compose up, not up -d): a detached command returns
   at once, and the person can no longer stop it from the board.
 - Pass the project's folder as cwd; without it the shell starts in your terminal's folder.
+- Close a shell you opened with oc_stop_shell when it is no longer needed. You can only stop
+  shells you own. Never stop a shell the person asked you to leave running.
 ";
 
 const PLANNER_PLAYBOOKS: &str = "
@@ -4504,7 +4595,7 @@ fn shell_tools() -> Vec<Value> {
     vec![
         json!({
             "name": "oc_open_shell",
-            "description": "Start a long-running command (a dev server, docker compose up, a watcher, a long build) as a shell Alethe keeps running and shows the person on its board, where they can stop and restart it. Keep the command in the foreground: a detached one returns at once. If a shell with the same command and cwd is already running - for example because you reconnected and forgot about it - this adopts that shell as yours instead of starting a duplicate, and the result carries \"reused\": true. Returns a shellId for oc_shell_output.",
+            "description": "Start a long-running command (a dev server, docker compose up, a watcher, a long build) as a shell Alethe keeps running and shows the person on its board, where they can stop and restart it. Keep the command in the foreground: a detached one returns at once. If a shell with the same command and cwd is already running, this returns that shell and the result carries \"reused\": true. It becomes yours when it has no owner, or when the planner that owned it is gone. If another planner still owns it, the owner stays and the result carries \"ownedByAnotherPlanner\": true: you can read it, but you cannot stop it. Returns a shellId for oc_shell_output. Close a shell you opened with oc_stop_shell when you no longer need it; you can only stop your own.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4523,6 +4614,17 @@ fn shell_tools() -> Vec<Value> {
                 "properties": {
                     "shellId": { "type": "string" },
                     "lines": { "type": "number", "description": "How many lines from the end, 40 by default, at most 200." }
+                },
+                "required": ["shellId"]
+            }
+        }),
+        json!({
+            "name": "oc_stop_shell",
+            "description": "Stop a shell you opened with oc_open_shell, the same way the board's stop button does, and return its final state. You can only stop a running shell you own. A shell owned by another planner, by a worker, or by nobody is refused.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "shellId": { "type": "string" }
                 },
                 "required": ["shellId"]
             }
@@ -5521,6 +5623,10 @@ fn dispatch_tool(
                 .and_then(Value::as_u64)
                 .map_or(DEFAULT_OUTPUT_LINES, |value| value as usize);
             core.shell_output(&shell_id, lines)
+        }
+        "oc_stop_shell" => {
+            let shell_id = required_str(arguments, "shellId")?;
+            core.stop_shell_for_planner(planner, &shell_id)
         }
 
         "oc_guide" => Ok(Value::String(brand_agent_text(PLANNER_GUIDE))),
