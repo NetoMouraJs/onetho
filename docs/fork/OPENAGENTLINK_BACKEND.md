@@ -1,9 +1,15 @@
 # OpenAgentLink pilot backend
 
 The pilot uses an existing OpenAgentLink installation and its Windows Hub
-profile. Add `openagentlink.json` next to `orchestrator-jobs.json` in the active Onetho
-profile. Use the trusted OAL launcher installed on this machine and the state root of the
-Hub that hosts the room.
+profile. Open **Preferences → OpenAgentLink** to see the current status and save
+the launcher, Hub data folder, topology, and Codex or Grok roles. The page fills
+the launcher from the installed `oal` command when it can find it, and suggests
+the usual local and network data folders. Saving writes `openagentlink.json` next
+to `orchestrator-jobs.json` in the active Onetho profile and keeps keys Onetho
+does not know.
+
+Editing that file by hand remains available. Use the trusted OAL launcher
+installed on this machine and the state root of the Hub that hosts the room.
 
 ```json
 {
