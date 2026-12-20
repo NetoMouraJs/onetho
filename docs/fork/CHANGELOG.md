@@ -15,6 +15,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   while the option is on and setup is not ready
   ([#130](https://github.com/NetoMouraJs/onetho/issues/130)).
 
+### Changed
+
+- Usage cards now show consistent loading, retry and unavailable states for every provider (#14).
+
 ### Fixed
 
 - Codex and Grok terminals with an OpenAgentLink role load the connector on Windows

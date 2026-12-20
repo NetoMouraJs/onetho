@@ -874,7 +874,7 @@ useProjectsStore.subscribe((state, previous) => {
   const ui = useUiStore.getState()
   if (revoked.includes('claude')) {
     ui.setClaudeUsage(null)
-    ui.setClaudeUsageError(null)
+    ui.setUsageStatus('claude', { error: null, retryAt: null, lastReadAt: null })
   }
   if (revoked.includes('codex')) ui.setCodexUsage(null)
   if (revoked.includes('antigravity')) ui.setAntigravityUsage(null)
@@ -882,7 +882,7 @@ useProjectsStore.subscribe((state, previous) => {
   if (revoked.includes('kimi')) ui.setKimiUsage(null)
   if (revoked.includes('grok')) {
     ui.setGrokUsage(null)
-    ui.setGrokUsageRetryAt(null)
+    ui.setUsageStatus('grok', { error: null, retryAt: null, lastReadAt: null })
   }
 })
 

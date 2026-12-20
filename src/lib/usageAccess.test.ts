@@ -5,9 +5,9 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
 import { useProjectsStore } from '../stores/projectsStore'
 import { useUiStore } from '../stores/uiStore'
-import { getCachedAntigravityUsage } from './antigravityUsageCache'
+import { getCachedAntigravityUsage, resetAntigravityUsageThrottle } from './antigravityUsageCache'
 import { getCachedClaudeUsage, loadClaudeUsage } from './claudeUsageCache'
-import { getCachedCodexUsage } from './codexUsageCache'
+import { getCachedCodexUsage, resetCodexUsageSources } from './codexUsageCache'
 import {
   type CodexUsage,
   consumeCodexResetCredit,
@@ -65,11 +65,12 @@ function readEverything() {
 beforeEach(() => {
   useProjectsStore.setState({ preferences: DEFAULT_PREFERENCES })
   clearAllTtlCaches()
+  resetCodexUsageSources()
+  resetAntigravityUsageThrottle()
   invoke.mockReset()
   invoke.mockResolvedValue(codexReading)
   useUiStore.setState({
     claudeUsage: null,
-    claudeUsageError: null,
     codexUsage: null,
     antigravityUsage: null,
   })
@@ -86,7 +87,7 @@ describe('usage access gate', () => {
     }
     // Off is not an error to show: no reading and no "unavailable" either.
     expect(useUiStore.getState().claudeUsage).toBeNull()
-    expect(useUiStore.getState().claudeUsageError).toBeNull()
+    expect(useUiStore.getState().usageStatus.claude.error).toBeNull()
   })
 
   it('reads only the provider that was turned on', async () => {

@@ -141,7 +141,7 @@ export const TerminalPane = memo(function TerminalPane({
   const requestPaneFocus = useUiStore((s) => s.requestPaneFocus)
   const pushToast = useUiStore((s) => s.pushToast)
   const claudeUsage = useUiStore((s) => s.claudeUsage)
-  const claudeUsageStale = useUiStore((s) => s.claudeUsageError !== null)
+  const claudeUsageStale = useUiStore((s) => s.usageStatus.claude.error !== null)
   const codexUsage = useUiStore((s) => s.codexUsage)
   const externalEditor = useProjectsStore((s) => s.preferences.externalEditor)
   const externalEditorLabel = t(externalEditorNameKey(externalEditor))

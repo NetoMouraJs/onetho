@@ -1,16 +1,23 @@
-import { Clock, KeyRound, Loader2, RefreshCw, Route } from 'lucide-react'
+import { Clock, KeyRound, Route } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 
-import { getCachedAntigravityUsage } from '../../lib/antigravityUsageCache'
+import {
+  antigravityUsageNextRequestAt,
+  loadAntigravityUsage,
+} from '../../lib/antigravityUsageCache'
 import { claudeUsageNextRequestAt, loadClaudeUsage } from '../../lib/claudeUsageCache'
-import { traceCachedCodexUsage } from '../../lib/codexUsageCache'
+import { codexUsageNextRequestAt, loadCodexUsage } from '../../lib/codexUsageCache'
 import { grokUsageNextRequestAt, loadGrokUsage } from '../../lib/grokUsageCache'
 import { formatRelativeTimestamp } from '../../lib/greeting'
 import { getLocale, translate, useT } from '../../lib/i18n'
 import type { MessageKey } from '../../lib/i18n/messages/en'
-import { getCachedKimiUsage } from '../../lib/kimiUsageCache'
+import { kimiUsageNextRequestAt, loadKimiUsage } from '../../lib/kimiUsageCache'
 import { formatUsd } from '../../lib/openrouterAlerts'
-import { getCachedOpenRouterUsage } from '../../lib/openrouterUsageCache'
+import {
+  loadOpenRouterUsage,
+  openRouterUsageNextRequestAt,
+  reloadOpenRouterUsage,
+} from '../../lib/openrouterUsageCache'
 import {
   type AntigravityUsage,
   type ClaudeUsage,
@@ -27,6 +34,8 @@ import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
 import { AntigravityIcon, ClaudeIcon, CodexIcon, GrokIcon, KimiIcon } from '../icons/AgentIcons'
 import { ActivityGraph } from './ActivityGraph'
+import { CardHead, UsageCardEmpty } from './UsageCardShell'
+import { useUsageCardStatus } from './useUsageCardStatus'
 import styles from './HomeView.module.css'
 
 function formatDiff(diff: number): string {
@@ -55,14 +64,6 @@ function formatResetMs(resetsAtMs: number): string {
   return formatDiff(resetsAtMs - Date.now())
 }
 
-function formatClock(atMs: number): string {
-  return new Date(atMs).toLocaleTimeString(getLocale(), {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-}
-
 function meterColor(util: number, base: string): string {
   if (util >= 80) return 'var(--status-offline)'
   if (util >= 50) return 'var(--status-waiting)'
@@ -78,39 +79,19 @@ async function refreshClaude(): Promise<void> {
 }
 
 async function refreshCodex(): Promise<void> {
-  const { setCodexUsage } = useUiStore.getState()
-  try {
-    setCodexUsage(await traceCachedCodexUsage(true, 'codex.manualRefresh'))
-  } catch {
-    setCodexUsage(null)
-  }
+  await loadCodexUsage(true, 'codex.manualRefresh')
 }
 
 async function refreshKimi(): Promise<void> {
-  const { setKimiUsage } = useUiStore.getState()
-  try {
-    setKimiUsage(await getCachedKimiUsage(true))
-  } catch {
-    setKimiUsage(null)
-  }
+  await loadKimiUsage(true)
 }
 
 async function refreshOpenRouter(): Promise<void> {
-  const { setOpenRouterUsage } = useUiStore.getState()
-  try {
-    setOpenRouterUsage(await getCachedOpenRouterUsage(true))
-  } catch {
-    setOpenRouterUsage(null)
-  }
+  await loadOpenRouterUsage(true)
 }
 
 async function refreshAntigravity(): Promise<void> {
-  const { setAntigravityUsage } = useUiStore.getState()
-  try {
-    setAntigravityUsage(await getCachedAntigravityUsage(true))
-  } catch {
-    setAntigravityUsage(null)
-  }
+  await loadAntigravityUsage(true)
 }
 
 async function refreshGrok(): Promise<void> {
@@ -187,66 +168,6 @@ function UsageOffCard({ providerId }: { providerId: UsageProviderDef['id'] }) {
         </span>
         <button type="button" className={styles.usageEmptyAction} onClick={turnOn}>
           {t('widget.turnOnUsage')}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-function CardHead({
-  badgeClass,
-  icon,
-  name,
-  plan,
-  accent,
-  hasData,
-  onRefresh,
-  refreshBlockedTitle,
-  loading = false,
-}: {
-  badgeClass: string
-  icon: ReactNode
-  name: string
-  plan?: string
-  accent: string
-  hasData: boolean
-  onRefresh: () => Promise<void>
-  /** Set while a refresh would not reach the provider; disables the button and says why. */
-  refreshBlockedTitle?: string | null
-  /** A read started elsewhere (a poll, the modal opening) is on its way. */
-  loading?: boolean
-}) {
-  const t = useT()
-  const [clicked, setRefreshing] = useState(false)
-  const refreshing = clicked || loading
-  const handle = async () => {
-    setRefreshing(true)
-    try {
-      await onRefresh()
-    } finally {
-      setRefreshing(false)
-    }
-  }
-  return (
-    <div className={styles.cardHead}>
-      <div className={`${styles.badge} ${badgeClass}`}>{icon}</div>
-      <span className={styles.name}>{name}</span>
-      {plan && <span className={styles.plan}>{plan}</span>}
-      <div className={styles.headRight}>
-        {hasData && (
-          <span className={styles.live}>
-            <span className={styles.liveDot} style={{ background: accent }} />
-            {t('widget.live')}
-          </span>
-        )}
-        <button
-          type="button"
-          className={styles.iconBtn}
-          onClick={handle}
-          disabled={refreshing || !!refreshBlockedTitle}
-          title={refreshBlockedTitle ?? (hasData ? t('widget.refreshUsage') : t('widget.tryAgain'))}
-        >
-          <RefreshCw size={12} className={refreshing ? styles.iconBtnSpin : undefined} />
         </button>
       </div>
     </div>
@@ -356,24 +277,10 @@ function ClaudeCard({ usage }: { usage: ClaudeUsage | null }) {
   const t = useT()
   const planLabel = useUiStore((s) => s.claudePlanLabel)
   const sourceLabel = useSourceLabel(useUiStore((s) => s.claudeUsageSource))
-  const usageError = useUiStore((s) => s.claudeUsageError)
-  const retryAt = useUiStore((s) => s.claudeUsageRetryAt)
-  const loading = useUiStore((s) => s.claudeUsageLoading)
+  const status = useUsageCardStatus('claude', claudeUsageNextRequestAt())
+  const usageError = status.error
+  const retryHint = usageError === 'rate_limited' ? status.retryHint : null
   const accent = 'var(--agent-claude)'
-  const nextRequestAt = claudeUsageNextRequestAt()
-  // Re-render when the next request becomes possible, so the button comes back on its own.
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const wait = nextRequestAt - Date.now()
-    if (wait <= 0) return
-    const timer = window.setTimeout(() => setTick((n) => n + 1), wait + 50)
-    return () => window.clearTimeout(timer)
-  }, [nextRequestAt])
-  const now = Date.now()
-  const rateLimited = usageError === 'rate_limited' && retryAt !== null && retryAt > now
-  const retryHint = rateLimited ? t('widget.usageRetryAt', { time: formatClock(retryAt) }) : null
-  const refreshBlockedTitle =
-    nextRequestAt > now ? t('widget.usageRetryAt', { time: formatClock(nextRequestAt) }) : null
 
   const head = (
     <CardHead
@@ -385,43 +292,24 @@ function ClaudeCard({ usage }: { usage: ClaudeUsage | null }) {
       // A reading kept from before a failed refresh is not live.
       hasData={!!usage && !usageError}
       onRefresh={refreshClaude}
-      refreshBlockedTitle={refreshBlockedTitle}
-      loading={loading}
+      refreshBlockedTitle={status.refreshBlockedTitle}
+      loading={status.loading}
     />
   )
 
   // Without a reading, a read on its way says so instead of reporting the last failure.
-  if (!usage && loading) {
-    return (
-      <div className={styles.usageCard}>
-        {head}
-        <div className={styles.usageEmpty} role="status">
-          <Loader2 size={16} className={styles.usageLoader} />
-          <span className={styles.usageEmptyHint}>{t('widget.usageLoading')}</span>
-        </div>
-      </div>
-    )
-  }
-
   if (!usage) {
     // A cooldown that has run out leaves a failed read with nothing to wait for.
     const unavailable = usageError === 'unavailable' || usageError === 'rate_limited'
     return (
       <div className={styles.usageCard}>
         {head}
-        <div className={styles.usageEmpty}>
-          <span className={styles.usageEmptyTitle}>
-            {rateLimited
-              ? t('widget.usageRateLimited')
-              : unavailable
-                ? t('widget.usageUnavailable')
-                : t('widget.noTokenConfigured')}
-          </span>
-          <span className={styles.usageEmptyHint}>
-            {retryHint ??
-              (unavailable ? t('widget.usageUnavailableHint') : t('widget.connectToSeeUsage'))}
-          </span>
-        </div>
+        <UsageCardEmpty
+          loading={status.loading}
+          retryHint={retryHint}
+          title={unavailable ? t('widget.usageUnavailable') : t('widget.noTokenConfigured')}
+          hint={unavailable ? t('widget.usageUnavailableHint') : t('widget.connectToSeeUsage')}
+        />
       </div>
     )
   }
@@ -531,6 +419,7 @@ function CodexCard({
   const t = useT()
   const openModal = useUiStore((s) => s.openModal_)
   const sourceLabel = useSourceLabel(useUiStore((s) => s.codexUsageSource))
+  const status = useUsageCardStatus('codex', codexUsageNextRequestAt())
   const accent = 'var(--agent-codex)'
 
   const head = (
@@ -540,19 +429,26 @@ function CodexCard({
       name="codex"
       plan={usage?.plan || undefined}
       accent={accent}
-      hasData={!!usage}
+      // A reading kept from before a failed refresh is not live.
+      hasData={!!usage && !status.error}
       onRefresh={refreshCodex}
+      refreshBlockedTitle={status.refreshBlockedTitle}
+      loading={status.loading}
     />
   )
 
   if (!usage) {
+    // A cooldown that has run out leaves a failed read with nothing to wait for.
+    const unavailable = status.error === 'unavailable' || status.error === 'rate_limited'
     return (
       <div className={styles.usageCard}>
         {head}
-        <div className={styles.usageEmpty}>
-          <span className={styles.usageEmptyTitle}>{t('widget.codexNotSignedIn')}</span>
-          <span className={styles.usageEmptyHint}>{t('widget.codexSignInHint')}</span>
-        </div>
+        <UsageCardEmpty
+          loading={status.loading}
+          retryHint={status.error === 'rate_limited' ? status.retryHint : null}
+          title={unavailable ? t('widget.usageUnavailable') : t('widget.codexNotSignedIn')}
+          hint={unavailable ? t('widget.usageUnavailableHint') : t('widget.codexSignInHint')}
+        />
       </div>
     )
   }
@@ -641,6 +537,7 @@ function CodexCard({
 
 function AntigravityCard({ usage }: { usage: AntigravityUsage | null }) {
   const t = useT()
+  const status = useUsageCardStatus('antigravity', antigravityUsageNextRequestAt())
   const accent = 'var(--agent-antigravity)'
 
   const hasData = usage?.status === 'ready' && usage.buckets.length > 0
@@ -653,6 +550,8 @@ function AntigravityCard({ usage }: { usage: AntigravityUsage | null }) {
       accent={accent}
       hasData={hasData}
       onRefresh={refreshAntigravity}
+      refreshBlockedTitle={status.refreshBlockedTitle}
+      loading={status.loading}
     />
   )
 
@@ -666,10 +565,12 @@ function AntigravityCard({ usage }: { usage: AntigravityUsage | null }) {
     return (
       <div className={styles.usageCard}>
         {head}
-        <div className={styles.usageEmpty}>
-          <span className={styles.usageEmptyTitle}>{emptyTitle}</span>
-          <span className={styles.usageEmptyHint}>{t('widget.antigravityUsageHint')}</span>
-        </div>
+        <UsageCardEmpty
+          loading={!usage && status.loading}
+          retryHint={status.error === 'rate_limited' ? status.retryHint : null}
+          title={emptyTitle}
+          hint={t('widget.antigravityUsageHint')}
+        />
       </div>
     )
   }
@@ -740,23 +641,10 @@ function grokWindowLabel(t: ReturnType<typeof useT>, key: string): string {
 
 function GrokCard({ usage }: { usage: GrokUsage | null }) {
   const t = useT()
-  const loading = useUiStore((s) => s.grokUsageLoading)
-  const retryAt = useUiStore((s) => s.grokUsageRetryAt)
+  const status = useUsageCardStatus('grok', grokUsageNextRequestAt())
   const accent = 'var(--agent-grok)'
-  const nextRequestAt = grokUsageNextRequestAt()
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const wait = nextRequestAt - Date.now()
-    if (wait <= 0) return
-    const timer = window.setTimeout(() => setTick((n) => n + 1), wait + 50)
-    return () => window.clearTimeout(timer)
-  }, [nextRequestAt])
-  const now = Date.now()
   const rateLimited =
-    (usage?.status === 'rate_limited' || usage?.rate_limited) && retryAt !== null && retryAt > now
-  const retryHint = rateLimited ? t('widget.usageRetryAt', { time: formatClock(retryAt) }) : null
-  const refreshBlockedTitle =
-    nextRequestAt > now ? t('widget.usageRetryAt', { time: formatClock(nextRequestAt) }) : null
+    (usage?.status === 'rate_limited' || usage?.rate_limited) && status.retryHint !== null
   const ready = usage?.status === 'ready' && (usage?.windows.length ?? 0) > 0
 
   const head = (
@@ -768,26 +656,14 @@ function GrokCard({ usage }: { usage: GrokUsage | null }) {
       accent={accent}
       hasData={ready && !rateLimited}
       onRefresh={refreshGrok}
-      refreshBlockedTitle={refreshBlockedTitle}
-      loading={loading}
+      refreshBlockedTitle={status.refreshBlockedTitle}
+      loading={status.loading}
     />
   )
 
-  if (!usage && loading) {
-    return (
-      <div className={styles.usageCard}>
-        {head}
-        <div className={styles.usageEmpty} role="status">
-          <Loader2 size={16} className={styles.usageLoader} />
-          <span className={styles.usageEmptyHint}>{t('widget.usageLoading')}</span>
-        </div>
-      </div>
-    )
-  }
-
   if (!ready) {
     const emptyTitle =
-      rateLimited || usage?.status === 'rate_limited'
+      usage?.status === 'rate_limited'
         ? t('widget.usageRateLimited')
         : usage?.status === 'no_auth'
           ? t('widget.grokNotSignedIn')
@@ -795,10 +671,12 @@ function GrokCard({ usage }: { usage: GrokUsage | null }) {
     return (
       <div className={styles.usageCard}>
         {head}
-        <div className={styles.usageEmpty}>
-          <span className={styles.usageEmptyTitle}>{emptyTitle}</span>
-          <span className={styles.usageEmptyHint}>{retryHint ?? t('widget.grokUsageHint')}</span>
-        </div>
+        <UsageCardEmpty
+          loading={!usage && status.loading}
+          retryHint={status.error === 'rate_limited' ? status.retryHint : null}
+          title={emptyTitle}
+          hint={t('widget.grokUsageHint')}
+        />
       </div>
     )
   }
@@ -840,7 +718,7 @@ function GrokCard({ usage }: { usage: GrokUsage | null }) {
 function KimiCard() {
   const t = useT()
   const usage = useUiStore((s) => s.kimiUsage)
-  const setUsage = useUiStore((s) => s.setKimiUsage)
+  const status = useUsageCardStatus('kimi', kimiUsageNextRequestAt())
   const accent = 'var(--agent-kimi)'
   const ready = usage?.status === 'ready' && usage.windows.length > 0
   const label = (key: string) =>
@@ -851,13 +729,6 @@ function KimiCard() {
         : key === 'limit_month_code'
           ? t('widget.kimiMonthlyCode')
           : t('widget.kimiMonthlyTotal')
-  const refresh = async () => {
-    try {
-      setUsage(await getCachedKimiUsage(true))
-    } catch {
-      setUsage(null)
-    }
-  }
   return (
     <div className={styles.usageCard}>
       <CardHead
@@ -866,7 +737,9 @@ function KimiCard() {
         name="Kimi Code"
         accent={accent}
         hasData={ready}
-        onRefresh={refresh}
+        onRefresh={refreshKimi}
+        refreshBlockedTitle={status.refreshBlockedTitle}
+        loading={status.loading}
       />
       {ready ? (
         <>
@@ -899,14 +772,14 @@ function KimiCard() {
           />
         </>
       ) : (
-        <div className={styles.usageEmpty}>
-          <span className={styles.usageEmptyTitle}>
-            {usage?.status === 'no_auth'
-              ? t('widget.kimiNotSignedIn')
-              : t('widget.usageUnavailable')}
-          </span>
-          <span className={styles.usageEmptyHint}>{t('widget.kimiUsageHint')}</span>
-        </div>
+        <UsageCardEmpty
+          loading={!usage && status.loading}
+          retryHint={status.error === 'rate_limited' ? status.retryHint : null}
+          title={
+            usage?.status === 'no_auth' ? t('widget.kimiNotSignedIn') : t('widget.usageUnavailable')
+          }
+          hint={t('widget.kimiUsageHint')}
+        />
       )}
     </div>
   )
@@ -932,7 +805,7 @@ function ManagementKeyForm({ hasKey, onDone }: { hasKey: boolean; onDone?: () =>
     try {
       await work()
       setValue('')
-      await refreshOpenRouter()
+      await reloadOpenRouterUsage()
       onDone?.()
     } catch (reason) {
       setError(OPENROUTER_KEY_ERRORS[String(reason)] ?? 'openrouter.keyErrorOther')
@@ -987,6 +860,7 @@ function ManagementKeyForm({ hasKey, onDone }: { hasKey: boolean; onDone?: () =>
 function OpenRouterCard({ usage }: { usage: OpenRouterUsage | null }) {
   const t = useT()
   const [managing, setManaging] = useState(false)
+  const status = useUsageCardStatus('openrouter', openRouterUsageNextRequestAt())
   const accent = 'var(--accent)'
   const ready = usage?.status === 'ready'
   const headline = ready ? usage.headline : null
@@ -1006,6 +880,8 @@ function OpenRouterCard({ usage }: { usage: OpenRouterUsage | null }) {
       accent={accent}
       hasData={ready}
       onRefresh={refreshOpenRouter}
+      refreshBlockedTitle={status.refreshBlockedTitle}
+      loading={status.loading}
     />
   )
 
@@ -1019,10 +895,12 @@ function OpenRouterCard({ usage }: { usage: OpenRouterUsage | null }) {
     return (
       <div className={styles.usageCard}>
         {head}
-        <div className={styles.usageEmpty}>
-          <span className={styles.usageEmptyTitle}>{title}</span>
-          <span className={styles.usageEmptyHint}>{t('openrouter.noKeyHint')}</span>
-        </div>
+        <UsageCardEmpty
+          loading={!usage && status.loading}
+          retryHint={status.error === 'rate_limited' ? status.retryHint : null}
+          title={title}
+          hint={t('openrouter.noKeyHint')}
+        />
         {usage ? <ManagementKeyForm hasKey={usage.has_management_key} /> : null}
       </div>
     )
