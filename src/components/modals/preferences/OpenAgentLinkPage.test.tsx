@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   },
   config: {
     present: false,
+    invalid: false,
     launcherPath: '',
     stateRoot: '',
     topology: 'local',
@@ -51,7 +52,11 @@ describe('OpenAgentLinkPage', () => {
     state.enabled = true
     state.openModal_.mockReset()
     state.save.mockReset()
-    state.save.mockImplementation(async (input: object) => ({ present: true, ...input }))
+    state.save.mockImplementation(async (input: object) => ({
+      present: true,
+      invalid: false,
+      ...input,
+    }))
     state.status = {
       state: 'not_configured',
       version: '0.4.0',
@@ -63,6 +68,7 @@ describe('OpenAgentLinkPage', () => {
     state.check.mockImplementation(async () => state.status)
     state.config = {
       present: false,
+      invalid: false,
       launcherPath: '',
       stateRoot: '',
       topology: 'local',
@@ -82,6 +88,7 @@ describe('OpenAgentLinkPage', () => {
     ['invalid_config', 'Invalid configuration'],
     ['launcher_missing', 'Launcher not found'],
     ['contract_mismatch', 'Contract mismatch'],
+    ['check_failed', 'Could not check the launcher'],
     ['hub_stopped', 'Hub stopped'],
     ['ready', 'Ready'],
   ] as const)('shows the %s state', async (value, label) => {
@@ -145,11 +152,32 @@ describe('OpenAgentLinkPage', () => {
   it('says why the launcher check failed', async () => {
     state.status = {
       ...state.status,
-      state: 'contract_mismatch',
+      state: 'check_failed',
       detail: 'OpenAgentLink diagnosis timed out.',
     }
     render(<OpenAgentLinkPage />)
     expect(await screen.findByText('OpenAgentLink diagnosis timed out.')).toBeTruthy()
+  })
+
+  it('warns that saving replaces an unreadable file until it is saved', async () => {
+    state.config = { ...state.config, invalid: true }
+    render(<OpenAgentLinkPage />)
+    expect(await screen.findByText(/cannot be read/)).toBeTruthy()
+    expect(screen.getByDisplayValue('C:\\OAL\\OpenAgentLink.ps1')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByText(/cannot be read/)).toBeNull())
+  })
+
+  it('keeps a save error when the status is checked again', async () => {
+    render(<OpenAgentLinkPage />)
+    await screen.findByText('Not configured')
+    state.save.mockRejectedValueOnce(new Error('The OpenAgentLink launcher was not found.'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('The OpenAgentLink launcher was not found.')
+    state.status = { ...state.status, state: 'hub_stopped' }
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await screen.findByText('Hub stopped')
+    expect(screen.getByText('The OpenAgentLink launcher was not found.')).toBeTruthy()
   })
 
   it('opens while the feature is off and points to Features', async () => {

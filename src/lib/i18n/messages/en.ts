@@ -576,12 +576,15 @@ export const en = {
   'prefs.openAgentLink.roleMaster': 'Master',
   'prefs.openAgentLink.roleSlave': 'Slave',
   'prefs.openAgentLink.save': 'Save',
+  'prefs.openAgentLink.invalidFile':
+    'The saved configuration cannot be read. Saving replaces it and keeps a copy in openagentlink.json.bak.',
   'prefs.openAgentLink.state.unsupported': 'OpenAgentLink is only supported on Windows.',
   'prefs.openAgentLink.state.notConfigured': 'Not configured',
   'prefs.openAgentLink.state.off': 'Off',
   'prefs.openAgentLink.state.invalidConfig': 'Invalid configuration',
   'prefs.openAgentLink.state.launcherMissing': 'Launcher not found',
   'prefs.openAgentLink.state.contractMismatch': 'Contract mismatch',
+  'prefs.openAgentLink.state.checkFailed': 'Could not check the launcher',
   'prefs.openAgentLink.state.hubStopped': 'Hub stopped',
   'prefs.openAgentLink.state.ready': 'Ready',
   'prefs.aiMemoryDisabled': 'AI Memory is disabled. Enable the feature to let agents use it.',
@@ -741,6 +744,7 @@ export const en = {
   'features.openAgentLink.warnInvalid': 'The OpenAgentLink configuration is invalid.',
   'features.openAgentLink.warnLauncher': 'The OpenAgentLink launcher was not found.',
   'features.openAgentLink.warnContract': 'The installed OpenAgentLink does not match this app.',
+  'features.openAgentLink.warnCheck': 'The OpenAgentLink setup could not be checked.',
   'features.openAgentLink.warnHub': 'The OpenAgentLink Hub is stopped.',
   'features.openAgentLink.warnUnsupported': 'OpenAgentLink is only supported on Windows.',
   'features.openAgentLink.description':

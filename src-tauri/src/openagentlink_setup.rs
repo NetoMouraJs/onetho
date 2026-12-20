@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::AppHandle;
 
-use crate::openagentlink::{read_json, Config, Topology, HUB_UNAVAILABLE};
+use crate::openagentlink::{Config, Topology, CONTRACT_ERROR, HUB_UNAVAILABLE};
 
 const CONFIG_FILE: &str = "openagentlink.json";
 const LAUNCHER_NAME: &str = "OpenAgentLink.ps1";
@@ -29,6 +29,8 @@ pub(crate) enum SetupState {
     InvalidConfig,
     LauncherMissing,
     ContractMismatch,
+    /// The launcher gave no usable answer, so nothing is known about the setup.
+    CheckFailed,
     HubStopped,
     Ready,
 }
@@ -78,6 +80,8 @@ pub(crate) struct TerminalRolesInput {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConfigReport {
     present: bool,
+    /// The file exists but is not a JSON object; saving replaces it.
+    invalid: bool,
     launcher_path: String,
     state_root: String,
     topology: String,
@@ -102,12 +106,12 @@ pub(crate) async fn openagentlink_status(app: AppHandle) -> Result<StatusReport,
         .map_err(|_| "OpenAgentLink status check failed.".to_string())?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn openagentlink_detect() -> DetectReport {
     detect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn openagentlink_config_get(app: AppHandle) -> Result<ConfigReport, String> {
     #[cfg(not(windows))]
     {
@@ -121,7 +125,7 @@ pub(crate) fn openagentlink_config_get(app: AppHandle) -> Result<ConfigReport, S
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub(crate) fn openagentlink_config_set(
     app: AppHandle,
     input: ConfigInput,
@@ -275,21 +279,37 @@ fn roles_from_value(value: Option<&Value>) -> TerminalRolesInput {
     }
 }
 
+enum Stored {
+    Missing,
+    Invalid,
+    Object(Map<String, Value>),
+}
+
+fn read_stored_object(path: &Path) -> Result<Stored, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(object)) => Stored::Object(object),
+            _ => Stored::Invalid,
+        }),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Stored::Missing),
+        Err(_) => Err("Could not read OpenAgentLink file: openagentlink.json.".into()),
+    }
+}
+
 #[cfg(windows)]
 fn config_get(profile: &Path) -> Result<ConfigReport, String> {
-    let path = profile.join(CONFIG_FILE);
-    let Some(value) = read_json::<Value>(&path)? else {
+    let stored = read_stored_object(&profile.join(CONFIG_FILE))?;
+    let invalid = matches!(stored, Stored::Invalid);
+    let Stored::Object(object) = stored else {
         return Ok(ConfigReport {
             present: false,
+            invalid,
             launcher_path: String::new(),
             state_root: String::new(),
             topology: "local".into(),
             terminal_roles: TerminalRolesInput::default(),
         });
     };
-    let object = value
-        .as_object()
-        .ok_or("Invalid OpenAgentLink file: openagentlink.json.")?;
     let text = |key: &str| {
         object
             .get(key)
@@ -301,6 +321,7 @@ fn config_get(profile: &Path) -> Result<ConfigReport, String> {
     let topology = parse_topology(&text("topology")).unwrap_or_default();
     Ok(ConfigReport {
         present: true,
+        invalid,
         launcher_path: text("launcherPath"),
         state_root: text("stateRoot"),
         topology: topology_name(topology).into(),
@@ -336,17 +357,15 @@ fn validate_input(
 fn config_set(profile: &Path, input: ConfigInput) -> Result<(), String> {
     let (launcher_path, state_root, topology, roles) = validate_input(&input)?;
     let path = profile.join(CONFIG_FILE);
-    let mut root = match fs::read(&path) {
-        Ok(bytes) => {
-            let value: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| "Invalid OpenAgentLink file: openagentlink.json.".to_string())?;
-            value
-                .as_object()
-                .cloned()
-                .ok_or("Invalid OpenAgentLink file: openagentlink.json.")?
+    let mut root = match read_stored_object(&path)? {
+        Stored::Object(object) => object,
+        Stored::Missing => Map::new(),
+        Stored::Invalid => {
+            fs::copy(&path, path.with_extension("json.bak")).map_err(|_| {
+                "Could not back up the invalid OpenAgentLink configuration.".to_string()
+            })?;
+            Map::new()
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => Map::new(),
-        Err(_) => return Err("Could not read OpenAgentLink file: openagentlink.json.".into()),
     };
     root.insert("launcherPath".into(), json!(plain_path(launcher_path)));
     root.insert("stateRoot".into(), json!(plain_path(state_root)));
@@ -424,12 +443,22 @@ fn status_windows(profile: &Path) -> Result<StatusReport, String> {
             roles: diagnosis.roles.clone(),
             ..report(state_from_diagnosis(&config, &diagnosis))
         },
-        Err(error) if error == HUB_UNAVAILABLE => report(SetupState::HubStopped),
-        Err(error) => StatusReport {
-            detail: Some(error),
-            ..report(SetupState::ContractMismatch)
-        },
+        Err(error) => {
+            let state = state_from_error(&error);
+            StatusReport {
+                detail: (state == SetupState::CheckFailed).then_some(error),
+                ..report(state)
+            }
+        }
     })
+}
+
+fn state_from_error(error: &str) -> SetupState {
+    match error {
+        HUB_UNAVAILABLE => SetupState::HubStopped,
+        CONTRACT_ERROR => SetupState::ContractMismatch,
+        _ => SetupState::CheckFailed,
+    }
 }
 
 #[cfg(windows)]
@@ -449,6 +478,7 @@ fn state_from_diagnosis(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::openagentlink::read_json;
     use serde_json::json;
 
     fn temp_dir(label: &str) -> PathBuf {
@@ -586,6 +616,51 @@ mod tests {
             state_from_diagnosis(&config, &diagnosis(true, false)),
             SetupState::ContractMismatch
         );
+        let _ = fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn only_contract_errors_count_as_a_contract_mismatch() {
+        assert_eq!(state_from_error(HUB_UNAVAILABLE), SetupState::HubStopped);
+        assert_eq!(
+            state_from_error(CONTRACT_ERROR),
+            SetupState::ContractMismatch
+        );
+        assert_eq!(
+            state_from_error("OpenAgentLink diagnosis timed out."),
+            SetupState::CheckFailed
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saving_replaces_an_unreadable_file_and_keeps_a_copy() {
+        let profile = temp_dir("repair");
+        let launcher = profile.join(LAUNCHER_NAME);
+        fs::write(&launcher, "").unwrap();
+        for broken in ["{", "[]"] {
+            fs::write(profile.join(CONFIG_FILE), broken).unwrap();
+            let before = config_get(&profile).unwrap();
+            assert!(before.invalid && !before.present);
+
+            config_set(
+                &profile,
+                ConfigInput {
+                    launcher_path: launcher.to_string_lossy().into_owned(),
+                    state_root: profile.join("hub").to_string_lossy().into_owned(),
+                    topology: "local".into(),
+                    terminal_roles: TerminalRolesInput::default(),
+                },
+            )
+            .unwrap();
+
+            let after = config_get(&profile).unwrap();
+            assert!(after.present && !after.invalid);
+            assert_eq!(
+                fs::read_to_string(profile.join("openagentlink.json.bak")).unwrap(),
+                broken
+            );
+        }
         let _ = fs::remove_dir_all(&profile);
     }
 

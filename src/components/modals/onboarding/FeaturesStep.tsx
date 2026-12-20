@@ -68,6 +68,7 @@ const OAL_WARNING: Partial<Record<OpenAgentLinkState, MessageKey>> = {
   invalid_config: 'features.openAgentLink.warnInvalid',
   launcher_missing: 'features.openAgentLink.warnLauncher',
   contract_mismatch: 'features.openAgentLink.warnContract',
+  check_failed: 'features.openAgentLink.warnCheck',
   hub_stopped: 'features.openAgentLink.warnHub',
   unsupported: 'features.openAgentLink.warnUnsupported',
 }

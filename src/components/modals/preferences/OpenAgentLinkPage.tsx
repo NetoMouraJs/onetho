@@ -24,6 +24,7 @@ const STATE_KEY: Record<OpenAgentLinkState, MessageKey> = {
   invalid_config: 'prefs.openAgentLink.state.invalidConfig',
   launcher_missing: 'prefs.openAgentLink.state.launcherMissing',
   contract_mismatch: 'prefs.openAgentLink.state.contractMismatch',
+  check_failed: 'prefs.openAgentLink.state.checkFailed',
   hub_stopped: 'prefs.openAgentLink.state.hubStopped',
   ready: 'prefs.openAgentLink.state.ready',
 }
@@ -55,7 +56,9 @@ export function OpenAgentLinkPage() {
   const [grokRole, setGrokRole] = useState('')
   const [suggestedLocal, setSuggestedLocal] = useState('')
   const [suggestedLan, setSuggestedLan] = useState('')
-  const [error, setError] = useState('')
+  const [checkError, setCheckError] = useState('')
+  const [formError, setFormError] = useState('')
+  const [invalidFile, setInvalidFile] = useState(false)
   const [saving, setSaving] = useState(false)
   const [checking, setChecking] = useState(true)
   const [loaded, setLoaded] = useState(false)
@@ -65,18 +68,19 @@ export function OpenAgentLinkPage() {
   const checkStatus = useCallback(async () => {
     const check = ++lastCheck.current
     setChecking(true)
-    setError('')
+    setCheckError('')
     try {
       const next = await openAgentLinkStatus()
       if (check === lastCheck.current) setStatus(next)
     } catch (cause) {
-      if (check === lastCheck.current) setError(errorText(cause))
+      if (check === lastCheck.current) setCheckError(errorText(cause))
     } finally {
       if (check === lastCheck.current) setChecking(false)
     }
   }, [])
 
   const showConfig = useCallback((config: OpenAgentLinkConfig) => {
+    setInvalidFile(config.invalid)
     setLauncherPath(config.launcherPath)
     setStateRoot(config.stateRoot)
     setTopology(config.topology)
@@ -88,19 +92,23 @@ export function OpenAgentLinkPage() {
     try {
       const [detected, config] = await Promise.all([
         openAgentLinkDetect(),
-        openAgentLinkConfigGet().catch(() => null),
+        openAgentLinkConfigGet().catch((cause) => {
+          setFormError(errorText(cause))
+          return null
+        }),
       ])
       setSuggestedLocal(detected.suggestedStateRootLocal)
       setSuggestedLan(detected.suggestedStateRootLan)
       if (config?.present) {
         showConfig(config)
       } else {
+        setInvalidFile(config?.invalid ?? false)
         setLauncherPath(detected.launcherPath ?? '')
         setStateRoot(detected.suggestedStateRootLocal)
       }
       setLoaded(true)
     } catch (cause) {
-      setError(errorText(cause))
+      setFormError(errorText(cause))
     }
   }, [showConfig])
 
@@ -118,7 +126,7 @@ export function OpenAgentLinkPage() {
 
   const save = async () => {
     setSaving(true)
-    setError('')
+    setFormError('')
     try {
       const saved = await openAgentLinkConfigSet({
         launcherPath,
@@ -132,7 +140,7 @@ export function OpenAgentLinkPage() {
       showConfig(saved)
       void checkStatus()
     } catch (cause) {
-      setError(errorText(cause))
+      setFormError(errorText(cause))
     } finally {
       setSaving(false)
     }
@@ -182,6 +190,7 @@ export function OpenAgentLinkPage() {
             </button>
           </div>
           {!checking && status?.detail ? <p className={styles.meta}>{status.detail}</p> : null}
+          {checkError ? <p className={styles.error}>{checkError}</p> : null}
           {status?.version ? (
             <p className={styles.meta}>
               {t('prefs.openAgentLink.version', { version: status.version })}
@@ -191,6 +200,9 @@ export function OpenAgentLinkPage() {
             <p className={styles.meta}>
               {t('prefs.openAgentLink.roles', { roles: status.roles.join(', ') })}
             </p>
+          ) : null}
+          {invalidFile ? (
+            <p className={controls.hint}>{t('prefs.openAgentLink.invalidFile')}</p>
           ) : null}
           <label className={controls.field}>
             <span className={controls.label}>{t('prefs.openAgentLink.topology')}</span>
@@ -264,9 +276,9 @@ export function OpenAgentLinkPage() {
               {t('prefs.openAgentLink.save')}
             </button>
           </div>
+          {formError ? <p className={styles.error}>{formError}</p> : null}
         </>
       ) : null}
-      {error ? <p className={styles.error}>{error}</p> : null}
     </SettingsSection>
   )
 }

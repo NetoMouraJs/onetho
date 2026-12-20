@@ -86,6 +86,7 @@ export type OpenAgentLinkState =
   | 'invalid_config'
   | 'launcher_missing'
   | 'contract_mismatch'
+  | 'check_failed'
   | 'hub_stopped'
   | 'ready'
 
@@ -112,6 +113,8 @@ export type OpenAgentLinkTerminalRoles = {
 
 export type OpenAgentLinkConfig = {
   present: boolean
+  /** The file exists but cannot be parsed; saving replaces it. */
+  invalid: boolean
   launcherPath: string
   stateRoot: string
   topology: string

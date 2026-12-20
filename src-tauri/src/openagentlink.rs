@@ -514,7 +514,7 @@ async fn run_launcher<T: serde::de::DeserializeOwned>(
 }
 
 pub(crate) const HUB_UNAVAILABLE: &str = "The OpenAgentLink Hub is unavailable.";
-const CONTRACT_ERROR: &str = "The OpenAgentLink launcher does not satisfy contract v1.";
+pub(crate) const CONTRACT_ERROR: &str = "The OpenAgentLink launcher does not satisfy contract v1.";
 
 fn launcher_error(bytes: &[u8]) -> &'static str {
     #[derive(Deserialize)]

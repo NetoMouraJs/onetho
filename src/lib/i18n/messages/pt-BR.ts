@@ -587,12 +587,15 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.openAgentLink.roleMaster': 'Master',
   'prefs.openAgentLink.roleSlave': 'Slave',
   'prefs.openAgentLink.save': 'Salvar',
+  'prefs.openAgentLink.invalidFile':
+    'Não é possível ler a configuração salva. Ao salvar, ela é substituída e uma cópia fica em openagentlink.json.bak.',
   'prefs.openAgentLink.state.unsupported': 'O OpenAgentLink só é suportado no Windows.',
   'prefs.openAgentLink.state.notConfigured': 'Não configurado',
   'prefs.openAgentLink.state.off': 'Desligado',
   'prefs.openAgentLink.state.invalidConfig': 'Configuração inválida',
   'prefs.openAgentLink.state.launcherMissing': 'Launcher não encontrado',
   'prefs.openAgentLink.state.contractMismatch': 'Contrato incompatível',
+  'prefs.openAgentLink.state.checkFailed': 'Não foi possível verificar o launcher',
   'prefs.openAgentLink.state.hubStopped': 'Hub parado',
   'prefs.openAgentLink.state.ready': 'Pronto',
   'prefs.aiMemoryDisabled':
@@ -759,6 +762,7 @@ export const ptBR: Record<MessageKey, string> = {
   'features.openAgentLink.warnInvalid': 'A configuração do OpenAgentLink é inválida.',
   'features.openAgentLink.warnLauncher': 'O launcher do OpenAgentLink não foi encontrado.',
   'features.openAgentLink.warnContract': 'O OpenAgentLink instalado não corresponde a este app.',
+  'features.openAgentLink.warnCheck': 'Não foi possível verificar a configuração do OpenAgentLink.',
   'features.openAgentLink.warnHub': 'O Hub do OpenAgentLink está parado.',
   'features.openAgentLink.warnUnsupported': 'O OpenAgentLink só é suportado no Windows.',
   'features.openAgentLink.description':
