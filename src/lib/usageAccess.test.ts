@@ -69,7 +69,6 @@ beforeEach(() => {
   invoke.mockResolvedValue(codexReading)
   useUiStore.setState({
     claudeUsage: null,
-    claudeUsageError: null,
     codexUsage: null,
     antigravityUsage: null,
   })
@@ -86,7 +85,7 @@ describe('usage access gate', () => {
     }
     // Off is not an error to show: no reading and no "unavailable" either.
     expect(useUiStore.getState().claudeUsage).toBeNull()
-    expect(useUiStore.getState().claudeUsageError).toBeNull()
+    expect(useUiStore.getState().usageStatus.claude.error).toBeNull()
   })
 
   it('reads only the provider that was turned on', async () => {

@@ -39,7 +39,8 @@ beforeEach(() => {
   const file = structuredClone(EMPTY_PROJECTS_FILE)
   file.preferences.usageAccess = { ...file.preferences.usageAccess, claude: true, codex: false }
   useProjectsStore.setState({ ...file, hydrated: true })
-  useUiStore.setState({ claudeUsage: null, claudeUsageError: null })
+  useUiStore.setState({ claudeUsage: null })
+  useUiStore.getState().setUsageStatus('claude', { error: null, retryAt: null })
 })
 
 // The usage API rate limits readily: every reader shares one request, or the top bar never gets a

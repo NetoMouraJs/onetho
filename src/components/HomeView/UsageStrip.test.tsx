@@ -42,9 +42,9 @@ beforeEach(() => {
   })
   useUiStore.setState({
     claudeUsage: claudeReading,
-    claudeUsageError: null,
     claudePlanLabel: null,
   })
+  useUiStore.getState().setUsageStatus('claude', { error: null, retryAt: null, loading: false })
 })
 
 describe('Claude usage card plan label', () => {
