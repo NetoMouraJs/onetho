@@ -2331,6 +2331,8 @@ impl Core {
         cwd: &str,
     ) -> Result<Value, String> {
         let host = self.shell_host()?;
+        // A blank planner header names nobody: it must neither take a shell nor own a new one.
+        let planner = planner.filter(|id| !id.trim().is_empty());
         let command = command.trim();
         if command.is_empty() {
             return Err("command is empty".to_string());
@@ -2530,7 +2532,7 @@ impl Core {
         planner: Option<&str>,
         shell_id: &str,
     ) -> Result<Value, String> {
-        let Some(planner) = planner.filter(|id| !id.is_empty()) else {
+        let Some(planner) = planner.filter(|id| !id.trim().is_empty()) else {
             return Err("oc_stop_shell requires a planner".to_string());
         };
         self.stop_shell_checked(shell_id, Some(planner))

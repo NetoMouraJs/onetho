@@ -169,7 +169,7 @@ impl ShellHost for PtyShellHost {
             .map(|sessions| sessions.contains_key(planner_id));
         let scrollback = crate::paths::scrollback_path(&self.app, planner_id)
             .ok()
-            .map(|path| path.exists());
+            .and_then(|path| path.try_exists().ok());
         planner_still_present(session, scrollback)
     }
 }

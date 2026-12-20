@@ -578,6 +578,21 @@ fn opening_without_a_planner_never_changes_the_owner() {
 }
 
 #[test]
+fn a_blank_planner_header_names_nobody() {
+    let (core, host) = shell_core();
+    let opened = open_as(&core, Some("  "));
+    assert_eq!(opened["shellId"], "shell-01", "{opened}");
+    assert_eq!(shell_owner(&core), Value::Null, "a blank planner must not own a shell");
+
+    let again = open_as(&core, Some(""));
+    assert_eq!(again["reused"], json!(true), "{again}");
+    assert_eq!(shell_owner(&core), Value::Null, "a blank planner must not take a shell");
+    assert_eq!(open_calls(&host), 1);
+
+    assert_stop_refused(&core, &host, Some(" "), "shell-01", "requires a planner");
+}
+
+#[test]
 fn a_planner_stops_the_shell_it_opened() {
     let (core, host) = shell_core();
     open_as(&core, Some("planner-a"));
