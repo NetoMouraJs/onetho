@@ -78,6 +78,35 @@ pub fn publish_event(event: EventBusPayload) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn event(event_type: &str, correlation_id: &str) -> EventBusPayload {
+        EventBusPayload {
+            event_type: event_type.to_string(),
+            timestamp_ms: 123456789,
+            correlation_id: correlation_id.to_string(),
+            task_id: None,
+            agent_id: None,
+            data: serde_json::json!({ "foo": "bar" }),
+        }
+    }
+
+    /// The bus is shared by the whole process, so events from other tests may arrive first.
+    async fn receive(
+        rx: &mut broadcast::Receiver<EventBusPayload>,
+        correlation_id: &str,
+    ) -> EventBusPayload {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let received = rx.recv().await.unwrap();
+                if received.correlation_id == correlation_id {
+                    return received;
+                }
+            }
+        })
+        .await
+        .expect("the published event never arrived")
+    }
 
     #[test]
     fn test_event_bus_publish_subscribe() {
@@ -88,21 +117,13 @@ mod tests {
 
         rt.block_on(async {
             let mut rx = subscribe();
+            let correlation_id = nanoid::nanoid!();
 
-            let payload = EventBusPayload {
-                event_type: "TestEvent".to_string(),
-                timestamp_ms: 123456789,
-                correlation_id: "test-corr-id".to_string(),
-                task_id: None,
-                agent_id: None,
-                data: serde_json::json!({ "foo": "bar" }),
-            };
+            publish(event("OtherEvent", "other-corr-id"));
+            publish(event("TestEvent", &correlation_id));
 
-            publish(payload.clone());
-
-            let received = rx.recv().await.unwrap();
+            let received = receive(&mut rx, &correlation_id).await;
             assert_eq!(received.event_type, "TestEvent");
-            assert_eq!(received.correlation_id, "test-corr-id");
             assert_eq!(received.data["foo"], "bar");
         });
     }
