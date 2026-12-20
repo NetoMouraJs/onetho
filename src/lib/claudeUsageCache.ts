@@ -7,30 +7,42 @@ import {
 } from './devDiagnostics'
 import { loadClaudePlan } from './claudePlan'
 import { type ClaudeSessionUsage, type ClaudeUsage, getClaudeUsage } from './tauri'
-import { makeTtlCache } from './ttlCache'
 import { hasUsageAccess, isUsageAccessOff } from './usageAccess'
-import { createUsageThrottle, retryAfterFrom429, USAGE_HELD_BACK } from './usageThrottle'
+import { createUsageLoader, registerUsageLoad } from './usageLoader'
+import { retryAfterFrom429, USAGE_HELD_BACK } from './usageThrottle'
 
 // How long an API reading is reused by reads that are not forced: as long as the automatic sync.
 const API_READING_TTL_MS = 10 * 60_000
 /** How long a reading pushed by a Claude status line stands in for the API. */
 const SESSION_READING_TTL_MS = 10 * 60_000
 
-const throttle = createUsageThrottle('onetho.claudeUsageThrottle.v1')
+const loader = createUsageLoader<ClaudeUsage>({
+  provider: 'claude',
+  storageKey: 'onetho.claudeUsageThrottle.v1',
+  ttlMs: API_READING_TTL_MS,
+  read: async () => {
+    const usage = await getClaudeUsage()
+    lastApi = { usage, at: Date.now() }
+    return usage
+  },
+  rateLimit: { fromError: retryAfterFrom429 },
+})
+
+registerUsageLoad('claude', (force) => loadClaudeUsage(force))
 
 /** When the next Claude usage request may go out after a 429, or null when nothing holds it. */
 export function claudeUsageRetryAt(): number | null {
-  return throttle.retryAt()
+  return loader.retryAt()
 }
 
 /** The earliest time a request may reach the API: after the cooldown and the minimum gap. */
 export function claudeUsageNextRequestAt(): number {
-  return throttle.nextRequestAt()
+  return loader.nextRequestAt()
 }
 
 /** Clears the request throttle; for tests. */
 export function resetClaudeUsageCooldown(): void {
-  throttle.reset()
+  loader.reset()
 }
 
 /**
@@ -38,14 +50,6 @@ export function resetClaudeUsageCooldown(): void {
  * and after a 429 none goes out until the cooldown ends (Retry-After, or a doubling backoff
  * without one): another request only keeps the limit hit.
  */
-async function fetchClaudeUsage(): Promise<ClaudeUsage> {
-  const usage = await throttle.run(getClaudeUsage, { fromError: retryAfterFrom429 })
-  lastApi = { usage, at: Date.now() }
-  return usage
-}
-
-const cachedClaudeUsage = makeTtlCache(fetchClaudeUsage, API_READING_TTL_MS)
-
 let session: ClaudeSessionUsage | null = null
 let lastApi: { usage: ClaudeUsage; at: number } | null = null
 
@@ -78,7 +82,7 @@ export async function getCachedClaudeUsage(force = false): Promise<ClaudeUsage> 
   const reading = freshSession()
   if (!force && reading && reading.at_ms >= (lastApi?.at ?? 0)) return fromSession(reading)
   try {
-    const usage = await cachedClaudeUsage(force && Date.now() >= claudeUsageNextRequestAt())
+    const usage = await loader.get(force)
     if (lastApi) useUiStore.getState().setClaudeUsageSource({ kind: 'api', at: lastApi.at })
     return usage
   } catch (error) {
@@ -95,9 +99,9 @@ export function receiveClaudeSessionUsage(reading: ClaudeSessionUsage | null): v
   session = reading
   // The API already answered with something more recent.
   if (lastApi && lastApi.at > reading.at_ms) return
-  const { setClaudeUsage, setClaudeUsageError } = useUiStore.getState()
+  const { setClaudeUsage, setUsageStatus } = useUiStore.getState()
   setClaudeUsage(fromSession(reading))
-  setClaudeUsageError(null)
+  setUsageStatus('claude', { error: null, retryAt: null, lastReadAt: reading.at_ms })
   void loadClaudePlan()
 }
 
@@ -118,14 +122,13 @@ export async function loadClaudeUsage(
   force = false,
   source: Extract<DevDiagnosticSource, `claude.${string}`> = 'claude.titlebarPoll',
 ): Promise<ClaudeUsage | null> {
-  const { setClaudeUsageLoading } = useUiStore.getState()
   reads += 1
-  setClaudeUsageLoading(true)
+  useUiStore.getState().setUsageStatus('claude', { loading: true })
   try {
     return await readClaudeUsage(force, source)
   } finally {
     reads -= 1
-    if (reads === 0) setClaudeUsageLoading(false)
+    useUiStore.getState().setUsageStatus('claude', { loading: reads > 0 })
   }
 }
 
@@ -134,11 +137,11 @@ async function readClaudeUsage(
   source: Extract<DevDiagnosticSource, `claude.${string}`>,
 ): Promise<ClaudeUsage | null> {
   const trace = startDevTrace(source)
-  const { setClaudeUsage, setClaudeUsageError } = useUiStore.getState()
+  const { setClaudeUsage, setUsageStatus } = useUiStore.getState()
   try {
     const usage = await getCachedClaudeUsage(force)
     setClaudeUsage(usage)
-    setClaudeUsageError(null)
+    setUsageStatus('claude', { error: null, retryAt: null, lastReadAt: Date.now() })
     // Status line pushes keep a known plan; reads through the API pick up a changed one.
     void loadClaudePlan(true)
     finishDevTrace(trace, 'succeeded')
@@ -147,7 +150,7 @@ async function readClaudeUsage(
     // Turned off is a choice, not a failure: leave nothing on screen and report no error.
     if (isUsageAccessOff(error)) {
       setClaudeUsage(null)
-      setClaudeUsageError(null)
+      setUsageStatus('claude', { error: null, retryAt: null })
       finishDevTrace(trace, 'skipped')
       return null
     }
@@ -155,16 +158,16 @@ async function readClaudeUsage(
     // A read held back never reached the API, so it has nothing new to say: only the cooldown
     // is worth showing.
     if (error === USAGE_HELD_BACK) {
-      if (nextTry !== null) setClaudeUsageError('rate_limited', nextTry)
+      if (nextTry !== null) setUsageStatus('claude', { error: 'rate_limited', retryAt: nextTry })
       finishDevTrace(trace, 'skipped')
       return null
     }
     const missingToken = String(error).includes('no_token')
     if (missingToken) setClaudeUsage(null)
     if (nextTry !== null) {
-      setClaudeUsageError('rate_limited', nextTry)
+      setUsageStatus('claude', { error: 'rate_limited', retryAt: nextTry })
     } else {
-      setClaudeUsageError(missingToken ? 'no_token' : 'unavailable')
+      setUsageStatus('claude', { error: missingToken ? 'no_token' : 'unavailable', retryAt: null })
     }
     finishDevTrace(trace, 'failed', classifyUsageFailure(error), error)
     return null

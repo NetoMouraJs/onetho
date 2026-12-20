@@ -275,7 +275,7 @@ export function TitleBar() {
   const setActiveView = useUiStore((s) => s.setActiveView)
   const ramMb = useUiStore((s) => s.ramMb)
   const claudeUsage = useUiStore((s) => s.claudeUsage)
-  const claudeUsageStale = useUiStore((s) => s.claudeUsageError !== null)
+  const claudeUsageStale = useUiStore((s) => s.usageStatus.claude.error !== null)
   const codexUsage = useUiStore((s) => s.codexUsage)
   const antigravityUsage = useUiStore((s) => s.antigravityUsage)
   const openrouterUsage = useUiStore((s) => s.openrouterUsage)

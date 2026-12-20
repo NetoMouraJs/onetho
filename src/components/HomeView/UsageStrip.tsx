@@ -356,9 +356,9 @@ function ClaudeCard({ usage }: { usage: ClaudeUsage | null }) {
   const t = useT()
   const planLabel = useUiStore((s) => s.claudePlanLabel)
   const sourceLabel = useSourceLabel(useUiStore((s) => s.claudeUsageSource))
-  const usageError = useUiStore((s) => s.claudeUsageError)
-  const retryAt = useUiStore((s) => s.claudeUsageRetryAt)
-  const loading = useUiStore((s) => s.claudeUsageLoading)
+  const usageError = useUiStore((s) => s.usageStatus.claude.error)
+  const retryAt = useUiStore((s) => s.usageStatus.claude.retryAt)
+  const loading = useUiStore((s) => s.usageStatus.claude.loading)
   const accent = 'var(--agent-claude)'
   const nextRequestAt = claudeUsageNextRequestAt()
   // Re-render when the next request becomes possible, so the button comes back on its own.
@@ -740,8 +740,8 @@ function grokWindowLabel(t: ReturnType<typeof useT>, key: string): string {
 
 function GrokCard({ usage }: { usage: GrokUsage | null }) {
   const t = useT()
-  const loading = useUiStore((s) => s.grokUsageLoading)
-  const retryAt = useUiStore((s) => s.grokUsageRetryAt)
+  const loading = useUiStore((s) => s.usageStatus.grok.loading)
+  const retryAt = useUiStore((s) => s.usageStatus.grok.retryAt)
   const accent = 'var(--agent-grok)'
   const nextRequestAt = grokUsageNextRequestAt()
   const [, setTick] = useState(0)

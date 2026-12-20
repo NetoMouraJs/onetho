@@ -37,9 +37,10 @@ beforeEach(() => {
   getClaudeUsage.mockReset()
   useUiStore.setState({
     claudeUsage: null,
-    claudeUsageError: null,
-    claudeUsageRetryAt: null,
-    claudeUsageLoading: false,
+    usageStatus: {
+      ...useUiStore.getState().usageStatus,
+      claude: { loading: false, error: null, retryAt: null, lastReadAt: null },
+    },
     claudeUsageSource: null,
   })
 })
@@ -59,7 +60,7 @@ describe('loadClaudeUsage', () => {
     expect(await loadClaudeUsage(true)).toBeNull()
 
     expect(useUiStore.getState().claudeUsage).toEqual(reading)
-    expect(useUiStore.getState().claudeUsageError).toBe('rate_limited')
+    expect(useUiStore.getState().usageStatus.claude.error).toBe('rate_limited')
   })
 
   it('says there is no token only when there is none', async () => {
@@ -71,19 +72,19 @@ describe('loadClaudeUsage', () => {
     await loadClaudeUsage(true)
 
     expect(useUiStore.getState().claudeUsage).toBeNull()
-    expect(useUiStore.getState().claudeUsageError).toBe('no_token')
+    expect(useUiStore.getState().usageStatus.claude.error).toBe('no_token')
   })
 
   it('reports other HTTP failures as unavailable, without a cooldown', async () => {
     getClaudeUsage.mockRejectedValueOnce('API returned 500 Internal Server Error')
     await loadClaudeUsage(true)
-    expect(useUiStore.getState().claudeUsageError).toBe('unavailable')
+    expect(useUiStore.getState().usageStatus.claude.error).toBe('unavailable')
     expect(claudeUsageRetryAt()).toBeNull()
     vi.advanceTimersByTime(GAP_MS)
 
     getClaudeUsage.mockResolvedValueOnce(reading)
     expect(await loadClaudeUsage(true)).toEqual(reading)
-    expect(useUiStore.getState().claudeUsageError).toBeNull()
+    expect(useUiStore.getState().usageStatus.claude.error).toBeNull()
   })
 
   it('never brings back a reading from the cache after a refresh failed', async () => {
@@ -100,7 +101,7 @@ describe('loadClaudeUsage', () => {
 
     expect(getClaudeUsage).toHaveBeenCalledTimes(3)
     expect(useUiStore.getState().claudeUsage).toBeNull()
-    expect(useUiStore.getState().claudeUsageError).toBe('no_token')
+    expect(useUiStore.getState().usageStatus.claude.error).toBe('no_token')
   })
 })
 
@@ -111,11 +112,11 @@ describe('loading state', () => {
 
     const first = loadClaudeUsage(true)
     const second = loadClaudeUsage()
-    expect(useUiStore.getState().claudeUsageLoading).toBe(true)
+    expect(useUiStore.getState().usageStatus.claude.loading).toBe(true)
 
     answer(reading)
     await Promise.all([first, second])
-    expect(useUiStore.getState().claudeUsageLoading).toBe(false)
+    expect(useUiStore.getState().usageStatus.claude.loading).toBe(false)
     expect(getClaudeUsage).toHaveBeenCalledTimes(1)
   })
 })
@@ -142,7 +143,7 @@ describe('request throttle', () => {
     await loadClaudeUsage()
 
     expect(getClaudeUsage).toHaveBeenCalledTimes(1)
-    expect(useUiStore.getState().claudeUsageError).toBe('unavailable')
+    expect(useUiStore.getState().usageStatus.claude.error).toBe('unavailable')
   })
 
   it('sends no request during the cooldown, not even a forced refresh', async () => {
@@ -153,8 +154,8 @@ describe('request throttle', () => {
     await loadClaudeUsage()
 
     expect(getClaudeUsage).toHaveBeenCalledTimes(1)
-    expect(useUiStore.getState().claudeUsageError).toBe('rate_limited')
-    expect(useUiStore.getState().claudeUsageRetryAt).toBe(Date.now() + 60_000)
+    expect(useUiStore.getState().usageStatus.claude.error).toBe('rate_limited')
+    expect(useUiStore.getState().usageStatus.claude.retryAt).toBe(Date.now() + 60_000)
     expect(claudeUsageNextRequestAt()).toBe(Date.now() + 60_000)
   })
 
@@ -166,8 +167,8 @@ describe('request throttle', () => {
     getClaudeUsage.mockResolvedValueOnce(reading)
     expect(await loadClaudeUsage(true)).toEqual(reading)
 
-    expect(useUiStore.getState().claudeUsageError).toBeNull()
-    expect(useUiStore.getState().claudeUsageRetryAt).toBeNull()
+    expect(useUiStore.getState().usageStatus.claude.error).toBeNull()
+    expect(useUiStore.getState().usageStatus.claude.retryAt).toBeNull()
   })
 
   it('waits as long as Retry-After says when that is longer than the backoff', async () => {
@@ -229,11 +230,11 @@ describe('Claude usage from the status line', () => {
   })
 
   it('shows a pushed reading and serves it without calling the API', async () => {
-    useUiStore.setState({ claudeUsageError: 'rate_limited' })
+    useUiStore.getState().setUsageStatus('claude', { error: 'rate_limited' })
     receiveClaudeSessionUsage({ usage: pushed(61), at_ms: Date.now() })
 
     expect(useUiStore.getState().claudeUsage?.five_hour.utilization).toBe(61)
-    expect(useUiStore.getState().claudeUsageError).toBeNull()
+    expect(useUiStore.getState().usageStatus.claude.error).toBeNull()
     expect(useUiStore.getState().claudeUsageSource).toEqual({ kind: 'session', at: Date.now() })
     expect((await getCachedClaudeUsage()).five_hour.utilization).toBe(61)
     expect(getClaudeUsage).not.toHaveBeenCalled()
@@ -261,7 +262,7 @@ describe('Claude usage from the status line', () => {
     getClaudeUsage.mockRejectedValueOnce(RATE_LIMITED)
 
     expect((await loadClaudeUsage(true))?.five_hour.utilization).toBe(61)
-    expect(useUiStore.getState().claudeUsageError).toBeNull()
+    expect(useUiStore.getState().usageStatus.claude.error).toBeNull()
     expect(useUiStore.getState().claudeUsageSource?.kind).toBe('session')
   })
 
