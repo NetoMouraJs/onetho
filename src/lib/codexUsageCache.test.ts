@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUiStore } from '../stores/uiStore'
 import {
   getCachedCodexUsage,
+  loadCodexUsage,
   receiveCodexSessionUsage,
   resetCodexUsageSources,
 } from './codexUsageCache'
@@ -36,6 +37,7 @@ beforeEach(() => {
   setUsageAccess({ codex: true })
   getCodexUsage.mockReset()
   useUiStore.setState({ codexUsage: null, codexUsageSource: null })
+  useUiStore.getState().setUsageStatus('codex', { loading: false, error: null, retryAt: null })
 })
 
 afterEach(() => {
@@ -98,5 +100,83 @@ describe('Codex usage sources', () => {
     receiveCodexSessionUsage({ usage: usage(36), at_ms: Date.now() })
 
     expect(useUiStore.getState().codexUsage).toBeNull()
+  })
+})
+
+/** Lets the next read reach the API: past the cached reading and the gap between requests. */
+function nextRead() {
+  clearAllTtlCaches()
+  vi.advanceTimersByTime(31_000)
+}
+
+describe('Codex usage load', () => {
+  it('writes an API reading and its source to the store', async () => {
+    getCodexUsage.mockResolvedValueOnce(usage(40))
+
+    expect((await loadCodexUsage())?.primary.used_percent).toBe(40)
+    expect(useUiStore.getState().codexUsage?.primary.used_percent).toBe(40)
+    expect(useUiStore.getState().codexUsageSource).toEqual({ kind: 'api', at: Date.now() })
+    expect(useUiStore.getState().usageStatus.codex).toMatchObject({ loading: false, error: null })
+  })
+
+  it('shows a recent session reading without calling the API', async () => {
+    receiveCodexSessionUsage({ usage: usage(36), at_ms: Date.now() })
+
+    expect((await loadCodexUsage())?.primary.used_percent).toBe(36)
+    expect(getCodexUsage).not.toHaveBeenCalled()
+  })
+
+  it('keeps the last reading through two failed background reads and drops it on the third', async () => {
+    getCodexUsage.mockResolvedValueOnce(usage(40))
+    await loadCodexUsage()
+    getCodexUsage.mockRejectedValue('request failed: connection refused')
+
+    nextRead()
+    await loadCodexUsage()
+    nextRead()
+    await loadCodexUsage()
+    expect(useUiStore.getState().codexUsage?.primary.used_percent).toBe(40)
+    expect(useUiStore.getState().usageStatus.codex.error).toBe('unavailable')
+
+    nextRead()
+    expect(await loadCodexUsage()).toBeNull()
+    expect(useUiStore.getState().codexUsage).toBeNull()
+  })
+
+  it('drops the reading at once when a forced read fails', async () => {
+    getCodexUsage.mockResolvedValueOnce(usage(40))
+    await loadCodexUsage()
+    getCodexUsage.mockRejectedValueOnce('request failed: connection refused')
+
+    nextRead()
+    expect(await loadCodexUsage(true)).toBeNull()
+    expect(useUiStore.getState().codexUsage).toBeNull()
+    expect(useUiStore.getState().usageStatus.codex.error).toBe('unavailable')
+  })
+
+  it('tells a missing sign-in from a failed read', async () => {
+    getCodexUsage.mockRejectedValueOnce('no_oauth_token')
+
+    await loadCodexUsage(true)
+    expect(useUiStore.getState().usageStatus.codex.error).toBe('no_token')
+  })
+
+  it('waits out the cooldown after the API answers 429, keeping the reading', async () => {
+    getCodexUsage.mockResolvedValueOnce(usage(40))
+    await loadCodexUsage()
+    getCodexUsage.mockRejectedValueOnce('API returned 429 Too Many Requests')
+
+    nextRead()
+    await loadCodexUsage()
+    expect(useUiStore.getState().usageStatus.codex).toMatchObject({
+      error: 'rate_limited',
+      retryAt: Date.now() + 60_000,
+    })
+
+    // Still inside the cooldown: the request is held back and nothing changes.
+    nextRead()
+    await loadCodexUsage(true)
+    expect(getCodexUsage).toHaveBeenCalledTimes(2)
+    expect(useUiStore.getState().codexUsage?.primary.used_percent).toBe(40)
   })
 })

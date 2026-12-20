@@ -6,8 +6,9 @@ import {
   startDevTrace,
 } from './devDiagnostics'
 import { type CodexSessionUsage, type CodexUsage, getCodexUsage } from './tauri'
-import { makeTtlCache } from './ttlCache'
 import { hasUsageAccess, isUsageAccessOff } from './usageAccess'
+import { createUsageLoader, registerUsageLoad } from './usageLoader'
+import { retryAfterFrom429, USAGE_HELD_BACK } from './usageThrottle'
 
 // How long an API reading is reused by reads that are not forced: as long as the automatic sync.
 const API_READING_TTL_MS = 10 * 60_000
@@ -27,11 +28,60 @@ function withApiCredits(usage: CodexUsage): CodexUsage {
   }
 }
 
-const getCachedApiUsage = makeTtlCache(async () => {
-  const usage = await getCodexUsage()
-  lastApi = { usage, at: Date.now() }
-  return usage
-}, API_READING_TTL_MS)
+type CodexSource = Extract<DevDiagnosticSource, `codex.${string}`>
+
+/** Errors the backend gives when there is no Codex sign-in to read with. */
+const SIGNED_OUT = /no_oauth_token|no_home|codex_not_found/
+/** A background read rides out this many failures in a row before it blanks the card. */
+const FAILURES_BEFORE_BLANK = 3
+
+let failedReads = 0
+let lastFailure: unknown = null
+
+// The loader's context says whether the read was forced.
+const loader = createUsageLoader<CodexUsage, boolean>({
+  provider: 'codex',
+  storageKey: 'onetho.codexUsageThrottle.v1',
+  ttlMs: API_READING_TTL_MS,
+  read: async () => {
+    const usage = await getCodexUsage()
+    lastApi = { usage, at: Date.now() }
+    return usage
+  },
+  // `usage.rate_limited` is the plan's own limit being reached, a reading like any other.
+  rateLimit: { fromError: retryAfterFrom429 },
+  getError: (error) => (SIGNED_OUT.test(String(error)) ? 'no_token' : 'unavailable'),
+  onSuccess: (usage) => {
+    failedReads = 0
+    const { setCodexUsage, setCodexUsageSource } = useUiStore.getState()
+    setCodexUsage(usage)
+    if (lastApi) setCodexUsageSource({ kind: 'api', at: lastApi.at })
+  },
+  onAccessOff: () => useUiStore.getState().setCodexUsage(null),
+  onFailure: (error, forced) => {
+    lastFailure = error
+    const { codexUsage, setCodexUsage } = useUiStore.getState()
+    // A read held back never reached the API, so it has nothing new to say.
+    if (error === USAGE_HELD_BACK) return codexUsage
+    failedReads += 1
+    if (!forced && failedReads < FAILURES_BEFORE_BLANK) return codexUsage
+    setCodexUsage(null)
+    return null
+  },
+})
+
+registerUsageLoad('codex', (force) => loadCodexUsage(force))
+
+/** The earliest time a request may reach the API: after the cooldown and the minimum gap. */
+export function codexUsageNextRequestAt(): number {
+  return loader.nextRequestAt()
+}
+
+/** The session reading, while it is recent and the API has not answered with something newer. */
+function freshSession(): CodexSessionUsage | null {
+  if (!session || Date.now() - session.at_ms >= SESSION_READING_TTL_MS) return null
+  return session.at_ms >= (lastApi?.at ?? 0) ? session : null
+}
 
 /**
  * Codex usage from whichever source is newer: the reading the last Codex turn recorded in its
@@ -40,17 +90,43 @@ const getCachedApiUsage = makeTtlCache(async () => {
  */
 export async function getCachedCodexUsage(force = false): Promise<CodexUsage> {
   const { setCodexUsageSource } = useUiStore.getState()
-  if (
-    !force &&
-    session &&
-    Date.now() - session.at_ms < SESSION_READING_TTL_MS &&
-    session.at_ms >= (lastApi?.at ?? 0)
-  ) {
-    setCodexUsageSource({ kind: 'session', at: session.at_ms })
-    return withApiCredits(session.usage)
+  const reading = force ? null : freshSession()
+  if (reading) {
+    setCodexUsageSource({ kind: 'session', at: reading.at_ms })
+    return withApiCredits(reading.usage)
   }
-  const usage = await getCachedApiUsage(force)
+  const usage = await loader.get(force)
   if (lastApi) setCodexUsageSource({ kind: 'api', at: lastApi.at })
+  return usage
+}
+
+/**
+ * Reads Codex usage into the UI store, from the same source `getCachedCodexUsage` prefers. A
+ * forced read that fails clears the card; a background one keeps the last reading for a while.
+ */
+export async function loadCodexUsage(
+  force = false,
+  source?: CodexSource,
+): Promise<CodexUsage | null> {
+  const trace = source ? startDevTrace(source) : null
+  const reading = force ? null : freshSession()
+  if (reading) {
+    const usage = withApiCredits(reading.usage)
+    const { setCodexUsage, setCodexUsageSource, setUsageStatus } = useUiStore.getState()
+    setCodexUsage(usage)
+    setCodexUsageSource({ kind: 'session', at: reading.at_ms })
+    setUsageStatus('codex', { error: null, retryAt: null, lastReadAt: reading.at_ms })
+    if (trace) finishDevTrace(trace, 'succeeded')
+    return usage
+  }
+  lastFailure = null
+  const usage = await loader.load(force, force)
+  if (trace) {
+    if (lastFailure === USAGE_HELD_BACK || !hasUsageAccess('codex'))
+      finishDevTrace(trace, 'skipped')
+    else if (lastFailure === null) finishDevTrace(trace, 'succeeded')
+    else finishDevTrace(trace, 'failed', classifyUsageFailure(lastFailure), lastFailure)
+  }
   return usage
 }
 
@@ -61,31 +137,35 @@ export function receiveCodexSessionUsage(reading: CodexSessionUsage | null): voi
   session = reading
   // The API already answered with something more recent.
   if (lastApi && lastApi.at > reading.at_ms) return
-  const { setCodexUsage, setCodexUsageSource } = useUiStore.getState()
+  const { setCodexUsage, setCodexUsageSource, setUsageStatus } = useUiStore.getState()
   setCodexUsage(withApiCredits(reading.usage))
   setCodexUsageSource({ kind: 'session', at: reading.at_ms })
+  setUsageStatus('codex', { error: null, retryAt: null, lastReadAt: reading.at_ms })
 }
 
-/** Forgets both sources; for tests. */
+/** Forgets both sources and the request throttle; for tests. */
 export function resetCodexUsageSources(): void {
   session = null
   lastApi = null
+  failedReads = 0
+  loader.reset()
 }
 
 export async function traceCachedCodexUsage(
   force: boolean,
-  source: Extract<DevDiagnosticSource, `codex.${string}`>,
-): Promise<Awaited<ReturnType<typeof getCodexUsage>>> {
+  source: CodexSource,
+): Promise<CodexUsage> {
   const trace = startDevTrace(source)
   try {
     const usage = await getCachedCodexUsage(force)
     finishDevTrace(trace, 'succeeded')
     return usage
   } catch (error) {
+    const skipped = isUsageAccessOff(error) || error === USAGE_HELD_BACK
     finishDevTrace(
       trace,
-      isUsageAccessOff(error) ? 'skipped' : 'failed',
-      isUsageAccessOff(error) ? undefined : classifyUsageFailure(error),
+      skipped ? 'skipped' : 'failed',
+      skipped ? undefined : classifyUsageFailure(error),
     )
     throw error
   }

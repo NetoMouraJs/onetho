@@ -1,13 +1,13 @@
 import { Check, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import { getCachedAntigravityUsage } from '../../lib/antigravityUsageCache'
+import { loadAntigravityUsage } from '../../lib/antigravityUsageCache'
 import { loadClaudeUsage } from '../../lib/claudeUsageCache'
-import { traceCachedCodexUsage } from '../../lib/codexUsageCache'
+import { loadCodexUsage } from '../../lib/codexUsageCache'
 import { useT } from '../../lib/i18n'
 import { loadGrokUsage } from '../../lib/grokUsageCache'
-import { getCachedKimiUsage } from '../../lib/kimiUsageCache'
-import { getCachedOpenRouterUsage } from '../../lib/openrouterUsageCache'
+import { loadKimiUsage } from '../../lib/kimiUsageCache'
+import { loadOpenRouterUsage } from '../../lib/openrouterUsageCache'
 import { DEFAULT_PREFERENCES } from '../../lib/types'
 import { USAGE_PROVIDERS } from '../../lib/usageProviders'
 import { useProjectsStore } from '../../stores/projectsStore'
@@ -74,10 +74,6 @@ export function AiUsageModal() {
   const t = useT()
   const open = useUiStore((state) => state.openModal === 'aiUsage')
   const closeModal = useUiStore((state) => state.closeModal)
-  const setCodexUsage = useUiStore((state) => state.setCodexUsage)
-  const setAntigravityUsage = useUiStore((state) => state.setAntigravityUsage)
-  const setKimiUsage = useUiStore((state) => state.setKimiUsage)
-  const setOpenRouterUsage = useUiStore((state) => state.setOpenRouterUsage)
   const claudeAccess = useProjectsStore((state) => state.preferences.usageAccess.claude)
   const codexAccess = useProjectsStore((state) => state.preferences.usageAccess.codex)
   const antigravityAccess = useProjectsStore((state) => state.preferences.usageAccess.antigravity)
@@ -97,50 +93,22 @@ export function AiUsageModal() {
   // Opening the modal refreshes only the providers whose usage reading is on.
   useEffect(() => {
     if (!open) return
-    let cancelled = false
     // Claude writes its own result: a refused refresh keeps the last reading instead of blanking it.
     if (claudeAccess) void loadClaudeUsage(true, 'claude.modalOpen')
     if (codexAccess) {
-      void traceCachedCodexUsage(true, 'codex.modalOpen').then(
-        (usage) => !cancelled && setCodexUsage(usage),
-        () => !cancelled && setCodexUsage(null),
-      )
+      void loadCodexUsage(true, 'codex.modalOpen')
     }
     if (antigravityAccess) {
-      void getCachedAntigravityUsage(true).then(
-        (usage) => !cancelled && setAntigravityUsage(usage),
-        () => !cancelled && setAntigravityUsage(null),
-      )
+      void loadAntigravityUsage(true)
     }
     if (kimiAccess) {
-      void getCachedKimiUsage(true).then(
-        (usage) => !cancelled && setKimiUsage(usage),
-        () => !cancelled && setKimiUsage(null),
-      )
+      void loadKimiUsage(true)
     }
     if (grokAccess) void loadGrokUsage(true)
     if (openrouterAccess) {
-      void getCachedOpenRouterUsage(true).then(
-        (usage) => !cancelled && setOpenRouterUsage(usage),
-        () => !cancelled && setOpenRouterUsage(null),
-      )
+      void loadOpenRouterUsage(true)
     }
-    return () => {
-      cancelled = true
-    }
-  }, [
-    open,
-    claudeAccess,
-    codexAccess,
-    antigravityAccess,
-    kimiAccess,
-    grokAccess,
-    openrouterAccess,
-    setAntigravityUsage,
-    setCodexUsage,
-    setKimiUsage,
-    setOpenRouterUsage,
-  ])
+  }, [open, claudeAccess, codexAccess, antigravityAccess, kimiAccess, grokAccess, openrouterAccess])
 
   return (
     <Modal
