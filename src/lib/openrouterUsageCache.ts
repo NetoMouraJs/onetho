@@ -28,7 +28,20 @@ export function openRouterUsageNextRequestAt(): number {
   return loader.nextRequestAt()
 }
 
+let lastLoad: Promise<OpenRouterUsage | null> = Promise.resolve(null)
+
 /** Reads OpenRouter usage into the UI store, as the OpenRouter card and the polls do. */
 export function loadOpenRouterUsage(force = false): Promise<OpenRouterUsage | null> {
-  return loader.load(force)
+  lastLoad = loader.load(force)
+  return lastLoad
+}
+
+/**
+ * Reads again after the stored key changed. A read already on its way may carry the old key, so it
+ * ends first; the gap between requests does not apply, since the last one answered for another key.
+ */
+export async function reloadOpenRouterUsage(): Promise<OpenRouterUsage | null> {
+  await lastLoad
+  loader.reset()
+  return loadOpenRouterUsage(true)
 }

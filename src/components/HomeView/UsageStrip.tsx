@@ -13,7 +13,11 @@ import { getLocale, translate, useT } from '../../lib/i18n'
 import type { MessageKey } from '../../lib/i18n/messages/en'
 import { kimiUsageNextRequestAt, loadKimiUsage } from '../../lib/kimiUsageCache'
 import { formatUsd } from '../../lib/openrouterAlerts'
-import { loadOpenRouterUsage, openRouterUsageNextRequestAt } from '../../lib/openrouterUsageCache'
+import {
+  loadOpenRouterUsage,
+  openRouterUsageNextRequestAt,
+  reloadOpenRouterUsage,
+} from '../../lib/openrouterUsageCache'
 import {
   type AntigravityUsage,
   type ClaudeUsage,
@@ -669,7 +673,7 @@ function GrokCard({ usage }: { usage: GrokUsage | null }) {
         {head}
         <UsageCardEmpty
           loading={!usage && status.loading}
-          retryHint={rateLimited ? status.retryHint : null}
+          retryHint={status.error === 'rate_limited' ? status.retryHint : null}
           title={emptyTitle}
           hint={t('widget.grokUsageHint')}
         />
@@ -801,7 +805,7 @@ function ManagementKeyForm({ hasKey, onDone }: { hasKey: boolean; onDone?: () =>
     try {
       await work()
       setValue('')
-      await refreshOpenRouter()
+      await reloadOpenRouterUsage()
       onDone?.()
     } catch (reason) {
       setError(OPENROUTER_KEY_ERRORS[String(reason)] ?? 'openrouter.keyErrorOther')

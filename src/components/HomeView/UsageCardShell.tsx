@@ -28,14 +28,14 @@ export function CardHead({
   loading?: boolean
 }) {
   const t = useT()
-  const [clicked, setRefreshing] = useState(false)
+  const [clicked, setClicked] = useState(false)
   const refreshing = clicked || loading
   const handle = async () => {
-    setRefreshing(true)
+    setClicked(true)
     try {
       await onRefresh()
     } finally {
-      setRefreshing(false)
+      setClicked(false)
     }
   }
   return (

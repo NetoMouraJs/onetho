@@ -179,4 +179,42 @@ describe('Codex usage load', () => {
     expect(getCodexUsage).toHaveBeenCalledTimes(2)
     expect(useUiStore.getState().codexUsage?.primary.used_percent).toBe(40)
   })
+
+  it('keeps the reading when the API answers a forced read with 429', async () => {
+    getCodexUsage.mockResolvedValueOnce(usage(40))
+    await loadCodexUsage()
+    getCodexUsage.mockRejectedValueOnce('API returned 429 Too Many Requests')
+
+    nextRead()
+    expect((await loadCodexUsage(true))?.primary.used_percent).toBe(40)
+    expect(useUiStore.getState().codexUsage?.primary.used_percent).toBe(40)
+    expect(useUiStore.getState().usageStatus.codex.error).toBe('rate_limited')
+  })
+
+  it('starts counting failures over once a session reading is pushed', async () => {
+    getCodexUsage.mockRejectedValue('request failed: connection refused')
+    await loadCodexUsage()
+    nextRead()
+    await loadCodexUsage()
+
+    receiveCodexSessionUsage({ usage: usage(45), at_ms: Date.now() })
+    vi.advanceTimersByTime(11 * 60_000)
+    await loadCodexUsage()
+    expect(getCodexUsage).toHaveBeenCalledTimes(3)
+    expect(useUiStore.getState().codexUsage?.primary.used_percent).toBe(45)
+  })
+
+  it('starts counting failures over once a read is served by the session', async () => {
+    receiveCodexSessionUsage({ usage: usage(45), at_ms: Date.now() })
+    getCodexUsage.mockRejectedValue('request failed: connection refused')
+    await loadCodexUsage(true)
+    nextRead()
+    await loadCodexUsage(true)
+
+    await loadCodexUsage()
+    vi.advanceTimersByTime(11 * 60_000)
+    await loadCodexUsage()
+    expect(getCodexUsage).toHaveBeenCalledTimes(3)
+    expect(useUiStore.getState().codexUsage?.primary.used_percent).toBe(45)
+  })
 })

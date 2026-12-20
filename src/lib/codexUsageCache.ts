@@ -35,11 +35,12 @@ const SIGNED_OUT = /no_oauth_token|no_home|codex_not_found/
 /** A background read rides out this many failures in a row before it blanks the card. */
 const FAILURES_BEFORE_BLANK = 3
 
-let failedReads = 0
-let lastFailure: unknown = null
+/** One call's own state: overlapping loads must not see each other's failure. */
+type CodexLoadCall = { forced: boolean; failure: unknown }
 
-// The loader's context says whether the read was forced.
-const loader = createUsageLoader<CodexUsage, boolean>({
+let failedReads = 0
+
+const loader = createUsageLoader<CodexUsage, CodexLoadCall>({
   provider: 'codex',
   storageKey: 'onetho.codexUsageThrottle.v1',
   ttlMs: API_READING_TTL_MS,
@@ -58,13 +59,13 @@ const loader = createUsageLoader<CodexUsage, boolean>({
     if (lastApi) setCodexUsageSource({ kind: 'api', at: lastApi.at })
   },
   onAccessOff: () => useUiStore.getState().setCodexUsage(null),
-  onFailure: (error, forced) => {
-    lastFailure = error
+  onFailure: (error, call) => {
+    call.failure = error
     const { codexUsage, setCodexUsage } = useUiStore.getState()
-    // A read held back never reached the API, so it has nothing new to say.
-    if (error === USAGE_HELD_BACK) return codexUsage
+    // Held back or refused, the request says nothing about the reading on screen.
+    if (error === USAGE_HELD_BACK || retryAfterFrom429(error) !== null) return codexUsage
     failedReads += 1
-    if (!forced && failedReads < FAILURES_BEFORE_BLANK) return codexUsage
+    if (!call.forced && failedReads < FAILURES_BEFORE_BLANK) return codexUsage
     setCodexUsage(null)
     return null
   },
@@ -102,7 +103,8 @@ export async function getCachedCodexUsage(force = false): Promise<CodexUsage> {
 
 /**
  * Reads Codex usage into the UI store, from the same source `getCachedCodexUsage` prefers. A
- * forced read that fails clears the card; a background one keeps the last reading for a while.
+ * forced read that fails clears the card; a background one keeps the last reading for a while. A
+ * refused request (429) always keeps it.
  */
 export async function loadCodexUsage(
   force = false,
@@ -111,6 +113,7 @@ export async function loadCodexUsage(
   const trace = source ? startDevTrace(source) : null
   const reading = force ? null : freshSession()
   if (reading) {
+    failedReads = 0
     const usage = withApiCredits(reading.usage)
     const { setCodexUsage, setCodexUsageSource, setUsageStatus } = useUiStore.getState()
     setCodexUsage(usage)
@@ -119,13 +122,13 @@ export async function loadCodexUsage(
     if (trace) finishDevTrace(trace, 'succeeded')
     return usage
   }
-  lastFailure = null
-  const usage = await loader.load(force, force)
+  const call: CodexLoadCall = { forced: force, failure: null }
+  const usage = await loader.load(force, call)
   if (trace) {
-    if (lastFailure === USAGE_HELD_BACK || !hasUsageAccess('codex'))
+    if (call.failure === USAGE_HELD_BACK || !hasUsageAccess('codex'))
       finishDevTrace(trace, 'skipped')
-    else if (lastFailure === null) finishDevTrace(trace, 'succeeded')
-    else finishDevTrace(trace, 'failed', classifyUsageFailure(lastFailure), lastFailure)
+    else if (call.failure === null) finishDevTrace(trace, 'succeeded')
+    else finishDevTrace(trace, 'failed', classifyUsageFailure(call.failure), call.failure)
   }
   return usage
 }
@@ -137,6 +140,7 @@ export function receiveCodexSessionUsage(reading: CodexSessionUsage | null): voi
   session = reading
   // The API already answered with something more recent.
   if (lastApi && lastApi.at > reading.at_ms) return
+  failedReads = 0
   const { setCodexUsage, setCodexUsageSource, setUsageStatus } = useUiStore.getState()
   setCodexUsage(withApiCredits(reading.usage))
   setCodexUsageSource({ kind: 'session', at: reading.at_ms })
