@@ -79,6 +79,70 @@ export function openAgentLinkTerminalSetup(
   return invoke('openagentlink_terminal_setup', { runtime, cwd, enabled })
 }
 
+export type OpenAgentLinkState =
+  | 'unsupported'
+  | 'not_configured'
+  | 'off'
+  | 'invalid_config'
+  | 'launcher_missing'
+  | 'contract_mismatch'
+  | 'hub_stopped'
+  | 'ready'
+
+export type OpenAgentLinkStatus = {
+  state: OpenAgentLinkState
+  version: string | null
+  topology: string | null
+  roles: string[]
+  /** Why the launcher check failed, when the state alone does not tell. */
+  detail: string | null
+}
+
+export type OpenAgentLinkDetect = {
+  launcherPath: string | null
+  version: string | null
+  suggestedStateRootLocal: string
+  suggestedStateRootLan: string
+}
+
+export type OpenAgentLinkTerminalRoles = {
+  codex?: string | null
+  grok?: string | null
+}
+
+export type OpenAgentLinkConfig = {
+  present: boolean
+  launcherPath: string
+  stateRoot: string
+  topology: string
+  terminalRoles: OpenAgentLinkTerminalRoles
+}
+
+export type OpenAgentLinkConfigInput = {
+  launcherPath: string
+  stateRoot: string
+  topology: string
+  terminalRoles: OpenAgentLinkTerminalRoles
+}
+
+export function openAgentLinkStatus(): Promise<OpenAgentLinkStatus> {
+  return invoke('openagentlink_status')
+}
+
+export function openAgentLinkDetect(): Promise<OpenAgentLinkDetect> {
+  return invoke('openagentlink_detect')
+}
+
+export function openAgentLinkConfigGet(): Promise<OpenAgentLinkConfig> {
+  return invoke('openagentlink_config_get')
+}
+
+export function openAgentLinkConfigSet(
+  input: OpenAgentLinkConfigInput,
+): Promise<OpenAgentLinkConfig> {
+  return invoke('openagentlink_config_set', { input })
+}
+
 /** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
 export type OrchestratorPendingApproval = {
   rpcId: string | number

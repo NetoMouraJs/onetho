@@ -6,7 +6,11 @@ vi.mock('../MarkdownPane/MarkdownRenderer', () => ({
   MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div>,
 }))
 // Real Tauri glue is unavailable in jsdom; the media strip calls this to build thumbnail `src`s.
-vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }))
+// The Features page also asks for the OpenAgentLink status, which never answers here.
+vi.mock('@tauri-apps/api/core', () => ({
+  convertFileSrc: (path: string) => path,
+  invoke: () => new Promise(() => undefined),
+}))
 
 import type { TFunction } from '../../lib/i18n'
 import type { OrchestratorJob, OrchestratorShell } from '../../lib/tauri/orchestrator'
