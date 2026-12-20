@@ -9,7 +9,7 @@ use serde::Deserialize;
 use tauri::{AppHandle, Listener, Manager};
 
 use crate::orchestrator::OrchestratorState;
-use crate::orchestrator_core::ShellHost;
+use crate::orchestrator_core::{planner_still_present, ShellHost};
 use crate::pty::{self, PtySessions};
 
 /// How long Ctrl+C gets before the process tree is killed.
@@ -159,5 +159,17 @@ impl ShellHost for PtyShellHost {
         }
 
         result
+    }
+
+    fn planner_exists(&self, planner_id: &str) -> bool {
+        let sessions = self.app.state::<PtySessions>();
+        let session = sessions
+            .lock()
+            .ok()
+            .map(|sessions| sessions.contains_key(planner_id));
+        let scrollback = crate::paths::scrollback_path(&self.app, planner_id)
+            .ok()
+            .map(|path| path.exists());
+        planner_still_present(session, scrollback)
     }
 }

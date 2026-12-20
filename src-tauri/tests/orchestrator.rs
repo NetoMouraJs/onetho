@@ -12,6 +12,7 @@ mod brand;
 #[path = "../src/orchestrator_core.rs"]
 mod orchestrator_core;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -79,6 +80,8 @@ struct FakeShellHost {
     calls: Mutex<Vec<String>>,
     printed: Mutex<String>,
     refuse_open: bool,
+    /// Planners whose terminal is gone. Everyone else still counts as present.
+    gone_planners: Mutex<HashSet<String>>,
 }
 
 impl ShellHost for FakeShellHost {
@@ -109,6 +112,52 @@ impl ShellHost for FakeShellHost {
             .push(format!("stop {pty_id}"));
         Ok(())
     }
+
+    fn planner_exists(&self, planner_id: &str) -> bool {
+        !self
+            .gone_planners
+            .lock()
+            .expect("gone planners")
+            .contains(planner_id)
+    }
+}
+
+fn forget_planner(host: &FakeShellHost, planner_id: &str) {
+    host.gone_planners
+        .lock()
+        .expect("gone planners")
+        .insert(planner_id.to_string());
+}
+
+fn host_calls(host: &FakeShellHost) -> Vec<String> {
+    host.calls.lock().expect("calls").clone()
+}
+
+fn open_calls(host: &FakeShellHost) -> usize {
+    host_calls(host)
+        .iter()
+        .filter(|call| call.starts_with("open "))
+        .count()
+}
+
+fn stop_calls(host: &FakeShellHost) -> usize {
+    host_calls(host)
+        .iter()
+        .filter(|call| call.starts_with("stop "))
+        .count()
+}
+
+fn open_as(core: &Core, planner: Option<&str>) -> Value {
+    call_as(
+        core,
+        planner,
+        "oc_open_shell",
+        json!({ "command": "npm run dev", "cwd": "C:\\app" }),
+    )
+}
+
+fn shell_owner(core: &Core) -> Value {
+    core.snapshot()["shells"][0]["owner"].clone()
 }
 
 fn shell_core() -> (Core, Arc<FakeShellHost>) {
@@ -222,11 +271,13 @@ fn shells_are_offered_only_where_something_can_run_them() {
     let bare = Core::default();
     let names = tool_names(&rpc(&bare, 1, "tools/list", json!({})));
     assert!(!names.iter().any(|name| name == "oc_open_shell"), "{names:?}");
+    assert!(!names.iter().any(|name| name == "oc_stop_shell"), "{names:?}");
 
     let (core, _) = shell_core();
     let names = tool_names(&rpc(&core, 1, "tools/list", json!({})));
     assert!(names.iter().any(|name| name == "oc_open_shell"), "{names:?}");
     assert!(names.iter().any(|name| name == "oc_shell_output"), "{names:?}");
+    assert!(names.iter().any(|name| name == "oc_stop_shell"), "{names:?}");
 }
 
 #[test]
@@ -367,36 +418,20 @@ fn a_running_shell_cannot_be_removed() {
 #[test]
 fn a_second_open_with_the_same_command_and_cwd_adopts_the_running_shell() {
     let (core, host) = shell_core();
-    let first = call_as(
-        &core,
-        Some("planner-a"),
-        "oc_open_shell",
-        json!({ "command": "npm run dev", "cwd": "C:\\app" }),
-    );
+    let first = open_as(&core, Some("planner-a"));
     assert_eq!(first["shellId"], "shell-01", "{first}");
     assert!(first.get("reused").is_none(), "{first}");
 
-    let second = call_as(
-        &core,
-        Some("planner-b"),
-        "oc_open_shell",
-        json!({ "command": "npm run dev", "cwd": "C:\\app" }),
-    );
+    forget_planner(&host, "planner-a");
+    let second = open_as(&core, Some("planner-b"));
     assert_eq!(
         second["shellId"], "shell-01",
         "a second call must adopt the same shell: {second}"
     );
     assert_eq!(second["reused"], json!(true), "{second}");
+    assert!(second.get("ownedByAnotherPlanner").is_none(), "{second}");
 
-    let calls = host.calls.lock().expect("calls").clone();
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|call| call.starts_with("open "))
-            .count(),
-        1,
-        "a second process must not be spawned: {calls:?}"
-    );
+    assert_eq!(open_calls(&host), 1, "a second process must not be spawned");
     let shells = core.snapshot()["shells"]
         .as_array()
         .expect("shells")
@@ -412,6 +447,233 @@ fn a_second_open_with_the_same_command_and_cwd_adopts_the_running_shell() {
         json!("planner-b"),
         "the new planner must adopt the shell: {shells:?}"
     );
+}
+
+#[test]
+fn the_same_planner_reopening_keeps_the_shell() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let again = open_as(&core, Some("planner-a"));
+    assert_eq!(again["shellId"], "shell-01", "{again}");
+    assert_eq!(again["reused"], json!(true), "{again}");
+    assert!(again.get("ownedByAnotherPlanner").is_none(), "{again}");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn a_planner_takes_a_running_shell_that_has_no_owner() {
+    let (core, host) = shell_core();
+    open_npm(&core);
+    assert_eq!(shell_owner(&core), Value::Null);
+
+    let adopted = open_as(&core, Some("planner-b"));
+    assert_eq!(adopted["reused"], json!(true), "{adopted}");
+    assert_eq!(shell_owner(&core)["id"], "planner-b");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn a_live_planner_keeps_its_shell_when_another_opens_the_same_command() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let second = open_as(&core, Some("planner-b"));
+    assert_eq!(second["shellId"], "shell-01", "{second}");
+    assert_eq!(second["reused"], json!(true), "{second}");
+    assert_eq!(second["ownedByAnotherPlanner"], json!(true), "{second}");
+    let note = second["note"].as_str().unwrap_or_default();
+    assert!(note.contains("cannot stop"), "{second}");
+    assert!(!note.contains("planner-a"), "{second}");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(open_calls(&host), 1);
+
+    let stopped = call_as(
+        &core,
+        Some("planner-b"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    assert!(
+        stopped["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("another planner"),
+        "{stopped}"
+    );
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(stop_calls(&host), 0);
+}
+
+/// A running `npm run dev` shell owned by worker `job-1`: no MCP tool opens one, so it comes from a
+/// saved store.
+fn running_worker_shell(name: &str) -> (Core, Arc<FakeShellHost>, PathBuf) {
+    let dir = workspace(name);
+    let store = dir.join("orchestrator.json");
+    std::fs::write(
+        &store,
+        serde_json::to_vec(&json!({
+            "version": 2,
+            "jobs": [],
+            "planners": [],
+            "shells": [{
+                "id": "shell-01",
+                "name": "npm",
+                "command": "npm run dev",
+                "cwd": "C:\\app",
+                "owner": { "kind": "worker", "id": "job-1" },
+                "startedAtMs": 1,
+                "lastOutput": ""
+            }],
+            "settings": { "maxConcurrent": 4 }
+        }))
+        .expect("store"),
+    )
+    .expect("write store");
+    let (core, host) = shell_core();
+    core.set_store(store);
+    core.restore();
+    core.restart_shell("shell-01").expect("restarted");
+    (core, host, dir)
+}
+
+#[test]
+fn a_worker_owned_shell_is_not_taken_by_a_planner() {
+    let (core, host, dir) = running_worker_shell("worker-shell");
+    let stops_before = stop_calls(&host);
+
+    let opened = open_as(&core, Some("planner-b"));
+    assert_eq!(opened["reused"], json!(true), "{opened}");
+    assert_eq!(opened["ownedByAnotherPlanner"], json!(true), "{opened}");
+    assert_eq!(shell_owner(&core)["kind"], "worker");
+    assert_eq!(shell_owner(&core)["id"], "job-1");
+    assert_eq!(open_calls(&host), 1);
+
+    let stopped = call_as(
+        &core,
+        Some("planner-b"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    assert!(
+        stopped["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("worker"),
+        "{stopped}"
+    );
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(stop_calls(&host), stops_before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn opening_without_a_planner_never_changes_the_owner() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let second = open_as(&core, None);
+    assert_eq!(second["reused"], json!(true), "{second}");
+    assert!(second.get("ownedByAnotherPlanner").is_none(), "{second}");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn a_planner_stops_the_shell_it_opened() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let stopped = call_as(
+        &core,
+        Some("planner-a"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "stopped");
+    assert_eq!(stop_calls(&host), 1);
+    assert!(host_calls(&host).contains(&"stop orchestrator-shell-01".to_string()));
+}
+
+#[test]
+fn a_planner_cannot_stop_another_planners_shell() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let stopped = call_as(
+        &core,
+        Some("planner-b"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    let error = stopped["error"].as_str().unwrap_or_default();
+    assert!(error.contains("another planner"), "{stopped}");
+    assert!(!error.contains("planner-a"), "{stopped}");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(stop_calls(&host), 0);
+}
+
+fn assert_stop_refused(
+    core: &Core,
+    host: &FakeShellHost,
+    planner: Option<&str>,
+    shell_id: &str,
+    needle: &str,
+) {
+    let before = core.snapshot()["shells"].clone();
+    let stops = stop_calls(host);
+    let stopped = call_as(
+        core,
+        planner,
+        "oc_stop_shell",
+        json!({ "shellId": shell_id }),
+    );
+    assert!(
+        stopped["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(needle),
+        "{stopped}"
+    );
+    assert_eq!(core.snapshot()["shells"], before);
+    assert_eq!(stop_calls(host), stops);
+}
+
+#[test]
+fn stopping_a_worker_owned_shell_is_refused() {
+    let (core, host, dir) = running_worker_shell("worker-stop");
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-01", "worker");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stopping_a_shell_with_no_owner_is_refused() {
+    let (core, host) = shell_core();
+    open_npm(&core);
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-01", "no owner");
+}
+
+#[test]
+fn stopping_without_a_planner_is_refused() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    assert_stop_refused(&core, &host, None, "shell-01", "requires a planner");
+}
+
+#[test]
+fn stopping_an_unknown_shell_is_refused() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-99", "unknown shell");
+}
+
+#[test]
+fn stopping_a_shell_that_is_not_running_is_refused() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    core.stop_shell("shell-01").expect("board stop");
+    assert_eq!(stop_calls(&host), 1);
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-01", "not running");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "stopped");
 }
 
 #[test]
@@ -485,6 +747,7 @@ fn the_handshake_advertises_every_tool() {
             "oc_shell_output",
             "oc_status",
             "oc_steer",
+            "oc_stop_shell",
         ]
     );
 }
@@ -691,8 +954,25 @@ fn the_instructions_teach_shells_only_where_they_exist() {
     let (core, _) = shell_core();
     let text = instructions_of(&core);
     assert!(text.contains("oc_open_shell"), "{text}");
+    assert!(text.contains("oc_stop_shell"), "{text}");
+    assert!(text.contains("only stop"), "{text}");
     assert!(text.contains("in two ways"), "{text}");
     assert!(text.contains("up -d"), "{text}");
+
+    let listed = rpc(&core, 2, "tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let open = tools
+        .iter()
+        .find(|tool| tool["name"] == "oc_open_shell")
+        .expect("oc_open_shell");
+    let stop = tools
+        .iter()
+        .find(|tool| tool["name"] == "oc_stop_shell")
+        .expect("oc_stop_shell");
+    let open_text = open["description"].as_str().unwrap_or_default();
+    let stop_text = stop["description"].as_str().unwrap_or_default();
+    assert!(open_text.contains("ownedByAnotherPlanner"), "{open_text}");
+    assert!(stop_text.contains("only stop"), "{stop_text}");
 }
 
 #[test]
