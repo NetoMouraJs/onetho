@@ -8,6 +8,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Changed
+
+- Usage cards now show consistent loading, retry and unavailable states for every provider (#14).
+
 ### Fixed
 
 - Codex and Grok terminals with an OpenAgentLink role load the connector on Windows

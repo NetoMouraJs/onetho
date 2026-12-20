@@ -8,10 +8,9 @@ import {
   openRouterAlertLevel,
   shouldWarn,
 } from '../lib/openrouterAlerts'
-import { getCachedOpenRouterUsage } from '../lib/openrouterUsageCache'
+import { loadOpenRouterUsage } from '../lib/openrouterUsageCache'
 import type { OpenRouterUsage } from '../lib/tauri'
 import { useProjectsStore } from '../stores/projectsStore'
-import { useUiStore } from '../stores/uiStore'
 
 const POLL_MS = 5 * 60_000
 const STARTUP_DELAY_MS = 3500
@@ -40,7 +39,6 @@ function warn(level: Exclude<OpenRouterAlertLevel, 'none'>, usage: OpenRouterUsa
  */
 export function useOpenRouterUsage(): void {
   const access = useProjectsStore((s) => s.preferences.usageAccess.openrouter)
-  const setUsage = useUiStore((s) => s.setOpenRouterUsage)
 
   useEffect(() => {
     if (!access) {
@@ -50,9 +48,9 @@ export function useOpenRouterUsage(): void {
     let cancelled = false
     const tick = async () => {
       try {
-        const usage = await getCachedOpenRouterUsage()
+        const usage = await loadOpenRouterUsage()
         if (cancelled) return
-        setUsage(usage)
+        if (!usage) return
         const level = openRouterAlertLevel(usage)
         if (level === 'none') lastWarned = 'none'
         else if (shouldWarn(lastWarned, level)) {
@@ -60,7 +58,7 @@ export function useOpenRouterUsage(): void {
           warn(level, usage)
         }
       } catch {
-        if (!cancelled) setUsage(null)
+        return
       }
     }
     const startup = window.setTimeout(() => void tick(), STARTUP_DELAY_MS)
@@ -70,5 +68,5 @@ export function useOpenRouterUsage(): void {
       window.clearTimeout(startup)
       window.clearInterval(interval)
     }
-  }, [access, setUsage])
+  }, [access])
 }
