@@ -2453,6 +2453,83 @@ impl Core {
         }))
     }
 
+    /// Opens the app's own terminal, or returns the one already recorded for `owner_id`.
+    /// A stopped or exited terminal is restarted instead of opening a second one.
+    pub fn open_app_shell(
+        &self,
+        owner_id: &str,
+        command: &str,
+        name: &str,
+        cwd: &str,
+    ) -> Result<Value, String> {
+        let host = self.shell_host()?;
+        let command = command.trim();
+        if command.is_empty() {
+            return Err("command is empty".to_string());
+        }
+        // Looked up and added under one lock, so two starts at once cannot open two terminals.
+        let shell = {
+            let mut inner = guard(&self.inner);
+            let existing = inner.shells.iter_mut().find(|shell| {
+                shell.owner.as_ref().is_some_and(|owner| {
+                    owner.kind == shells::ShellOwnerKind::App && owner.id == owner_id
+                })
+            });
+            if let Some(entry) = existing {
+                if entry.status == SHELL_RUNNING {
+                    return Ok(json!({
+                        "shellId": entry.id,
+                        "name": entry.name,
+                        "cwd": entry.cwd,
+                        "status": entry.status,
+                        "reused": true
+                    }));
+                }
+                entry.command = command.to_string();
+                entry.cwd = cwd.to_string();
+                entry.name = name.to_string();
+                let shell_id = entry.id.clone();
+                drop(inner);
+                let restarted = self.restart_shell(&shell_id)?;
+                return Ok(json!({
+                    "shellId": restarted["id"],
+                    "name": restarted["name"],
+                    "cwd": restarted["cwd"],
+                    "status": restarted["status"]
+                }));
+            }
+            inner.shell_counter += 1;
+            let shell = Shell {
+                id: format!("shell-{:02}", inner.shell_counter),
+                name: name.to_string(),
+                command: command.to_string(),
+                cwd: cwd.to_string(),
+                owner: Some(ShellOwner::app(owner_id)),
+                status: SHELL_RUNNING.to_string(),
+                exit_code: None,
+                started_at_ms: now_ms(),
+                run: 1,
+                last_output: String::new(),
+            };
+            inner.shells.push(shell.clone());
+            self.notify(&inner);
+            shell
+        };
+        if let Err(error) = host.open(&shell.pty_id(), shell.run, &shell.command, &shell.cwd) {
+            let mut inner = guard(&self.inner);
+            inner.shells.retain(|entry| entry.id != shell.id);
+            self.notify(&inner);
+            return Err(error);
+        }
+        self.persist();
+        Ok(json!({
+            "shellId": shell.id,
+            "name": shell.name,
+            "cwd": shell.cwd,
+            "status": shell.status
+        }))
+    }
+
     pub fn shell_output(&self, shell_id: &str, lines: usize) -> Result<Value, String> {
         let host = self.shell_host()?;
         let shell = guard(&self.inner)
@@ -2557,6 +2634,9 @@ impl Core {
                     }
                     Some(owner) if owner.kind == shells::ShellOwnerKind::Worker => {
                         return Err(format!("{shell_id} belongs to a worker"));
+                    }
+                    Some(owner) if owner.kind == shells::ShellOwnerKind::App => {
+                        return Err(format!("{shell_id} belongs to Onetho"));
                     }
                     Some(_) => {
                         return Err(format!("{shell_id} belongs to another planner"));

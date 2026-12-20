@@ -56,6 +56,7 @@ mod opencode_gsd_plugin;
 mod opencode_sessions;
 mod openrouter_usage;
 mod openagentlink;
+mod openagentlink_hub;
 mod openagentlink_setup;
 mod openagentlink_terminal;
 pub mod orchestrator;
@@ -374,6 +375,9 @@ pub fn run() {
             openagentlink_setup::openagentlink_detect,
             openagentlink_setup::openagentlink_config_get,
             openagentlink_setup::openagentlink_config_set,
+            openagentlink_hub::openagentlink_hub_status,
+            openagentlink_hub::openagentlink_hub_start,
+            openagentlink_hub::openagentlink_hub_stop,
             orchestrator::orchestrator_set_concurrency,
             orchestrator::orchestrator_apply_settings,
             orchestrator::orchestrator_codex_models,
@@ -778,6 +782,7 @@ pub fn run() {
                 EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
                 agent_events::release_all_permissions(_app_handle);
                 agent_events::cleanup_settings_files();
+                openagentlink_hub::stop_owned_hub_before_exit(_app_handle);
                 pty::kill_all_sessions_background(&sessions_for_exit);
                 browser_session::kill_running_session(
                     &_app_handle.state::<browser_session::BrowserSessionState>(),
@@ -811,6 +816,7 @@ fn quit_app(app: tauri::AppHandle, sessions: tauri::State<'_, PtySessions>) {
     // The Windows job object remains the hard guarantee that descendants die with the app. The
     // best-effort explicit teardown runs in the background so a slow process tree cannot block exit.
     let started = std::time::Instant::now();
+    openagentlink_hub::stop_owned_hub_before_exit(&app);
     let sessions = pty::kill_all_sessions_background(sessions.inner());
     let _ = logging::record_app_event(
         "app.quit".to_string(),
@@ -863,6 +869,9 @@ mod tests {
             .expect("quit_app exists");
         let body = &body[..body.find("\n}").expect("quit_app ends")];
         let hide = body.find(".hide()").expect("quit_app hides the windows");
+        let hub = body
+            .find("stop_owned_hub_before_exit")
+            .expect("quit_app stops the Hub Onetho started");
         let teardown = body
             .find("kill_all_sessions_background")
             .expect("quit_app tears the terminals down");
@@ -871,8 +880,28 @@ mod tests {
             "the windows must be hidden before the wait"
         );
         assert!(
+            hub < teardown,
+            "the owned Hub is stopped before the other terminals"
+        );
+        assert!(
             body.contains("\"app.quit\""),
             "the teardown time goes to app-events.log"
         );
+    }
+
+    #[test]
+    fn exit_stops_the_owned_hub_before_killing_sessions() {
+        let source = include_str!("lib.rs");
+        let body = source
+            .split("RunEvent::ExitRequested")
+            .nth(1)
+            .expect("ExitRequested is handled");
+        let hub = body
+            .find("stop_owned_hub_before_exit")
+            .expect("exit stops the Hub Onetho started");
+        let teardown = body
+            .find("kill_all_sessions_background")
+            .expect("exit tears the terminals down");
+        assert!(hub < teardown);
     }
 }

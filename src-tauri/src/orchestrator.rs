@@ -127,6 +127,10 @@ pub(crate) async fn orchestrator_oal_validate(
 /// Resolving the launcher lazily keeps a missing Codex install from blocking app start; the
 /// failure then surfaces as a delivery on the job that needed it. Resolving it scans PATH, so it
 /// happens once rather than on every request.
+pub(crate) fn prepare_shells(app: &AppHandle, state: &OrchestratorState) {
+    prepare(app, state);
+}
+
 fn prepare(app: &AppHandle, state: &OrchestratorState) {
     restore(app, state);
     if state.prepared.swap(true, Ordering::SeqCst) {

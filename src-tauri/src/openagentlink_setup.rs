@@ -32,6 +32,8 @@ pub(crate) enum SetupState {
     /// The launcher gave no usable answer, so nothing is known about the setup.
     CheckFailed,
     HubStopped,
+    /// The Hub process is gone and its marker was left behind by a forced close.
+    HubStale,
     Ready,
 }
 
@@ -441,7 +443,10 @@ fn status_windows(profile: &Path) -> Result<StatusReport, String> {
     Ok(match diagnosis {
         Ok(diagnosis) => StatusReport {
             roles: diagnosis.roles.clone(),
-            ..report(state_from_diagnosis(&config, &diagnosis))
+            ..report(with_hub_state(
+                state_from_diagnosis(&config, &diagnosis),
+                crate::openagentlink_hub::probe(&config),
+            ))
         },
         Err(error) => {
             let state = state_from_error(&error);
@@ -458,6 +463,19 @@ fn state_from_error(error: &str) -> SetupState {
         HUB_UNAVAILABLE => SetupState::HubStopped,
         CONTRACT_ERROR => SetupState::ContractMismatch,
         _ => SetupState::CheckFailed,
+    }
+}
+
+#[cfg(windows)]
+fn with_hub_state(state: SetupState, hub: crate::openagentlink_hub::HubRunState) -> SetupState {
+    if state != SetupState::Ready {
+        return state;
+    }
+    match hub {
+        crate::openagentlink_hub::HubRunState::Stopped => SetupState::HubStopped,
+        crate::openagentlink_hub::HubRunState::Stale => SetupState::HubStale,
+        crate::openagentlink_hub::HubRunState::Running
+        | crate::openagentlink_hub::HubRunState::Unknown => SetupState::Ready,
     }
 }
 
@@ -617,6 +635,32 @@ mod tests {
             SetupState::ContractMismatch
         );
         let _ = fs::remove_dir_all(&profile);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_ready_diagnosis_follows_the_hub_process() {
+        use crate::openagentlink_hub::HubRunState;
+        assert_eq!(
+            with_hub_state(SetupState::Ready, HubRunState::Stopped),
+            SetupState::HubStopped
+        );
+        assert_eq!(
+            with_hub_state(SetupState::Ready, HubRunState::Stale),
+            SetupState::HubStale
+        );
+        assert_eq!(
+            with_hub_state(SetupState::Ready, HubRunState::Running),
+            SetupState::Ready
+        );
+        assert_eq!(
+            with_hub_state(SetupState::Ready, HubRunState::Unknown),
+            SetupState::Ready
+        );
+        assert_eq!(
+            with_hub_state(SetupState::HubStopped, HubRunState::Running),
+            SetupState::HubStopped
+        );
     }
 
     #[test]

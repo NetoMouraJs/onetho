@@ -34,6 +34,28 @@ and state root before reading the timeline or preparing a terminal connector. Th
 adapter maps known launcher error codes and falls back to a generic launcher error
 when the response is unstructured.
 
+## Hub
+
+Onetho can start the Hub for the saved topology from **Preferences → OpenAgentLink**.
+It runs `node` on `<installation>\standalone\oal\oal.mjs host on`, adding `--lan`
+for the network topology, inside a board terminal owned by Onetho. The command
+does not go through `oal.cmd`. Stop sends Ctrl+C to that terminal only. A Hub
+started elsewhere is shown as external and has no Stop button.
+
+Status comes from `oal.mjs host status --state-root <folder>`. Onetho reads only
+`running`, `staleMarker` and `active.pid`, and does not log the rest of the
+output. When the usual diagnosis would say ready, a stopped Hub becomes
+`hub_stopped` and a leftover marker becomes `hub_stale`. If that check fails,
+the previous diagnosis stands.
+
+`oal host on` always uses the default data folder of the topology
+(`C:\ProgramData\OwnerCode\OpenAgentLink` or `...\OpenAgentLink-LAN`). If the
+saved folder differs, ignoring case, a trailing slash, and `/` versus `\`,
+Start stays unavailable.
+
+Closing Onetho sends Ctrl+C to the Hub terminal it started and waits at most
+five seconds before the rest of the shutdown.
+
 ## Terminal roles
 
 Managed terminal connector setup supports Local and LanHost profiles and resolves the

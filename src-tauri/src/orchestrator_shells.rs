@@ -37,6 +37,7 @@ pub fn planner_still_present(session: Option<bool>, scrollback: Option<bool>) ->
 pub enum ShellOwnerKind {
     Planner,
     Worker,
+    App,
 }
 
 impl ShellOwnerKind {
@@ -44,6 +45,7 @@ impl ShellOwnerKind {
         match self {
             Self::Planner => "planner",
             Self::Worker => "worker",
+            Self::App => "app",
         }
     }
 
@@ -51,13 +53,13 @@ impl ShellOwnerKind {
         match value {
             "planner" => Some(Self::Planner),
             "worker" => Some(Self::Worker),
+            "app" => Some(Self::App),
             _ => None,
         }
     }
 }
 
-/// Who asked for this shell. Only planners can open one today; the kind is carried so a worker-owned
-/// shell needs no change here or on the board.
+/// Who asked for this shell. Planners open their own; the app opens the Hub under a fixed id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellOwner {
     pub kind: ShellOwnerKind,
@@ -68,6 +70,13 @@ impl ShellOwner {
     pub fn planner(id: impl Into<String>) -> Self {
         Self {
             kind: ShellOwnerKind::Planner,
+            id: id.into(),
+        }
+    }
+
+    pub fn app(id: impl Into<String>) -> Self {
+        Self {
+            kind: ShellOwnerKind::App,
             id: id.into(),
         }
     }
@@ -370,5 +379,16 @@ mod tests {
         let mut exited = sample();
         exited.status = SHELL_EXITED.into();
         assert!(!is_equivalent_running(&exited, "npm run dev", "C:\\app"));
+    }
+
+    #[test]
+    fn an_app_owner_is_saved_and_read_back() {
+        let mut shell = sample();
+        shell.owner = Some(ShellOwner::app("openagentlink-hub"));
+        let record = shell.record();
+        assert_eq!(record["owner"]["kind"], "app");
+        assert_eq!(record["owner"]["id"], "openagentlink-hub");
+        let restored = Shell::from_record(&record).expect("a shell");
+        assert_eq!(restored.owner, Some(ShellOwner::app("openagentlink-hub")));
     }
 }

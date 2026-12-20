@@ -4266,3 +4266,60 @@ fn a_cursor_role_reaches_the_turn_process_with_its_environment_and_arguments() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_app_hub_shell_is_reused_and_a_planner_neither_adopts_nor_stops_it() {
+    let (core, host) = shell_core();
+    let opened = core
+        .open_app_shell(
+            "openagentlink-hub",
+            "npm run dev",
+            "OpenAgentLink Hub",
+            "C:\\app",
+        )
+        .expect("opened");
+    assert_eq!(opened["shellId"], "shell-01", "{opened}");
+    assert_eq!(shell_owner(&core)["kind"], "app");
+    assert_eq!(shell_owner(&core)["id"], "openagentlink-hub");
+
+    let again = core
+        .open_app_shell(
+            "openagentlink-hub",
+            "npm run dev",
+            "OpenAgentLink Hub",
+            "C:\\app",
+        )
+        .expect("reused");
+    assert_eq!(again["shellId"], "shell-01", "{again}");
+    assert_eq!(again["reused"], json!(true), "{again}");
+    assert_eq!(open_calls(&host), 1);
+
+    let planner = open_as(&core, Some("planner-b"));
+    assert_eq!(planner["shellId"], "shell-01", "{planner}");
+    assert_eq!(planner["ownedByAnotherPlanner"], json!(true), "{planner}");
+    assert_eq!(shell_owner(&core)["kind"], "app");
+    assert_eq!(open_calls(&host), 1);
+
+    assert_stop_refused(&core, &host, Some("planner-b"), "shell-01", "Onetho");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+
+    core.stop_shell("shell-01").expect("stopped");
+    let started = std::time::Instant::now();
+    let restarted = core
+        .open_app_shell(
+            "openagentlink-hub",
+            "npm run dev",
+            "OpenAgentLink Hub",
+            "C:\\app",
+        )
+        .expect("restarted");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(restarted["shellId"], "shell-01", "{restarted}");
+    assert_eq!(
+        core.snapshot()["shells"].as_array().expect("shells").len(),
+        1
+    );
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(open_calls(&host), 2);
+    assert_eq!(stop_calls(&host), 2);
+}
