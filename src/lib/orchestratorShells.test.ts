@@ -137,6 +137,20 @@ describe('shellsForBoard', () => {
     expect(result.map((entry) => entry.id)).toEqual(included ? [shell.id] : [])
   })
 
+  it('shows an app-owned shell in every project, detached', () => {
+    const shell = makeShell({
+      id: 'hub',
+      owner: { kind: 'app', id: 'openagentlink-hub' },
+      cwd: 'C:\\OAL',
+    })
+    const result = shellsForBoard([shell], {
+      activePlannerId: 'p1',
+      workspacePtyIds: new Set(['p1']),
+      projectCwd: 'C:\\other',
+    })
+    expect(result).toEqual([{ ...shell, attachment: 'detached' as const }])
+  })
+
   it('falls back to keeping an orphaned shell when the project has no cwd, like jobs do', () => {
     const shell = makeShell({ id: 'f', owner: null, cwd: 'C:\\anything' })
     const result = shellsForBoard([shell], {

@@ -28,3 +28,23 @@
   gap: 8px;
   margin-top: 4px;
 }
+
+.hub {
+  margin: 12px 0;
+}
+
+.hubOutput {
+  margin: 8px 0 0;
+  color: var(--fg-muted);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.hubToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--fg);
+  font-size: 13px;
+}

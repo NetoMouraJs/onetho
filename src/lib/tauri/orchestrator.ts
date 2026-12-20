@@ -88,6 +88,7 @@ export type OpenAgentLinkState =
   | 'contract_mismatch'
   | 'check_failed'
   | 'hub_stopped'
+  | 'hub_stale'
   | 'ready'
 
 export type OpenAgentLinkStatus = {
@@ -144,6 +145,33 @@ export function openAgentLinkConfigSet(
   input: OpenAgentLinkConfigInput,
 ): Promise<OpenAgentLinkConfig> {
   return invoke('openagentlink_config_set', { input })
+}
+
+export type OpenAgentLinkHubState = 'running' | 'stopped' | 'stale' | 'unknown'
+
+export type OpenAgentLinkHubRefusal =
+  'not_configured' | 'off' | 'state_root_not_default' | 'already_running' | 'unsupported'
+
+export type OpenAgentLinkHubStatus = {
+  state: OpenAgentLinkHubState
+  ownedByApp: boolean
+  shellId: string | null
+  shellStatus: OrchestratorShellStatus | null
+  exitCode: number | null
+  canStart: boolean
+  cannotStartReason: OpenAgentLinkHubRefusal | null
+}
+
+export function openAgentLinkHubStatus(): Promise<OpenAgentLinkHubStatus> {
+  return invoke('openagentlink_hub_status')
+}
+
+export function openAgentLinkHubStart(): Promise<OpenAgentLinkHubStatus> {
+  return invoke('openagentlink_hub_start')
+}
+
+export function openAgentLinkHubStop(): Promise<OpenAgentLinkHubStatus> {
+  return invoke('openagentlink_hub_stop')
 }
 
 /** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
@@ -317,8 +345,8 @@ export type OrchestratorPlanner = {
 
 export type OrchestratorShellStatus = 'running' | 'exited' | 'stopped'
 
-/** Who opened a shell. Only planners do today; a worker-owned shell needs no type change. */
-export type OrchestratorShellOwner = { kind: 'planner' | 'worker'; id: string }
+/** Who opened a shell: a planner, a worker, or Onetho itself. */
+export type OrchestratorShellOwner = { kind: 'planner' | 'worker' | 'app'; id: string }
 
 /** A long-running command a planner started, owned by Alethe rather than by the planner. */
 export type OrchestratorShell = {
