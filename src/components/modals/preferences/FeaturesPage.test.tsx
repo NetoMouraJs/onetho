@@ -10,11 +10,20 @@ vi.mock('../../../stores/uiStore', () => ({
   useUiStore: { getState: () => ({ openModal_: vi.fn() }) },
 }))
 vi.mock('../onboarding/FeaturesStep', () => ({
-  FeaturesStep: ({ onAiMemorySettings }: { onAiMemorySettings?: () => void }) => (
+  FeaturesStep: ({
+    onAiMemorySettings,
+    onOpenAgentLinkSettings,
+  }: {
+    onAiMemorySettings?: () => void
+    onOpenAgentLinkSettings?: () => void
+  }) => (
     <div>
       <div>Feature toggles</div>
       <button type="button" onClick={onAiMemorySettings}>
         Open AI Memory settings
+      </button>
+      <button type="button" onClick={onOpenAgentLinkSettings}>
+        Open OpenAgentLink settings
       </button>
     </div>
   ),
@@ -28,5 +37,6 @@ describe('FeaturesPage AI Memory settings link', () => {
     expect(screen.getByText('Feature toggles')).toBeTruthy()
     expect(screen.queryByText('AI Memory service controls')).toBeNull()
     expect(screen.getByRole('button', { name: 'Open AI Memory settings' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open OpenAgentLink settings' })).toBeTruthy()
   })
 })

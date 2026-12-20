@@ -8,6 +8,13 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- Preferences has an OpenAgentLink page that shows whether setup is ready and
+  saves the profile configuration. The Features row links to that page and warns
+  while the option is on and setup is not ready
+  ([#130](https://github.com/NetoMouraJs/onetho/issues/130)).
+
 ### Changed
 
 - Usage cards now show consistent loading, retry and unavailable states for every provider (#14).

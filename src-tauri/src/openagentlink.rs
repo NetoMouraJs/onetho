@@ -68,7 +68,7 @@ fn valid_id(id: &str) -> bool {
 /// Exclusive Hub topology for timeline reads. Omitted in config defaults to `local`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Topology {
+pub(crate) enum Topology {
     #[default]
     Local,
     Lan,
@@ -91,7 +91,7 @@ pub(crate) struct Config {
     pub(crate) launcher_path: PathBuf,
     pub(crate) state_root: PathBuf,
     #[serde(default)]
-    topology: Topology,
+    pub(crate) topology: Topology,
     #[cfg(windows)]
     #[serde(default)]
     pub(crate) terminal_roles: crate::openagentlink_terminal::TerminalRoles,
@@ -115,7 +115,7 @@ impl Config {
         Ok(config)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if !self.launcher_path.is_absolute()
             || !self.state_root.is_absolute()
             || !self
@@ -131,9 +131,14 @@ impl Config {
         }
         Ok(())
     }
+
+    /// Reads the profile file without treating `off` as disabled or missing.
+    pub(crate) fn read_stored(profile: &Path) -> Result<Option<Self>, String> {
+        read_json::<Self>(&profile.join(CONFIG_FILE))
+    }
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| {
             format!(
@@ -508,7 +513,8 @@ async fn run_launcher<T: serde::de::DeserializeOwned>(
     })
 }
 
-const CONTRACT_ERROR: &str = "The OpenAgentLink launcher does not satisfy contract v1.";
+pub(crate) const HUB_UNAVAILABLE: &str = "The OpenAgentLink Hub is unavailable.";
+pub(crate) const CONTRACT_ERROR: &str = "The OpenAgentLink launcher does not satisfy contract v1.";
 
 fn launcher_error(bytes: &[u8]) -> &'static str {
     #[derive(Deserialize)]
@@ -517,7 +523,7 @@ fn launcher_error(bytes: &[u8]) -> &'static str {
     }
     let failure = serde_json::from_slice::<Failure>(bytes).ok();
     match failure.as_ref().map(|failure| failure.code.as_str()) {
-        Some("HUB_UNAVAILABLE") => "The OpenAgentLink Hub is unavailable.",
+        Some("HUB_UNAVAILABLE") => HUB_UNAVAILABLE,
         Some("INVALID_CREDENTIAL") => "The OpenAgentLink credential could not be used.",
         Some("ROOM_NOT_FOUND") => "The OpenAgentLink room was not found.",
         Some("ROOM_FORBIDDEN") => "The OpenAgentLink participant cannot access this room.",
@@ -530,20 +536,20 @@ fn launcher_error(bytes: &[u8]) -> &'static str {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Diagnosis {
-    contract_version: u32,
-    ok: bool,
-    topology: String,
-    state_root: PathBuf,
-    running: bool,
-    capabilities: Capabilities,
+    pub(crate) contract_version: u32,
+    pub(crate) ok: bool,
+    pub(crate) topology: String,
+    pub(crate) state_root: PathBuf,
+    pub(crate) running: bool,
+    pub(crate) capabilities: Capabilities,
     pub(crate) roles: Vec<String>,
     pub(crate) launcher: Launcher,
 }
 
 #[cfg(windows)]
 #[derive(Deserialize)]
-struct Capabilities {
-    timeline: bool,
+pub(crate) struct Capabilities {
+    pub(crate) timeline: bool,
 }
 
 #[cfg(windows)]
@@ -552,21 +558,34 @@ pub(crate) struct Launcher {
     pub(crate) connector: PathBuf,
 }
 
+/// Runs Diagnose and returns the launcher payload without checking contract or Hub state.
+#[cfg(windows)]
+pub(crate) async fn read_diagnosis(config: &Config) -> Result<Diagnosis, String> {
+    tokio::time::timeout(TIMEOUT, run_launcher(config, "Diagnose", &[]))
+        .await
+        .map_err(|_| "OpenAgentLink diagnosis timed out.".to_string())?
+}
+
+#[cfg(windows)]
+pub(crate) fn diagnosis_matches_contract(diagnosis: &Diagnosis, config: &Config) -> bool {
+    diagnosis.contract_version == 1
+        && diagnosis.ok
+        && config
+            .topology
+            .launcher_arg()
+            .is_ok_and(|expected| diagnosis.topology == expected)
+        && same_state_root(&diagnosis.state_root, &config.state_root)
+        && diagnosis.capabilities.timeline
+}
+
 #[cfg(windows)]
 pub(crate) async fn diagnose(config: &Config) -> Result<Diagnosis, String> {
-    let diagnosis: Diagnosis = tokio::time::timeout(TIMEOUT, run_launcher(config, "Diagnose", &[]))
-        .await
-        .map_err(|_| "OpenAgentLink diagnosis timed out.")??;
-    if diagnosis.contract_version != 1
-        || !diagnosis.ok
-        || diagnosis.topology != config.topology.launcher_arg()?
-        || !same_state_root(&diagnosis.state_root, &config.state_root)
-        || !diagnosis.capabilities.timeline
-    {
+    let diagnosis = read_diagnosis(config).await?;
+    if !diagnosis_matches_contract(&diagnosis, config) {
         return Err(CONTRACT_ERROR.into());
     }
     if !diagnosis.running {
-        return Err("The OpenAgentLink Hub is unavailable.".into());
+        return Err(HUB_UNAVAILABLE.into());
     }
     Ok(diagnosis)
 }

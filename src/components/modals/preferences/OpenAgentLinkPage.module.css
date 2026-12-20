@@ -1,0 +1,30 @@
+.statusRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.status {
+  margin: 0;
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.meta {
+  margin: 0 0 8px;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+.error {
+  margin: 8px 0 0;
+  color: var(--status-offline);
+  font-size: 12px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}

@@ -1,9 +1,11 @@
 import { AppWindow, ChevronDown, ChevronRight, Search, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { type FeatureDefinition, FEATURES } from '../../../lib/features'
 import { type TFunction, useT } from '../../../lib/i18n'
+import type { MessageKey } from '../../../lib/i18n/messages/en'
 import { enableOrchestratorFeature } from '../../../lib/orchestratorUsageAccess'
+import { type OpenAgentLinkState, openAgentLinkStatus } from '../../../lib/tauri/orchestrator'
 import type { FeatureId } from '../../../lib/types'
 import { useProjectsStore } from '../../../stores/projectsStore'
 import { FEATURE_ICONS } from '../../icons/featureIcons'
@@ -57,12 +59,25 @@ type FeaturesStepProps = {
   expandSecondaryByDefault?: boolean
   showPlaywrightAdvanced?: boolean
   onAiMemorySettings?: () => void
+  onOpenAgentLinkSettings?: () => void
+}
+
+const OAL_WARNING: Partial<Record<OpenAgentLinkState, MessageKey>> = {
+  not_configured: 'features.openAgentLink.warnNotConfigured',
+  off: 'features.openAgentLink.warnOff',
+  invalid_config: 'features.openAgentLink.warnInvalid',
+  launcher_missing: 'features.openAgentLink.warnLauncher',
+  contract_mismatch: 'features.openAgentLink.warnContract',
+  check_failed: 'features.openAgentLink.warnCheck',
+  hub_stopped: 'features.openAgentLink.warnHub',
+  unsupported: 'features.openAgentLink.warnUnsupported',
 }
 
 export function FeaturesStep({
   expandSecondaryByDefault = false,
   showPlaywrightAdvanced = false,
   onAiMemorySettings,
+  onOpenAgentLinkSettings,
 }: FeaturesStepProps = {}) {
   const t = useT()
   const enabledFeatures = useProjectsStore((s) => s.preferences.enabledFeatures)
@@ -74,6 +89,28 @@ export function FeaturesStep({
 
   const [term, setTerm] = useState('')
   const [expanded, setExpanded] = useState(expandSecondaryByDefault)
+  const [openAgentLinkState, setOpenAgentLinkState] = useState<OpenAgentLinkState | null>(null)
+
+  // The first-run wizard has no setup page to point to, so it neither checks nor warns.
+  const checksOpenAgentLink = enabledFeatures.openAgentLink && !!onOpenAgentLinkSettings
+
+  useEffect(() => {
+    if (!checksOpenAgentLink) {
+      setOpenAgentLinkState(null)
+      return
+    }
+    let cancelled = false
+    openAgentLinkStatus()
+      .then((status) => {
+        if (!cancelled) setOpenAgentLinkState(status.state)
+      })
+      .catch(() => {
+        if (!cancelled) setOpenAgentLinkState(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [checksOpenAgentLink])
 
   const needle = normalize(term.trim())
   const searching = needle.length > 0
@@ -169,6 +206,27 @@ export function FeaturesStep({
                       {t('onboarding.openAiMemorySettings')}
                       <ChevronRight size={13} aria-hidden="true" />
                     </button>
+                  ) : null}
+                  {feature.id === 'openAgentLink' && onOpenAgentLinkSettings ? (
+                    <button
+                      type="button"
+                      className={styles.settingsLink}
+                      onClick={onOpenAgentLinkSettings}
+                    >
+                      {t('onboarding.openOpenAgentLinkSettings')}
+                      <ChevronRight size={13} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {feature.id === 'openAgentLink' &&
+                  active &&
+                  openAgentLinkState &&
+                  openAgentLinkState !== 'ready' ? (
+                    <p className={styles.setupWarning}>
+                      {t(
+                        OAL_WARNING[openAgentLinkState] ??
+                          'features.openAgentLink.warnNotConfigured',
+                      )}
+                    </p>
                   ) : null}
 
                   {feature.id === 'playwright' && active ? (

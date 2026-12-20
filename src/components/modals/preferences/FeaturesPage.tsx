@@ -16,6 +16,9 @@ export function FeaturesPage() {
         onAiMemorySettings={() =>
           useUiStore.getState().openModal_('preferences', { category: 'aiMemory' })
         }
+        onOpenAgentLinkSettings={() =>
+          useUiStore.getState().openModal_('preferences', { category: 'openAgentLink' })
+        }
       />
       {preferences.enabledFeatures.mcp ? (
         <button
