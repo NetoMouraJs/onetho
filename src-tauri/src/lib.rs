@@ -57,6 +57,7 @@ mod opencode_sessions;
 mod openrouter_usage;
 mod openagentlink;
 mod openagentlink_hub;
+mod openagentlink_rooms;
 mod openagentlink_setup;
 mod openagentlink_terminal;
 pub mod orchestrator;
