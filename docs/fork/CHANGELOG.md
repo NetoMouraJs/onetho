@@ -29,6 +29,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- The Grok model list shows the models the CLI reports
+  ([#141](https://github.com/NetoMouraJs/onetho/issues/141)). Banner lines such as the
+  sign-in notice are ignored, and the CLI default is left to the role's own default.
+- Replies of Grok and Cursor workers keep accented characters on Windows
+  ([#142](https://github.com/NetoMouraJs/onetho/issues/142)). The PowerShell wrapper now
+  reads the CLI stdout as UTF-8, so text such as "Saída" is no longer stored garbled.
 - Codex and Grok terminals with an OpenAgentLink role load the connector on Windows
   ([#126](https://github.com/NetoMouraJs/onetho/issues/126)). Its path was written in a form
   Node.js cannot open, so the agent started without the OpenAgentLink tools.

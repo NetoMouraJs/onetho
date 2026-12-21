@@ -985,6 +985,30 @@ fn is_valid_model_id(id: &str) -> bool {
     true
 }
 
+/// Model ids from `grok models` stdout. Only `*` / `-` list rows count; the CLI `default`
+/// entry is omitted because the role already offers the CLI default.
+fn parse_grok_model_ids(stdout: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim_start_matches(' ');
+        let rest = if let Some(rest) = trimmed.strip_prefix("* ") {
+            rest
+        } else if let Some(rest) = trimmed.strip_prefix("- ") {
+            rest
+        } else {
+            continue;
+        };
+        let Some(id) = rest.split_whitespace().next() else {
+            continue;
+        };
+        if id == "default" || !is_valid_model_id(id) {
+            continue;
+        }
+        ids.push(id.to_string());
+    }
+    ids
+}
+
 fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, String> {
     let mut models = Vec::new();
     let provider_lower = provider.to_lowercase();
@@ -1213,19 +1237,11 @@ fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, 
         "grok" => {
             if let Some(output) = list_models_output(&bin_path) {
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                for line in stdout.lines() {
-                    let trimmed = line.trim();
-                    let id = trimmed
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or(trimmed)
-                        .to_string();
-                    if is_valid_model_id(&id) {
-                        models.push(ModelOption {
-                            label: format!("{id} (Grok Build)"),
-                            id,
-                        });
-                    }
+                for id in parse_grok_model_ids(&stdout) {
+                    models.push(ModelOption {
+                        label: format!("{id} (Grok Build)"),
+                        id,
+                    });
                 }
             }
         }
@@ -1405,6 +1421,44 @@ mod tests {
         ] {
             assert!(!is_valid_model_id(id), "expected invalid model id: {id}");
         }
+    }
+
+    #[test]
+    fn grok_models_stdout_lists_cli_ids_and_skips_default() {
+        let stdout = "\
+You are logged in with cursor.com.
+
+Default model: default
+
+Available models:
+  * default (default)
+  - grok-4.7
+  - grok-4.6
+  - composer-2.5
+";
+        assert_eq!(
+            parse_grok_model_ids(stdout),
+            ["grok-4.7", "grok-4.6", "composer-2.5"]
+        );
+    }
+
+    #[test]
+    fn grok_models_stdout_keeps_a_real_model_marked_with_star() {
+        let stdout = "\
+Available models:
+  * grok-4.7
+  - grok-4.6
+";
+        assert_eq!(parse_grok_model_ids(stdout), ["grok-4.7", "grok-4.6"]);
+    }
+
+    #[test]
+    fn grok_models_stdout_without_a_list_returns_no_ids() {
+        let stdout = "\
+You are not logged in.
+Please run grok login.
+";
+        assert!(parse_grok_model_ids(stdout).is_empty());
     }
 
     #[test]
