@@ -18,6 +18,8 @@ const HUB_SHELL_NAME: &str = "OpenAgentLink Hub";
 const DEFAULT_LOCAL: &str = r"C:\ProgramData\OwnerCode\OpenAgentLink";
 const DEFAULT_LAN: &str = r"C:\ProgramData\OwnerCode\OpenAgentLink-LAN";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+/// One start at a time: a second one would restart the terminal the first has just opened.
+static START_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HubRunState {
@@ -102,6 +104,10 @@ pub(crate) fn stop_owned_hub_before_exit(app: &AppHandle) {
     let Some(shell_id) = running_app_shell(state.core()) else {
         return;
     };
+    // An updater restart skips `quit_app`, so the windows would sit frozen during the wait.
+    for window in app.webview_windows().values() {
+        let _ = window.hide();
+    }
     let _ = state.core().stop_shell(&shell_id);
 }
 
@@ -145,6 +151,9 @@ fn hub_status(app: &AppHandle) -> Result<HubStatusReport, String> {
 
 #[cfg(windows)]
 fn hub_start(app: &AppHandle) -> Result<HubStatusReport, String> {
+    let _starting = START_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let profile = crate::paths::profile_data_dir(app)?;
     let state = app.state::<OrchestratorState>();
     crate::orchestrator::prepare_shells(app, &state);
@@ -336,7 +345,13 @@ pub(crate) fn probe(config: &Config) -> HubRunState {
     }
     match tauri::async_runtime::block_on(run_host_status(&script, &config.state_root)) {
         Ok(stdout) => parse_host_status(&stdout),
-        Err(()) => HubRunState::Unknown,
+        Err(()) => {
+            let _ = crate::logging::record_app_event(
+                "openagentlink.hub_status_failed".to_string(),
+                "oal host status gave no usable answer".to_string(),
+            );
+            HubRunState::Unknown
+        }
     }
 }
 

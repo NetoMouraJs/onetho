@@ -2467,7 +2467,8 @@ impl Core {
         if command.is_empty() {
             return Err("command is empty".to_string());
         }
-        // Looked up and added under one lock, so two starts at once cannot open two terminals.
+        // Looked up and added under one lock, so two calls at once cannot open two terminals. A
+        // restart releases it: callers that can overlap must take turns.
         let shell = {
             let mut inner = guard(&self.inner);
             let existing = inner.shells.iter_mut().find(|shell| {
