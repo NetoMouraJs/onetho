@@ -435,13 +435,13 @@ impl WorkerRuntime {
             Self::Claude => {
                 // An interrupt lets the correction at the front of the inbox run next.
                 if job.status == STATUS_RUNNING && job.stdin.is_some() {
-                    job.inbox.push_front(message);
+                    job.inbox.push_front(message.into());
                     job.awaiting_steer = true;
                     let request = claude_interrupt(job, false)
                         .ok_or_else(|| format!("job {job_id} has no live worker"))?;
                     Ok(WorkerSteer::Interrupt(request))
                 } else {
-                    job.inbox.push_back(message);
+                    job.inbox.push_back(message.into());
                     Ok(WorkerSteer::Queued(job.inbox.len()))
                 }
             }

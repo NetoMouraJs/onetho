@@ -1,6 +1,6 @@
 //! OpenAgentLink room client over the project-connector MCP stdio bridge.
-//! Kept unused until step 2 wires it into the orchestrator.
-#![allow(dead_code)]
+// Only the Windows build links worker rooms.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -57,9 +57,18 @@ impl JoinRuntime {
 /// Outbound message body for `send_message`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageContent {
-    Question { text: String },
-    Notice { text: String },
-    Reply { text: String, in_reply_to: String },
+    #[allow(dead_code)]
+    Question {
+        text: String,
+    },
+    Notice {
+        text: String,
+    },
+    #[allow(dead_code)]
+    Reply {
+        text: String,
+        in_reply_to: String,
+    },
 }
 
 impl MessageContent {

@@ -115,7 +115,11 @@ impl Core {
         );
     }
 
-    pub(super) fn send_cursor(&self, job_id: &str, message: String) -> Result<Value, String> {
+    pub(super) fn send_cursor(
+        &self,
+        job_id: &str,
+        message: super::InboxItem,
+    ) -> Result<Value, String> {
         let response = {
             let mut inner = guard(&self.inner);
             let job = inner

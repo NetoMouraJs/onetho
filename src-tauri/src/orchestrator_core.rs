@@ -5,7 +5,7 @@
 //! is what lets `tests/orchestrator.rs` compile this file directly instead of linking the GUI
 //! stack a Rust test binary cannot load.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -877,6 +877,22 @@ pub struct Planner {
     pub cwd: Option<String>,
 }
 
+/// A message waiting for the worker, with its id when a room also holds it.
+#[derive(Clone, Debug)]
+struct InboxItem {
+    text: String,
+    room_message_id: Option<String>,
+}
+
+impl From<String> for InboxItem {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            room_message_id: None,
+        }
+    }
+}
+
 struct Job {
     id: String,
     planner_id: Option<String>,
@@ -922,7 +938,10 @@ struct Job {
     pending: Option<Value>,
     child: Option<Arc<Mutex<Child>>>,
     stdin: Option<Arc<Mutex<ChildStdin>>>,
-    inbox: VecDeque<String>,
+    inbox: VecDeque<InboxItem>,
+    room_id: Option<String>,
+    /// Room messages already handed to the worker and not yet confirmed there.
+    room_unacked: Vec<String>,
     /// Why this worker ran on the agent it ran on, recorded only when one side was actually
     /// running out — so the board stays quiet when the choice carried no signal.
     routing: Option<Value>,
@@ -1080,6 +1099,8 @@ impl Job {
             "summary": self.report,
             "startedAt": self.started_at,
             "endedAt": self.ended_at,
+            "roomId": self.room_id,
+            "roomUnacked": self.room_unacked,
         })
     }
 
@@ -1164,6 +1185,17 @@ impl Job {
             child: None,
             stdin: None,
             inbox: VecDeque::new(),
+            room_id: text("roomId"),
+            room_unacked: value
+                .get("roomUnacked")
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
             routing: None,
             awaiting_steer: false,
             next_request_id: 10,
@@ -1191,6 +1223,32 @@ impl Job {
 
     fn busy(&self) -> bool {
         self.holds_slot() || self.status == STATUS_QUEUED
+    }
+
+    /// What the worker gets next, with the room ids it carries. `batch` joins everything waiting.
+    fn take_inbox(&mut self, batch: bool) -> Option<(String, Vec<String>)> {
+        let first = self.inbox.pop_front()?;
+        let mut text = first.text;
+        let mut ids: Vec<String> = first.room_message_id.into_iter().collect();
+        while let Some(next) = batch.then(|| self.inbox.pop_front()).flatten() {
+            text.push_str("\n\n");
+            text.push_str(&next.text);
+            ids.extend(next.room_message_id);
+        }
+        Some((text, ids))
+    }
+
+    /// A different room replaces one that is gone, so ids from the old one mean nothing now.
+    fn adopt_room(&mut self, room_id: &str) -> bool {
+        if self.room_id.as_deref() == Some(room_id) {
+            return false;
+        }
+        self.room_id = Some(room_id.to_string());
+        self.room_unacked.clear();
+        for item in &mut self.inbox {
+            item.room_message_id = None;
+        }
+        true
     }
 
     fn teardown(&mut self) {
@@ -1235,6 +1293,8 @@ impl Delivery {
 
 #[derive(Default)]
 struct Inner {
+    /// Set with `Core::set_worker_rooms`: messages that waited together go out as one turn.
+    rooms_linked: bool,
     jobs: HashMap<String, Job>,
     order: Vec<String>,
     queue: VecDeque<String>,
@@ -1367,8 +1427,46 @@ impl Inner {
     }
 }
 
+/// A message stored in a worker room.
+#[derive(Clone, Debug)]
+pub struct Published {
+    pub room_id: String,
+    pub message_id: String,
+}
+
+/// A room message the worker side has not confirmed.
+#[derive(Clone, Debug)]
+pub struct RoomItem {
+    pub id: String,
+    pub text: String,
+}
+
+/// Durable copy of what `oc_send` hands to a worker. Implemented outside this module, which the
+/// standalone MCP binary also compiles.
+pub trait WorkerRooms: Send + Sync {
+    /// Stores `text` for the worker. Opens a room when `room` is `None` or no longer usable.
+    fn publish(
+        &self,
+        room: Option<&str>,
+        job_id: &str,
+        agent: &str,
+        request_id: &str,
+        text: &str,
+    ) -> Result<Published, String>;
+    fn pending(&self, room_id: &str) -> Result<Vec<RoomItem>, String>;
+    fn acknowledge(&self, room_id: &str, message_id: &str) -> Result<(), String>;
+}
+
+/// How long a restart waits before asking again for the rooms it could not read, and how often.
+const ROOM_RESTORE_RETRY: Duration = Duration::from_secs(60);
+const ROOM_RESTORE_ATTEMPTS: usize = 60;
+
 #[derive(Clone)]
 pub struct Core {
+    worker_rooms: Arc<Mutex<Option<Arc<dyn WorkerRooms>>>>,
+    /// Held while a message is stored and queued, and while a restart reads a room, so both see
+    /// the same messages. Taken before `inner`, never while holding it.
+    room_order: Arc<Mutex<()>>,
     inner: Arc<Mutex<Inner>>,
     signal: Arc<Condvar>,
     /// One launcher per worker backend (`"codex"`, `"claude"`, ...), keyed by `Launcher::kind`, so
@@ -1414,6 +1512,8 @@ impl Default for Core {
             rules_injected: Arc::new(AtomicBool::new(false)),
             codex_models: Arc::new(Mutex::new(None)),
             activity: Arc::default(),
+            worker_rooms: Arc::default(),
+            room_order: Arc::default(),
         }
     }
 }
@@ -1962,13 +2062,43 @@ fn stage_rpc(
 
 /// Pops the next queued message for a worker and turns it into a fresh turn on its own thread, so
 /// the follow-up keeps everything the worker already read.
-fn next_from_inbox(inner: &mut Inner, job_id: &str) -> Option<(Arc<Mutex<ChildStdin>>, Value)> {
+fn next_from_inbox(
+    inner: &mut Inner,
+    job_id: &str,
+) -> Option<(Arc<Mutex<ChildStdin>>, Value, Vec<String>)> {
+    let batch = inner.rooms_linked;
     let job = inner.jobs.get_mut(job_id)?;
     job.stdin.as_ref()?;
     let thread_id = job.thread_id.clone()?;
     let runtime = WorkerRuntime::for_agent(&job.agent).ok()?;
-    let message = job.inbox.pop_front()?;
-    runtime.stage_turn(inner, job_id, &thread_id, message).ok()
+    let (message, room_ids) = job.take_inbox(batch)?;
+    let (stdin, request) = runtime
+        .stage_turn(inner, job_id, &thread_id, message)
+        .ok()?;
+    if let Some(job) = inner.jobs.get_mut(job_id) {
+        job.room_unacked.extend(room_ids.iter().cloned());
+    }
+    Some((stdin, request, room_ids))
+}
+
+/// Whether `deliver_message` would turn a send down as things stand.
+fn send_is_refused(inner: &Inner, job_id: &str) -> bool {
+    let Some(job) = inner.jobs.get(job_id) else {
+        return true;
+    };
+    if job.require_capability("send", |caps| caps.send).is_err() {
+        return true;
+    }
+    match WorkerRuntime::for_agent(&job.agent) {
+        Err(_) => true,
+        Ok(WorkerRuntime::Cursor | WorkerRuntime::Grok) => {
+            job.settled() && (job.status != STATUS_DONE || job.thread_id.is_none())
+        }
+        Ok(_) => {
+            job.thread_id.is_none()
+                || (job.settled() && job.stdin.is_some() && inner.running() >= inner.max_concurrent)
+        }
+    }
 }
 
 fn approval_policy_value(approval_policy: &str) -> Value {
@@ -2261,6 +2391,282 @@ impl Core {
         });
         if let Err(error) = saved {
             eprintln!("[orchestrator] Could not save worker state: {error}");
+        }
+    }
+
+    /// Links the room transport. Without it `oc_send` keeps messages in memory only.
+    pub fn set_worker_rooms(&self, rooms: Arc<dyn WorkerRooms>) {
+        *guard(&self.worker_rooms) = Some(rooms);
+        guard(&self.inner).rooms_linked = true;
+    }
+
+    fn worker_rooms(&self) -> Option<Arc<dyn WorkerRooms>> {
+        guard(&self.worker_rooms).clone()
+    }
+
+    /// Puts back what a previous run stored and never delivered. Never starts a worker. The Hub may
+    /// come up after the app, so rooms that cannot be read are tried again for a while.
+    pub fn restore_worker_rooms(&self) {
+        let Some(rooms) = self.worker_rooms() else {
+            return;
+        };
+        let core = self.clone();
+        thread::spawn(move || {
+            let mut waiting: Vec<String> = {
+                let inner = guard(&core.inner);
+                let linked = |job: &&Job| job.room_id.is_some();
+                inner
+                    .jobs
+                    .values()
+                    .filter(linked)
+                    .map(|job| job.id.clone())
+                    .collect()
+            };
+            for _ in 0..ROOM_RESTORE_ATTEMPTS {
+                waiting.retain(|job_id| !core.restore_job_room(rooms.as_ref(), job_id));
+                if waiting.is_empty() {
+                    return;
+                }
+                thread::sleep(ROOM_RESTORE_RETRY);
+            }
+        });
+    }
+
+    /// False when the room could not be read and is worth another try.
+    fn restore_job_room(&self, rooms: &dyn WorkerRooms, job_id: &str) -> bool {
+        let _order = guard(&self.room_order);
+        let held = |job: &Job| -> HashSet<String> {
+            let waiting = job
+                .inbox
+                .iter()
+                .filter_map(|item| item.room_message_id.clone());
+            waiting.chain(job.room_unacked.iter().cloned()).collect()
+        };
+        let Some((room_id, mut known)) = guard(&self.inner)
+            .jobs
+            .get(job_id)
+            .and_then(|job| Some((job.room_id.clone()?, held(job))))
+        else {
+            return true;
+        };
+        let Ok(pending) = rooms.pending(&room_id) else {
+            return false;
+        };
+        {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get_mut(job_id) else {
+                return true;
+            };
+            // Read again: a message can be delivered and confirmed while the room is being read.
+            known.extend(held(job));
+            for item in pending.into_iter().rev() {
+                if !known.contains(&item.id) {
+                    job.inbox.push_front(InboxItem {
+                        text: item.text,
+                        room_message_id: Some(item.id),
+                    });
+                }
+            }
+            self.notify(&inner);
+        }
+        self.confirm_room_messages(job_id);
+        true
+    }
+
+    /// Records the delivery before confirming it, so a crash in between never delivers it twice.
+    fn room_messages_delivered(&self, job_id: &str, room_ids: &[String]) {
+        if !room_ids.is_empty() {
+            self.persist();
+            self.confirm_room_messages(job_id);
+        }
+    }
+
+    /// The worker never got these. They stay in the room and come back with the next restart.
+    fn room_messages_undelivered(&self, job_id: &str, room_ids: &[String]) {
+        if let Some(job) = guard(&self.inner).jobs.get_mut(job_id) {
+            job.room_unacked.retain(|id| !room_ids.contains(id));
+        }
+    }
+
+    /// Confirms on its own thread everything the job still owes its room. What fails is tried again
+    /// with the next delivery or restart.
+    fn confirm_room_messages(&self, job_id: &str) {
+        let Some(rooms) = self.worker_rooms() else {
+            return;
+        };
+        let Some((room_id, ids)) = guard(&self.inner)
+            .jobs
+            .get(job_id)
+            .filter(|job| !job.room_unacked.is_empty())
+            .and_then(|job| Some((job.room_id.clone()?, job.room_unacked.clone())))
+        else {
+            return;
+        };
+        let core = self.clone();
+        let job_id = job_id.to_string();
+        thread::spawn(move || {
+            let confirmed: Vec<String> = ids
+                .into_iter()
+                .filter(|id| rooms.acknowledge(&room_id, id).is_ok())
+                .collect();
+            if !confirmed.is_empty() {
+                core.room_messages_undelivered(&job_id, &confirmed);
+                core.persist();
+            }
+        });
+    }
+
+    /// `oc_send`: stores the message in the worker's room when rooms are linked, then delivers it.
+    fn send_message(&self, job_id: &str, message: String) -> Result<Value, String> {
+        let Some(rooms) = self.worker_rooms() else {
+            return self.deliver_message(job_id, message.into());
+        };
+        // A send that will be refused is not stored.
+        if send_is_refused(&guard(&self.inner), job_id) {
+            return self.deliver_message(job_id, message.into());
+        }
+        let _order = guard(&self.room_order);
+        let Some((room, agent)) = guard(&self.inner)
+            .jobs
+            .get(job_id)
+            .map(|job| (job.room_id.clone(), job.agent.clone()))
+        else {
+            return Err(format!("unknown job {job_id}"));
+        };
+        let request_id = nanoid::nanoid!();
+        let Ok(stored) = rooms.publish(room.as_deref(), job_id, &agent, &request_id, &message)
+        else {
+            let mut sent = self.deliver_message(job_id, message.into())?;
+            sent["room"] = json!("unavailable");
+            return Ok(sent);
+        };
+        let new_room = guard(&self.inner)
+            .jobs
+            .get_mut(job_id)
+            .is_some_and(|job| job.adopt_room(&stored.room_id));
+        if new_room {
+            self.persist();
+        }
+        let item = InboxItem {
+            text: message,
+            room_message_id: Some(stored.message_id.clone()),
+        };
+        match self.deliver_message(job_id, item) {
+            Ok(mut sent) => {
+                sent["room"] = json!("stored");
+                Ok(sent)
+            }
+            Err(error) => {
+                self.discard_room_message(rooms, job_id, stored);
+                Err(error)
+            }
+        }
+    }
+
+    fn deliver_message(&self, job_id: &str, message: InboxItem) -> Result<Value, String> {
+        let mut inner = guard(&self.inner);
+        let job = inner
+            .jobs
+            .get(job_id)
+            .ok_or_else(|| format!("unknown job {job_id}"))?;
+        job.require_capability("send", |caps| caps.send)?;
+        match WorkerRuntime::for_agent(&job.agent)? {
+            WorkerRuntime::Cursor => {
+                drop(inner);
+                return self.send_cursor(job_id, message);
+            }
+            WorkerRuntime::Grok => {
+                drop(inner);
+                return self.send_grok(job_id, message);
+            }
+            _ => {}
+        }
+        let thread_id = job
+            .thread_id
+            .clone()
+            .ok_or_else(|| format!("job {job_id} has no thread"))?;
+        // Waiting beats both alternatives: refusing would make the lead babysit the worker,
+        // and steering would bend the turn already in flight instead of adding to it.
+        if !job.settled() {
+            let job = inner
+                .jobs
+                .get_mut(job_id)
+                .ok_or_else(|| format!("unknown job {job_id}"))?;
+            job.inbox.push_back(message);
+            let queued = job.inbox.len();
+            self.notify(&inner);
+            return Ok(json!({ "queued": job_id, "waiting": queued }));
+        }
+        // A worker whose process is gone still has its thread on disk, so instead of refusing
+        // the message it is started again and picks up where it left off.
+        if job.stdin.is_none() {
+            let job = inner
+                .jobs
+                .get_mut(job_id)
+                .ok_or_else(|| format!("unknown job {job_id}"))?;
+            job.inbox.push_back(message);
+            job.status = STATUS_QUEUED.to_string();
+            job.superseded_by = None;
+            inner.enqueue(job_id);
+            self.notify(&inner);
+            drop(inner);
+            self.persist();
+            self.drain_queue();
+            return Ok(json!({ "revived": job_id, "resumedThread": thread_id, "queued": true }));
+        }
+        if inner.running() >= inner.max_concurrent {
+            return Err(format!(
+                "concurrency limit {} reached, call oc_check first",
+                inner.max_concurrent
+            ));
+        }
+        let runtime = WorkerRuntime::for_agent(&job.agent)?;
+        // Messages a restart brought back go first, in the same turn.
+        let batch = inner.rooms_linked;
+        let (message, room_ids) = match inner.jobs.get_mut(job_id) {
+            Some(job) if batch => {
+                job.inbox.push_back(message);
+                job.take_inbox(true).unwrap_or_default()
+            }
+            _ => (message.text, Vec::new()),
+        };
+        let (stdin, request) = runtime.stage_turn(&mut inner, job_id, &thread_id, message)?;
+        if let Some(job) = inner.jobs.get_mut(job_id) {
+            job.status = STATUS_RUNNING.to_string();
+            job.superseded_by = None;
+            job.outcome = None;
+            job.ended_at = None;
+            job.reply.clear();
+            job.report.clear();
+            job.turn += 1;
+            job.room_unacked.extend(room_ids.iter().cloned());
+        }
+        self.notify(&inner);
+        drop(inner);
+        self.arm_watchdog(job_id);
+        // The slot was taken before the write, so a worker that never receives the turn has to
+        // give it back rather than hold it until the process dies.
+        if let Err(error) = send_rpc(&stdin, &request) {
+            self.room_messages_undelivered(job_id, &room_ids);
+            self.settle(job_id, STATUS_FAILED, "send-failed", &error);
+            return Err(error);
+        }
+        self.persist();
+        self.confirm_room_messages(job_id);
+        Ok(json!({ "sent": job_id }))
+    }
+
+    /// The caller was told the send failed, so the stored copy must not come back later.
+    fn discard_room_message(&self, rooms: Arc<dyn WorkerRooms>, job_id: &str, stored: Published) {
+        let owed = guard(&self.inner).jobs.get_mut(job_id).map(|job| {
+            if !job.room_unacked.contains(&stored.message_id) {
+                job.room_unacked.push(stored.message_id.clone());
+            }
+        });
+        if owed.is_some() {
+            self.confirm_room_messages(job_id);
+        } else {
+            thread::spawn(move || rooms.acknowledge(&stored.room_id, &stored.message_id));
         }
     }
 
@@ -2987,6 +3393,7 @@ impl Core {
             effort,
             memory,
             profile,
+            room_ids,
         ) = {
             let mut inner = guard(&self.inner);
             let profile = match inner.jobs.get(job_id) {
@@ -3002,6 +3409,7 @@ impl Core {
                     return;
                 }
             };
+            let batch = inner.rooms_linked;
             let Some(job) = inner.jobs.get_mut(job_id) else {
                 return;
             };
@@ -3014,9 +3422,21 @@ impl Core {
             job.turn_request_id = None;
             // Work that arrived while the worker was down leads; otherwise this is its first turn.
             // Rules ride only on that first turn: a follow-up already has them in its conversation.
+            // With rooms, a restart can bring messages back for a worker that never finished its first
+            // turn: the task still leads and they follow it.
+            let waiting = if batch && job.thread_id.is_none() {
+                None
+            } else {
+                job.take_inbox(batch)
+            };
+            let mut room_ids = Vec::new();
             let first_turn = with_budget(
-                match job.inbox.pop_front() {
-                    Some(queued) => queued,
+                match waiting {
+                    Some((queued, ids)) => {
+                        job.room_unacked.extend(ids.iter().cloned());
+                        room_ids = ids;
+                        queued
+                    }
                     None => first_turn_for(&sets, job, profile.instructions.as_deref()),
                 },
                 job.timeout_ms,
@@ -3038,11 +3458,13 @@ impl Core {
                     profile.allow_mcp,
                 ),
                 profile,
+                room_ids,
             );
             started
         };
 
         let Some(launcher) = guard(&self.launchers).get(&agent).cloned() else {
+            self.room_messages_undelivered(job_id, &room_ids);
             self.settle(
                 job_id,
                 STATUS_FAILED,
@@ -3054,6 +3476,7 @@ impl Core {
         let runtime = match WorkerRuntime::for_agent(&agent) {
             Ok(runtime) => runtime,
             Err(error) => {
+                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", &error);
                 return;
             }
@@ -3073,13 +3496,19 @@ impl Core {
         };
         if runtime == WorkerRuntime::Cursor {
             if let Err(error) = self.spawn_cursor_worker(job_id, &launcher.program, &opening) {
+                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", &error);
+            } else {
+                self.room_messages_delivered(job_id, &room_ids);
             }
             return;
         }
         if runtime == WorkerRuntime::Grok {
             if let Err(error) = self.spawn_grok_worker(job_id, &launcher.program, &opening) {
+                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", &error);
+            } else {
+                self.room_messages_delivered(job_id, &room_ids);
             }
             return;
         }
@@ -3095,6 +3524,7 @@ impl Core {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
+                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(
                     job_id,
                     STATUS_FAILED,
@@ -3109,6 +3539,7 @@ impl Core {
             Some(stdin) => Arc::new(Mutex::new(stdin)),
             None => {
                 kill_tree(&mut child);
+                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", "worker has no stdin");
                 return;
             }
@@ -3126,6 +3557,7 @@ impl Core {
         }
 
         runtime.open(self, &stdin, &opening);
+        self.room_messages_delivered(job_id, &room_ids);
 
         self.arm_watchdog(job_id);
 
@@ -3456,6 +3888,8 @@ impl Core {
                 child: None,
                 stdin: None,
                 inbox: VecDeque::new(),
+                room_id: None,
+                room_unacked: Vec::new(),
                 routing: None,
                 awaiting_steer: false,
                 next_request_id: 10,
@@ -3924,6 +4358,7 @@ impl Core {
         announce: bool,
         completion: Option<OneProcessCompletion>,
     ) {
+        let mut owes_room = false;
         let staged;
         let mut cursor_shell = None;
         let mut grok_shell = None;
@@ -4000,7 +4435,10 @@ impl Core {
             if continue_shell {
                 job.status = STATUS_QUEUED.to_string();
             } else if matches!(job.agent.as_str(), "cursor" | "grok") && status != STATUS_DONE {
-                job.inbox.clear();
+                // Dropped messages are confirmed too, or a restart would bring them back.
+                let dropped = job.inbox.drain(..).filter_map(|item| item.room_message_id);
+                job.room_unacked.extend(dropped);
+                owes_room = !job.room_unacked.is_empty();
             }
             if terminal {
                 cursor_shell = inner.cursor_runs.remove(job_id);
@@ -4063,14 +4501,19 @@ impl Core {
                 }
             }
         }
-        if let Some((stdin, request)) = staged {
+        if owes_room {
+            self.confirm_room_messages(job_id);
+        }
+        if let Some((stdin, request, room_ids)) = staged {
             if announce {
                 self.arm_watchdog(job_id);
             }
             if let Err(error) = send_rpc(&stdin, &request) {
+                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "send-failed", &error);
                 return;
             }
+            self.room_messages_delivered(job_id, &room_ids);
         }
         self.persist();
         self.signal.notify_all();
@@ -5567,6 +6010,8 @@ fn dispatch_tool(
                             child: None,
                             stdin: None,
                             inbox: VecDeque::new(),
+                            room_id: None,
+                            room_unacked: Vec::new(),
                             routing: routing_at_start.clone(),
                             awaiting_steer: false,
                             next_request_id: 10,
@@ -5780,86 +6225,7 @@ fn dispatch_tool(
         "oc_send" => {
             let job_id = required_str(arguments, "jobId")?;
             let message = required_str(arguments, "message")?;
-            let mut inner = guard(&core.inner);
-            let job = inner
-                .jobs
-                .get(&job_id)
-                .ok_or_else(|| format!("unknown job {job_id}"))?;
-            job.require_capability("send", |caps| caps.send)?;
-            match WorkerRuntime::for_agent(&job.agent)? {
-                WorkerRuntime::Cursor => {
-                    drop(inner);
-                    return core.send_cursor(&job_id, message);
-                }
-                WorkerRuntime::Grok => {
-                    drop(inner);
-                    return core.send_grok(&job_id, message);
-                }
-                _ => {}
-            }
-            let thread_id = job
-                .thread_id
-                .clone()
-                .ok_or_else(|| format!("job {job_id} has no thread"))?;
-            // Waiting beats both alternatives: refusing would make the lead babysit the worker,
-            // and steering would bend the turn already in flight instead of adding to it.
-            if !job.settled() {
-                let job = inner
-                    .jobs
-                    .get_mut(&job_id)
-                    .ok_or_else(|| format!("unknown job {job_id}"))?;
-                job.inbox.push_back(message);
-                let queued = job.inbox.len();
-                core.notify(&inner);
-                return Ok(json!({ "queued": job_id, "waiting": queued }));
-            }
-            // A worker whose process is gone still has its thread on disk, so instead of refusing
-            // the message it is started again and picks up where it left off.
-            if job.stdin.is_none() {
-                let job = inner
-                    .jobs
-                    .get_mut(&job_id)
-                    .ok_or_else(|| format!("unknown job {job_id}"))?;
-                job.inbox.push_back(message);
-                job.status = STATUS_QUEUED.to_string();
-                job.superseded_by = None;
-                inner.enqueue(&job_id);
-                core.notify(&inner);
-                drop(inner);
-                core.persist();
-                core.drain_queue();
-                return Ok(
-                    json!({ "revived": job_id, "resumedThread": thread_id, "queued": true }),
-                );
-            }
-            if inner.running() >= inner.max_concurrent {
-                return Err(format!(
-                    "concurrency limit {} reached, call oc_check first",
-                    inner.max_concurrent
-                ));
-            }
-            let runtime = WorkerRuntime::for_agent(&job.agent)?;
-            let (stdin, request) = runtime.stage_turn(&mut inner, &job_id, &thread_id, message)?;
-            if let Some(job) = inner.jobs.get_mut(&job_id) {
-                job.status = STATUS_RUNNING.to_string();
-                job.superseded_by = None;
-                job.outcome = None;
-                job.ended_at = None;
-                job.reply.clear();
-                job.report.clear();
-                job.turn += 1;
-            }
-            core.notify(&inner);
-            drop(inner);
-            core.arm_watchdog(&job_id);
-            // The slot was taken before the write, so a worker that never receives the turn has to
-            // give it back rather than hold it until the process dies.
-            if let Err(error) = send_rpc(&stdin, &request) {
-                core.settle(&job_id, STATUS_FAILED, "send-failed", &error);
-                return Err(error);
-            }
-            core.persist();
-            Ok(json!({ "sent": job_id }))
+            core.send_message(&job_id, message)
         }
 
         "oc_answer" => {
@@ -6043,6 +6409,8 @@ mod restart_tests {
             child: None,
             stdin: None,
             inbox: VecDeque::new(),
+            room_id: None,
+            room_unacked: Vec::new(),
             routing: None,
             awaiting_steer: false,
             next_request_id: 10,
@@ -6717,6 +7085,7 @@ mod restart_tests {
 mod lifecycle_tests {
     use super::restart_tests::finished_job;
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn job(id: &str, planner: &str, status: &str) -> Job {
         Job {
@@ -7308,6 +7677,624 @@ mod lifecycle_tests {
             "steer is not supported for codex jobs in state done",
             "{error}"
         );
+    }
+
+    type Gate = Arc<(Mutex<bool>, Condvar)>;
+
+    struct FakeRooms {
+        publish_ok: Mutex<bool>,
+        ack_ok: Mutex<bool>,
+        published: Mutex<Vec<(Option<String>, String)>>,
+        pending: Mutex<HashMap<String, Vec<RoomItem>>>,
+        acked: Mutex<Vec<(String, String)>>,
+        publish_block: Mutex<Option<Gate>>,
+        publish_entered: Mutex<Option<Gate>>,
+        opened: AtomicUsize,
+        request_ids: Mutex<Vec<String>>,
+        pending_fails: AtomicUsize,
+    }
+
+    impl Default for FakeRooms {
+        fn default() -> Self {
+            Self {
+                publish_ok: Mutex::new(false),
+                ack_ok: Mutex::new(true),
+                published: Mutex::new(Vec::new()),
+                pending: Mutex::new(HashMap::new()),
+                acked: Mutex::new(Vec::new()),
+                publish_block: Mutex::new(None),
+                publish_entered: Mutex::new(None),
+                opened: AtomicUsize::new(0),
+                request_ids: Mutex::new(Vec::new()),
+                pending_fails: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl WorkerRooms for FakeRooms {
+        fn publish(
+            &self,
+            room: Option<&str>,
+            job_id: &str,
+            _agent: &str,
+            request_id: &str,
+            text: &str,
+        ) -> Result<Published, String> {
+            if let Some(signal) = guard(&self.publish_entered).clone() {
+                let (lock, cvar) = &*signal;
+                *guard(lock) = true;
+                cvar.notify_all();
+            }
+            if let Some(block) = guard(&self.publish_block).clone() {
+                let (lock, cvar) = &*block;
+                let mut ready = guard(lock);
+                while !*ready {
+                    ready = cvar.wait(ready).unwrap_or_else(|e| e.into_inner());
+                }
+            }
+            if !*guard(&self.publish_ok) {
+                return Err("hub down".into());
+            }
+            guard(&self.request_ids).push(request_id.to_string());
+            if room.is_none() {
+                self.opened.fetch_add(1, Ordering::SeqCst);
+            }
+            let room_id = room.unwrap_or("room-new").to_string();
+            let message_id = format!("msg-{}", guard(&self.published).len() + 1);
+            guard(&self.published).push((Some(room_id.clone()), text.to_string()));
+            let mut pending = guard(&self.pending);
+            pending.entry(room_id.clone()).or_default().push(RoomItem {
+                id: message_id.clone(),
+                text: text.to_string(),
+            });
+            let _ = job_id;
+            Ok(Published {
+                room_id,
+                message_id,
+            })
+        }
+
+        fn pending(&self, room_id: &str) -> Result<Vec<RoomItem>, String> {
+            if self.pending_fails.load(Ordering::SeqCst) > 0 {
+                self.pending_fails.fetch_sub(1, Ordering::SeqCst);
+                return Err("hub down".into());
+            }
+            Ok(guard(&self.pending)
+                .get(room_id)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn acknowledge(&self, room_id: &str, message_id: &str) -> Result<(), String> {
+            if !*guard(&self.ack_ok) {
+                return Err("ack failed".into());
+            }
+            guard(&self.acked).push((room_id.to_string(), message_id.to_string()));
+            if let Some(items) = guard(&self.pending).get_mut(room_id) {
+                items.retain(|item| item.id != message_id);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn oc_send_without_rooms_matches_today() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            stdin: Some(stdin),
+            thread_id: Some("thread-1".into()),
+            ..job("job-01", "p", STATUS_DONE)
+        }]);
+        let sent = dispatch_tool(
+            &core,
+            "oc_send",
+            &args(json!({ "jobId": "job-01", "message": "hello" })),
+            Some("p"),
+        )
+        .expect("send");
+        assert_eq!(sent, json!({ "sent": "job-01" }));
+        assert!(sent.get("room").is_none());
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn oc_send_reports_unavailable_when_publish_fails() {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(false),
+            ..FakeRooms::default()
+        });
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            stdin: Some(stdin),
+            thread_id: Some("thread-1".into()),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.set_worker_rooms(rooms);
+        let sent = dispatch_tool(
+            &core,
+            "oc_send",
+            &args(json!({ "jobId": "job-01", "message": "hello" })),
+            Some("p"),
+        )
+        .expect("send");
+        assert_eq!(sent["queued"], "job-01");
+        assert_eq!(sent["room"], "unavailable");
+        assert_eq!(guard(&core.inner).jobs["job-01"].inbox.len(), 1);
+        assert!(guard(&core.inner).jobs["job-01"].inbox[0]
+            .room_message_id
+            .is_none());
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn oc_send_stores_room_id_when_publish_succeeds() {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            ..FakeRooms::default()
+        });
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            stdin: Some(stdin),
+            thread_id: Some("thread-1".into()),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.set_worker_rooms(rooms.clone());
+        let sent = dispatch_tool(
+            &core,
+            "oc_send",
+            &args(json!({ "jobId": "job-01", "message": "hello" })),
+            Some("p"),
+        )
+        .expect("send");
+        assert_eq!(sent["room"], "stored");
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].room_id.as_deref(),
+            Some("room-new")
+        );
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].inbox[0]
+                .room_message_id
+                .as_deref(),
+            Some("msg-1")
+        );
+        assert_eq!(guard(&rooms.published).len(), 1);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn rooms_batch_waiting_messages_in_order() {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            ..FakeRooms::default()
+        });
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            stdin: Some(stdin),
+            thread_id: Some("thread-1".into()),
+            status: STATUS_RUNNING.into(),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.set_worker_rooms(rooms);
+        for message in ["first", "second", "third"] {
+            dispatch_tool(
+                &core,
+                "oc_send",
+                &args(json!({ "jobId": "job-01", "message": message })),
+                Some("p"),
+            )
+            .expect("send");
+        }
+        let mut inner = guard(&core.inner);
+        let staged = next_from_inbox(&mut inner, "job-01").expect("batched");
+        let text = staged.1["params"]["input"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert_eq!(text, "first\n\nsecond\n\nthird");
+        assert_eq!(staged.2.len(), 3);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn legacy_job_record_without_room_fields_restores() {
+        let legacy = json!({
+            "id": "job-01",
+            "agent": "codex",
+            "runId": "run-01",
+            "spec": "task",
+            "cwd": "C:/p",
+            "status": "done",
+            "threadId": "t1",
+        });
+        let job = Job::from_record(&legacy).expect("legacy");
+        assert!(job.room_id.is_none());
+        assert!(job.room_unacked.is_empty());
+    }
+
+    #[test]
+    fn inbox_clear_acks_room_messages() {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            ..FakeRooms::default()
+        });
+        let core = core_with(vec![Job {
+            agent: "grok".into(),
+            room_id: Some("room-1".into()),
+            inbox: VecDeque::from([InboxItem {
+                text: "bye".into(),
+                room_message_id: Some("msg-9".into()),
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.set_worker_rooms(rooms.clone());
+        core.finish(
+            "job-01",
+            STATUS_FAILED,
+            Some("failed".into()),
+            "boom".into(),
+            true,
+        );
+        thread::sleep(Duration::from_millis(50));
+        let acked = guard(&rooms.acked);
+        assert!(
+            acked
+                .iter()
+                .any(|(room, id)| room == "room-1" && id == "msg-9"),
+            "{acked:?}"
+        );
+    }
+
+    #[test]
+    fn slow_publish_does_not_hold_the_inner_lock() {
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            publish_block: Mutex::new(Some(release.clone())),
+            publish_entered: Mutex::new(Some(entered.clone())),
+            ..FakeRooms::default()
+        });
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            thread_id: Some("thread-1".into()),
+            ..job("job-01", "p", STATUS_DONE)
+        }]);
+        core.set_worker_rooms(rooms);
+        let core_send = core.clone();
+        let handle = thread::spawn(move || {
+            dispatch_tool(
+                &core_send,
+                "oc_send",
+                &args(json!({ "jobId": "job-01", "message": "slow" })),
+                Some("p"),
+            )
+        });
+        {
+            let (lock, cvar) = &*entered;
+            let mut ready = guard(lock);
+            while !*ready {
+                ready = cvar.wait(ready).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        let snapshot = core.snapshot();
+        assert!(snapshot["jobs"].as_array().is_some());
+        {
+            let (lock, cvar) = &*release;
+            *guard(lock) = true;
+            cvar.notify_all();
+        }
+        handle.join().expect("join").expect("send");
+    }
+
+    #[test]
+    fn failed_ack_leaves_message_in_room_unacked() {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            ack_ok: Mutex::new(false),
+            ..FakeRooms::default()
+        });
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            room_id: Some("room-1".into()),
+            room_unacked: vec!["msg-stuck".into()],
+            ..job("job-01", "p", STATUS_DONE)
+        }]);
+        core.set_worker_rooms(rooms.clone());
+        core.confirm_room_messages("job-01");
+        thread::sleep(Duration::from_millis(50));
+        assert!(guard(&rooms.acked).is_empty());
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].room_unacked,
+            vec!["msg-stuck".to_string()]
+        );
+    }
+
+    #[test]
+    fn restore_worker_rooms_prepends_pending_and_skips_known() {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            pending: Mutex::new(HashMap::from([(
+                "room-1".into(),
+                vec![
+                    RoomItem {
+                        id: "msg-pending".into(),
+                        text: "from hub".into(),
+                    },
+                    RoomItem {
+                        id: "msg-known".into(),
+                        text: "already here".into(),
+                    },
+                    RoomItem {
+                        id: "msg-unacked".into(),
+                        text: "already delivered".into(),
+                    },
+                ],
+            )])),
+            ..FakeRooms::default()
+        });
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            room_id: Some("room-1".into()),
+            room_unacked: vec!["msg-unacked".into()],
+            inbox: VecDeque::from([InboxItem {
+                text: "local".into(),
+                room_message_id: Some("msg-known".into()),
+            }]),
+            ..job("job-01", "p", STATUS_DONE)
+        }]);
+        core.set_worker_rooms(rooms);
+        core.restore_worker_rooms();
+        thread::sleep(Duration::from_millis(80));
+        let inbox: Vec<_> = guard(&core.inner).jobs["job-01"]
+            .inbox
+            .iter()
+            .map(|item| {
+                (
+                    item.text.clone(),
+                    item.room_message_id.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            inbox,
+            vec![
+                ("from hub".into(), "msg-pending".into()),
+                ("local".into(), "msg-known".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn oc_send_acks_published_message_when_second_validation_refuses() {
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            publish_block: Mutex::new(Some(release.clone())),
+            publish_entered: Mutex::new(Some(entered.clone())),
+            ..FakeRooms::default()
+        });
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            stdin: Some(stdin),
+            thread_id: Some("thread-1".into()),
+            ..job("job-01", "p", STATUS_DONE)
+        }]);
+        core.set_worker_rooms(rooms.clone());
+        let core_send = core.clone();
+        let handle = thread::spawn(move || {
+            dispatch_tool(
+                &core_send,
+                "oc_send",
+                &args(json!({ "jobId": "job-01", "message": "late" })),
+                Some("p"),
+            )
+        });
+        {
+            let (lock, cvar) = &*entered;
+            let mut ready = guard(lock);
+            while !*ready {
+                ready = cvar.wait(ready).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+        guard(&core.inner).jobs.remove("job-01");
+        {
+            let (lock, cvar) = &*release;
+            *guard(lock) = true;
+            cvar.notify_all();
+        }
+        let err = handle
+            .join()
+            .expect("join")
+            .expect_err("refused after publish");
+        assert!(err.contains("unknown job"), "{err}");
+        wait_until("the stored copy is confirmed", || {
+            guard(&rooms.acked).len() == 1
+        });
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn next_from_inbox_records_unacked_before_any_ack() {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            ..FakeRooms::default()
+        });
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            agent: "codex".into(),
+            stdin: Some(stdin),
+            thread_id: Some("thread-1".into()),
+            room_id: Some("room-1".into()),
+            inbox: VecDeque::from([InboxItem {
+                text: "deliver me".into(),
+                room_message_id: Some("msg-d1".into()),
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.set_worker_rooms(rooms.clone());
+        let staged = {
+            let mut inner = guard(&core.inner);
+            next_from_inbox(&mut inner, "job-01").expect("staged")
+        };
+        assert_eq!(staged.2, vec!["msg-d1".to_string()]);
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].room_unacked,
+            vec!["msg-d1".to_string()]
+        );
+        assert!(
+            guard(&rooms.acked).is_empty(),
+            "ack must wait until the write succeeds"
+        );
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    fn wait_until(what: &str, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready() {
+            assert!(Instant::now() < deadline, "timed out waiting: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn linked_rooms(jobs: Vec<Job>) -> (Core, Arc<FakeRooms>) {
+        let rooms = Arc::new(FakeRooms {
+            publish_ok: Mutex::new(true),
+            ..FakeRooms::default()
+        });
+        let core = core_with(jobs);
+        core.set_worker_rooms(rooms.clone());
+        (core, rooms)
+    }
+
+    fn waiting_texts(core: &Core) -> Vec<String> {
+        let inner = guard(&core.inner);
+        let inbox = &inner.jobs["job-01"].inbox;
+        inbox.iter().map(|item| item.text.clone()).collect()
+    }
+
+    #[test]
+    fn simultaneous_first_sends_share_one_room_and_never_an_id() {
+        let (core, rooms) = linked_rooms(vec![Job {
+            thread_id: Some("thread-1".into()),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        let senders: Vec<_> = (0..8)
+            .map(|n| {
+                let core = core.clone();
+                thread::spawn(move || core.send_message("job-01", format!("m{n}")))
+            })
+            .collect();
+        for sender in senders {
+            let sent = sender.join().expect("join").expect("sent");
+            assert_eq!(sent["room"], "stored");
+        }
+        assert_eq!(rooms.opened.load(Ordering::SeqCst), 1);
+        let ids: HashSet<String> = guard(&rooms.request_ids).iter().cloned().collect();
+        assert_eq!(ids.len(), 8);
+        let stored: Vec<String> = guard(&rooms.published)
+            .iter()
+            .map(|p| p.1.clone())
+            .collect();
+        assert_eq!(
+            waiting_texts(&core),
+            stored,
+            "delivery follows the room's order"
+        );
+    }
+
+    #[test]
+    fn a_refused_send_is_never_stored() {
+        let (core, rooms) = linked_rooms(vec![Job {
+            agent: "grok".into(),
+            ..job("job-01", "p", STATUS_FAILED)
+        }]);
+        assert!(core.send_message("job-01", "late".into()).is_err());
+        assert!(core.send_message("job-99", "nobody".into()).is_err());
+        assert!(guard(&rooms.published).is_empty());
+    }
+
+    #[test]
+    fn a_failed_confirmation_is_retried_with_the_next_one() {
+        let (core, rooms) = linked_rooms(vec![Job {
+            room_id: Some("room-1".into()),
+            room_unacked: vec!["msg-old".into(), "msg-new".into()],
+            ..job("job-01", "p", STATUS_DONE)
+        }]);
+        core.confirm_room_messages("job-01");
+        wait_until("both confirmed", || {
+            guard(&core.inner).jobs["job-01"].room_unacked.is_empty()
+        });
+        assert_eq!(guard(&rooms.acked).len(), 2);
+    }
+
+    #[test]
+    fn an_unreadable_room_is_left_for_another_try() {
+        let (core, rooms) = linked_rooms(vec![Job {
+            room_id: Some("room-1".into()),
+            ..job("job-01", "p", STATUS_INTERRUPTED)
+        }]);
+        guard(&rooms.pending).insert(
+            "room-1".into(),
+            vec![RoomItem {
+                id: "msg-1".into(),
+                text: "kept".into(),
+            }],
+        );
+        rooms.pending_fails.store(1, Ordering::SeqCst);
+        assert!(!core.restore_job_room(rooms.as_ref(), "job-01"));
+        assert!(waiting_texts(&core).is_empty());
+        assert!(core.restore_job_room(rooms.as_ref(), "job-01"));
+        assert!(core.restore_job_room(rooms.as_ref(), "job-01"));
+        assert_eq!(waiting_texts(&core), ["kept"]);
+    }
+
+    #[test]
+    fn a_new_room_drops_the_ids_of_the_old_one() {
+        let mut moved = Job {
+            room_id: Some("room-old".into()),
+            room_unacked: vec!["msg-1".into()],
+            inbox: VecDeque::from([InboxItem {
+                text: "waiting".into(),
+                room_message_id: Some("msg-2".into()),
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        };
+        assert!(moved.adopt_room("room-new"));
+        assert!(moved.room_unacked.is_empty());
+        assert_eq!(moved.take_inbox(true), Some(("waiting".into(), vec![])));
+        assert!(!moved.adopt_room("room-new"));
+    }
+
+    #[test]
+    fn a_refused_write_leaves_the_message_unconfirmed() {
+        let (mut child, stdin) = holding_stdin();
+        kill_tree(&mut child);
+        let _ = child.wait();
+        let (core, rooms) = linked_rooms(vec![Job {
+            agent: "claude".into(),
+            stdin: Some(stdin),
+            thread_id: Some("thread-1".into()),
+            room_id: Some("room-1".into()),
+            inbox: VecDeque::from([InboxItem {
+                text: "queued".into(),
+                room_message_id: Some("msg-1".into()),
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
+        assert!(guard(&core.inner).jobs["job-01"].room_unacked.is_empty());
+        assert!(guard(&rooms.acked).is_empty());
     }
 }
 

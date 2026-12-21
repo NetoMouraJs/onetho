@@ -721,6 +721,7 @@ mod tests {
                 "stateRoot": profile.join("old"),
                 "topology": "local",
                 "kept": true,
+                "workers": { "enabled": false, "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink-Workers" },
                 "terminalRoles": { "codex": "architect", "note": "keep" },
             })
             .to_string(),
@@ -743,6 +744,10 @@ mod tests {
 
         let saved: Value = read_json(&profile.join(CONFIG_FILE)).unwrap().unwrap();
         assert_eq!(saved["kept"], json!(true));
+        assert_eq!(
+            saved["workers"],
+            json!({ "enabled": false, "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink-Workers" })
+        );
         assert_eq!(saved["topology"], json!("lan"));
         assert_eq!(saved["terminalRoles"]["codex"], json!("master"));
         assert_eq!(saved["terminalRoles"]["grok"], json!("slave"));

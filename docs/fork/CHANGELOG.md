@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Optional OpenAgentLink worker rooms for `oc_send`: when enabled in
+  `openagentlink.json`, messages are stored in a dedicated Hub before delivery and
+  survive a restart; the option stays off by default
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
 - Preferences can start and stop the configured OpenAgentLink Hub in a board
   terminal owned by Onetho. A custom Hub data folder leaves Start unavailable,
   and Start with Onetho stays off until it is turned on
