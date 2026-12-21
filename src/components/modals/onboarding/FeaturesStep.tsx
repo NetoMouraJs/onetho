@@ -70,6 +70,7 @@ const OAL_WARNING: Partial<Record<OpenAgentLinkState, MessageKey>> = {
   contract_mismatch: 'features.openAgentLink.warnContract',
   check_failed: 'features.openAgentLink.warnCheck',
   hub_stopped: 'features.openAgentLink.warnHub',
+  hub_stale: 'features.openAgentLink.warnHub',
   unsupported: 'features.openAgentLink.warnUnsupported',
 }
 

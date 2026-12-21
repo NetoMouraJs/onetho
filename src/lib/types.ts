@@ -933,6 +933,8 @@ export type Preferences = {
   orchestration: OrchestrationSettings
   // UI-only, so it stays out of `orchestration`, which is sent to the Rust core as-is.
   workersOnScreen: boolean
+  /** Starts the OpenAgentLink Hub when Onetho opens. Off until the user opts in. */
+  openAgentLinkHubAutoStart: boolean
   /** Playwright MCP: attach to the shared/pane browser, or launch its own. */
   playwrightBrowserMode: 'shared' | 'dedicated'
   /** Only used when playwrightBrowserMode is 'dedicated'. */
@@ -1155,6 +1157,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     },
   },
   workersOnScreen: false,
+  openAgentLinkHubAutoStart: false,
   playwrightBrowserMode: 'shared',
   playwrightDedicatedHeadless: false,
   todoStoragePath: '',

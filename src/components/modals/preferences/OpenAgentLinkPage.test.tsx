@@ -3,6 +3,27 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   enabled: true,
+  autoStart: false,
+  setPreferences: vi.fn(),
+  hub: {
+    state: 'stopped' as const,
+    ownedByApp: false,
+    shellId: null as string | null,
+    shellStatus: null as 'running' | 'exited' | 'stopped' | null,
+    exitCode: null as number | null,
+    canStart: true,
+    cannotStartReason: null as
+      | 'not_configured'
+      | 'off'
+      | 'state_root_not_default'
+      | 'already_running'
+      | 'unsupported'
+      | null,
+  },
+  hubStatus: vi.fn(),
+  hubStart: vi.fn(),
+  hubStop: vi.fn(),
+  shellOutput: vi.fn(),
   openModal_: vi.fn(),
   status: {
     state: 'not_configured',
@@ -29,20 +50,53 @@ const state = vi.hoisted(() => ({
   save: vi.fn(),
 }))
 
-vi.mock('../../../stores/projectsStore', () => ({
-  useProjectsStore: (
-    selector: (value: { preferences: { enabledFeatures: { openAgentLink: boolean } } }) => unknown,
-  ) => selector({ preferences: { enabledFeatures: { openAgentLink: state.enabled } } }),
-}))
+vi.mock('../../../stores/projectsStore', () => {
+  const snapshot = () => ({
+    preferences: {
+      enabledFeatures: { openAgentLink: state.enabled },
+      openAgentLinkHubAutoStart: state.autoStart,
+    },
+    setPreferences: state.setPreferences,
+    activeProjectId: 'project-1',
+    projects: [],
+    createTerminal: vi.fn(),
+    deleteTerminal: vi.fn(),
+    setActiveTab: vi.fn(),
+    openTerminalWorkspace: vi.fn(),
+  })
+  return {
+    useProjectsStore: Object.assign(
+      (selector: (value: ReturnType<typeof snapshot>) => unknown) => selector(snapshot()),
+      { getState: snapshot },
+    ),
+  }
+})
 vi.mock('../../../stores/uiStore', () => ({
-  useUiStore: (selector: (value: { openModal_: typeof state.openModal_ }) => unknown) =>
-    selector({ openModal_: state.openModal_ }),
+  useUiStore: Object.assign(
+    (selector: (value: { openModal_: typeof state.openModal_ }) => unknown) =>
+      selector({ openModal_: state.openModal_ }),
+    {
+      getState: () => ({
+        setActiveTerminal: vi.fn(),
+        requestPaneFocus: vi.fn(),
+        setActiveView: vi.fn(),
+      }),
+    },
+  ),
+}))
+vi.mock('../../../stores/terminalsStore', () => ({
+  useTerminalsStore: { getState: () => ({ byPtyId: {} }) },
 }))
 vi.mock('../../../lib/tauri/orchestrator', () => ({
   openAgentLinkStatus: () => state.check(),
   openAgentLinkDetect: async () => state.detect,
   openAgentLinkConfigGet: async () => state.config,
   openAgentLinkConfigSet: (input: unknown) => state.save(input),
+  openAgentLinkHubStatus: () => state.hubStatus(),
+  openAgentLinkHubStart: () => state.hubStart(),
+  openAgentLinkHubStop: () => state.hubStop(),
+  orchestratorJobs: async () => ({ shells: [] }),
+  orchestratorShellOutput: (shellId: string, lines: number) => state.shellOutput(shellId, lines),
 }))
 
 import { OpenAgentLinkPage } from './OpenAgentLinkPage'
@@ -50,6 +104,23 @@ import { OpenAgentLinkPage } from './OpenAgentLinkPage'
 describe('OpenAgentLinkPage', () => {
   beforeEach(() => {
     state.enabled = true
+    state.autoStart = false
+    state.setPreferences.mockReset()
+    state.hub = {
+      state: 'stopped',
+      ownedByApp: false,
+      shellId: null,
+      shellStatus: null,
+      exitCode: null,
+      canStart: true,
+      cannotStartReason: null,
+    }
+    state.hubStatus.mockReset()
+    state.hubStatus.mockImplementation(async () => state.hub)
+    state.hubStart.mockReset()
+    state.hubStop.mockReset()
+    state.shellOutput.mockReset()
+    state.shellOutput.mockResolvedValue({ output: '' })
     state.openModal_.mockReset()
     state.save.mockReset()
     state.save.mockImplementation(async (input: object) => ({
@@ -196,5 +267,76 @@ describe('OpenAgentLinkPage', () => {
     render(<OpenAgentLinkPage />)
     expect(await screen.findByText('OpenAgentLink is only supported on Windows.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
+  })
+
+  it('disables Start when the Hub data folder is not the default', async () => {
+    state.hub = {
+      ...state.hub,
+      canStart: false,
+      cannotStartReason: 'state_root_not_default',
+    }
+    render(<OpenAgentLinkPage />)
+    expect(
+      await screen.findByText(
+        'Start is unavailable because the Hub data folder is not the default folder for this topology.',
+      ),
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Start Hub' })).toBeDisabled()
+  })
+
+  it('shows an external Hub without a stop button', async () => {
+    state.status = { ...state.status, state: 'ready' }
+    state.hub = {
+      ...state.hub,
+      state: 'running',
+      ownedByApp: false,
+      canStart: false,
+      cannotStartReason: 'already_running',
+    }
+    render(<OpenAgentLinkPage />)
+    expect(await screen.findByText('This Hub was started outside Onetho.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop Hub' })).toBeNull()
+  })
+
+  it('shows stop for the Hub Onetho started and the last lines after a failed exit', async () => {
+    state.hub = {
+      ...state.hub,
+      state: 'stopped',
+      ownedByApp: false,
+      shellId: 'shell-01',
+      shellStatus: 'exited',
+      exitCode: 1,
+      canStart: true,
+    }
+    state.shellOutput.mockResolvedValue({ output: 'profile missing' })
+    render(<OpenAgentLinkPage />)
+    expect(await screen.findByText(/profile missing/)).toBeTruthy()
+    expect(screen.getByText(/Hub terminal exited/)).toBeTruthy()
+  })
+
+  it('polls after Start until the Hub is running', async () => {
+    state.hubStart.mockImplementation(async () => {
+      state.hub = { ...state.hub, ownedByApp: true, shellId: 'shell-01', shellStatus: 'running' }
+      return state.hub
+    })
+    render(<OpenAgentLinkPage />)
+    await screen.findByRole('button', { name: 'Start Hub' })
+    fireEvent.click(screen.getByRole('button', { name: 'Start Hub' }))
+    expect(await screen.findByText('Starting the Hub…')).toBeTruthy()
+    state.status = { ...state.status, state: 'ready' }
+    state.hub = {
+      ...state.hub,
+      state: 'running',
+      canStart: false,
+      cannotStartReason: 'already_running',
+    }
+    expect(await screen.findByText('Ready', {}, { timeout: 4000 })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Stop Hub' })).toBeTruthy()
+  })
+
+  it('shows the stale Hub state', async () => {
+    state.status = { ...state.status, state: 'hub_stale' }
+    render(<OpenAgentLinkPage />)
+    expect(await screen.findByText('Hub closed unexpectedly')).toBeTruthy()
   })
 })

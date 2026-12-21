@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Preferences can start and stop the configured OpenAgentLink Hub in a board
+  terminal owned by Onetho. A custom Hub data folder leaves Start unavailable,
+  and Start with Onetho stays off until it is turned on
+  ([#136](https://github.com/NetoMouraJs/onetho/issues/136)).
 - A planner can stop a shell it opened with `oc_stop_shell`. Opening the same
   command again reuses a running shell only when that planner may own it; a shell
   whose planner is still there stays with its owner

@@ -17,6 +17,7 @@ import { MainMenu } from './components/MainMenu'
 import { AddBrowserModal } from './components/modals/AddBrowserModal'
 import { AddContentModal } from './components/modals/AddContentModal'
 import { AiUsageModal } from './components/modals/AiUsageModal'
+import { AttachCodexSessionModal } from './components/modals/AttachCodexSessionModal'
 import { EditGroupModal } from './components/modals/EditGroupModal'
 import { EditProjectModal } from './components/modals/EditProjectModal'
 import { FindJumpModal } from './components/modals/FindJumpModal'
@@ -30,7 +31,6 @@ import { NewTerminalModal } from './components/modals/NewTerminalModal'
 import { OnboardingModal } from './components/modals/OnboardingModal'
 import { ProfilesModal } from './components/modals/ProfilesModal'
 import { ProjectGridModal } from './components/modals/ProjectGridModal'
-import { AttachCodexSessionModal } from './components/modals/AttachCodexSessionModal'
 import { RecentChatsModal } from './components/modals/RecentChatsModal'
 import { ResetCreditModal } from './components/modals/ResetCreditModal'
 import { SuspendGroupModal } from './components/modals/SuspendGroupModal'
@@ -55,6 +55,7 @@ import { useCodexSessionBridge } from './hooks/useCodexSessionBridge'
 import { useCodexUsagePush } from './hooks/useCodexUsagePush'
 import { useDiscordPresence } from './hooks/useDiscordPresence'
 import { useKeybindings } from './hooks/useKeybindings'
+import { useOpenAgentLinkHubAutoStart } from './hooks/useOpenAgentLinkHubAutoStart'
 import { useOpenRouterUsage } from './hooks/useOpenRouterUsage'
 import { useOrchestrationSettingsSync } from './hooks/useOrchestrationSettingsSync'
 import { usePlaybooksSync } from './hooks/usePlaybooksSync'
@@ -266,6 +267,7 @@ export default function App() {
 
   useRouter9AutoStart(hydrated)
   useAiMemoryAutoStart(hydrated)
+  useOpenAgentLinkHubAutoStart(hydrated)
   useCloudSync(hydrated, activeProfileId)
 
   useEffect(() => {

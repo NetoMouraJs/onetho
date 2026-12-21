@@ -45,6 +45,10 @@ export function shellsForBoard(
 ): BoardShell[] {
   const board: BoardShell[] = []
   for (const shell of shells) {
+    if (shell.owner?.kind === 'app') {
+      board.push({ ...shell, attachment: 'detached' })
+      continue
+    }
     const ownerId = shell.owner?.kind === 'planner' ? shell.owner.id : null
     if (activePlannerId !== null && ownerId === activePlannerId) {
       board.push({ ...shell, attachment: 'attached' })
