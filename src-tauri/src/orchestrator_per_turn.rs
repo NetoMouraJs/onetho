@@ -354,6 +354,7 @@ impl PerTurnRun {
                  foreach ($e in $s.env.PSObject.Properties) {{ Set-Item -LiteralPath \"env:$($e.Name)\" -Value $e.Value }}; \
                  {set_config}$a = @($s.arguments); \
                  $PSNativeCommandArgumentPassing = 'Standard'; \
+                 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
                  $writer = [IO.StreamWriter]::new($s.output); \
                  try {{ & $s.program @a 2> $s.stderr | ForEach-Object {{ $writer.WriteLine([string]$_) }} }} \
                  finally {{ $writer.Dispose() }}; exit $LASTEXITCODE",
@@ -863,5 +864,101 @@ mod tests {
                 .any(|rule| rule.as_str() == Some("Shell(git push*)")),
             "{deny:?}"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_keeps_utf8_accents_in_the_grok_reply() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        // A fresh windowless console uses the OEM code page, which is where UTF-8 replies break.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const WAIT: Duration = Duration::from_secs(20);
+
+        let script_dir = std::env::temp_dir().join(format!(
+            "alethe-grok-utf8-{}-{}",
+            std::process::id(),
+            NEXT_RUN.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir_all(&script_dir).expect("script directory");
+        let script = script_dir.join("emit-grok-json.ps1");
+        let payload = "{\"type\":\"result\",\"sessionId\":\"grok-utf8\",\"text\":\"Saída ação\"}";
+        let byte_list = payload
+            .as_bytes()
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        // The child writes the raw UTF-8 bytes so the parent PowerShell has to decode the pipe.
+        let script_body = format!(
+            "$bytes = [byte[]]({byte_list})\r\n\
+             $b64 = [Convert]::ToBase64String($bytes)\r\n\
+             $inner = '$out = [Console]::OpenStandardOutput(); $bytes = [Convert]::FromBase64String(''' + $b64 + '''); $out.Write($bytes, 0, $bytes.Length); $out.Flush()'\r\n\
+             & powershell.exe -NoProfile -NonInteractive -Command $inner\r\n\
+             exit $LASTEXITCODE\r\n"
+        );
+        fs::write(&script, script_body).expect("write fake Grok CLI");
+
+        let cwd = script_dir.to_string_lossy();
+        let opening = WorkerOpening {
+            cwd: cwd.as_ref(),
+            prompt: "say hi",
+            resume_thread: None,
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: None,
+            effort: None,
+            extra_args: &[],
+            env: &[],
+            allow_mcp: false,
+        };
+        let run = PerTurnRun::prepare(&GROK, &script, &opening, None).expect("prepare grok turn");
+
+        let mut child = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &run.command])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("start powershell.exe");
+
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait for powershell.exe") {
+                break status;
+            }
+            if started.elapsed() > WAIT {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("powershell.exe did not finish within {}s", WAIT.as_secs());
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        let stderr = child
+            .stderr
+            .take()
+            .map(|mut pipe| {
+                let mut text = String::new();
+                let _ = std::io::Read::read_to_string(&mut pipe, &mut text);
+                text
+            })
+            .unwrap_or_default();
+        assert!(
+            status.success(),
+            "powershell.exe exited with {status}: {stderr}"
+        );
+
+        let turn = run
+            .read_result(status.code())
+            .unwrap_or_else(|error| panic!("read_result failed: {error}; stderr: {stderr}"));
+        assert_eq!(turn.reply, "Saída ação");
+        assert_eq!(turn.session, "grok-utf8");
+
+        let _ = fs::remove_dir_all(&script_dir);
     }
 }
