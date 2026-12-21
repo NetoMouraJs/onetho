@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
+/// Consecutive timeouts after which the connector counts as stalled and is replaced.
+const MAX_TIMEOUTS: u32 = 2;
 
 /// Role passed to `node <connector> <stateRoot> <role>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,8 @@ pub struct RoomsClient {
     transport: Option<Box<dyn LineTransport>>,
     next_id: u64,
     timeout: Duration,
+    timeouts: u32,
+    role: ConnectorRole,
 }
 
 impl RoomsClient {
@@ -165,17 +169,20 @@ impl RoomsClient {
                 ProcessTransport::spawn(&node, &connector, &state_root, role)
                     .map(|t| Box::new(t) as Box<dyn LineTransport>)
             }),
+            role,
             timeout,
         )
     }
 
     /// Test seam: each start (and restart) calls `factory`.
-    pub fn with_factory(factory: TransportFactory, timeout: Duration) -> Self {
+    pub fn with_factory(factory: TransportFactory, role: ConnectorRole, timeout: Duration) -> Self {
         Self {
             factory,
             transport: None,
             next_id: 0,
             timeout,
+            timeouts: 0,
+            role,
         }
     }
 
@@ -195,7 +202,6 @@ impl RoomsClient {
     pub fn join_room(
         &mut self,
         room_id: &str,
-        role: ConnectorRole,
         runtime: JoinRuntime,
         session_id: &str,
     ) -> Result<(), RoomsError> {
@@ -203,7 +209,7 @@ impl RoomsClient {
             "join_room",
             json!({
                 "roomId": room_id,
-                "role": role.as_str(),
+                "role": self.role.as_str(),
                 "runtime": runtime.as_str(),
                 "sessionId": session_id,
             }),
@@ -266,11 +272,17 @@ impl RoomsClient {
             .write_request(id, "tools/call", params)
             .and_then(|()| self.wait_response(id));
         let response = match exchange {
-            Ok(response) => response,
+            Ok(response) => {
+                self.timeouts = 0;
+                response
+            }
             Err(error) => {
-                // After a timeout the late reply is skipped by id. Any other failure means the
-                // stream can no longer be trusted, so the next call starts a new connector.
-                if error != RoomsError::Timeout {
+                // One late reply is skipped by id. Repeated timeouts mean a stalled connector, and
+                // any other failure an unreadable stream: the next call then starts a new one.
+                if error == RoomsError::Timeout {
+                    self.timeouts += 1;
+                }
+                if error != RoomsError::Timeout || self.timeouts >= MAX_TIMEOUTS {
                     self.drop_transport();
                 }
                 return Err(error);
@@ -294,6 +306,7 @@ impl RoomsClient {
     }
 
     fn drop_transport(&mut self) {
+        self.timeouts = 0;
         if let Some(mut transport) = self.transport.take() {
             transport.shutdown();
         }
@@ -332,7 +345,7 @@ impl RoomsClient {
                 .read_line(remaining)?;
             let message: Value =
                 serde_json::from_str(&line).map_err(|_| RoomsError::InvalidResponse)?;
-            if message.get("method").is_some() && message.get("id").is_none() {
+            if message.get("method").is_some() {
                 continue;
             }
             match message_id(&message) {
@@ -381,7 +394,7 @@ fn handshake(
         let line = transport.read_line(remaining)?;
         let message: Value =
             serde_json::from_str(&line).map_err(|_| RoomsError::InvalidResponse)?;
-        if message.get("method").is_some() && message.get("id").is_none() {
+        if message.get("method").is_some() {
             continue;
         }
         match message_id(&message) {
@@ -658,6 +671,7 @@ mod rooms_tests {
         },
         IsErrorText(&'static str),
         WrongIdThenOk(Value),
+        RequestWithSameId(Value),
         DelayThen(Duration, Box<Behavior>),
         ExitProcess,
         EchoRequestId,
@@ -732,6 +746,11 @@ mod rooms_tests {
                     json!({ "ok": true, "value": value }),
                 )));
                 true
+            }
+            Behavior::RequestWithSameId(value) => {
+                let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping" });
+                let _ = tx.send(Ok(ping.to_string()));
+                apply_behavior(tx, id, Behavior::OkValue(value), last_request_id)
             }
             Behavior::DelayThen(delay, next) => {
                 thread::sleep(delay);
@@ -853,6 +872,7 @@ mod rooms_tests {
                     closed,
                 }) as Box<dyn LineTransport>)
             }),
+            ConnectorRole::Master,
             timeout,
         );
         (client, captured, starts)
@@ -889,7 +909,7 @@ mod rooms_tests {
 
         assert_eq!(client.create_room("req-a", "demo").unwrap(), "room-1");
         client
-            .join_room("room-1", ConnectorRole::Master, JoinRuntime::Grok, "sess-1")
+            .join_room("room-1", JoinRuntime::Grok, "sess-1")
             .unwrap();
         assert_eq!(
             client
@@ -1023,6 +1043,44 @@ mod rooms_tests {
     }
 
     #[test]
+    fn repeated_timeouts_replace_the_connector() {
+        let slow = || {
+            Behavior::DelayThen(
+                Duration::from_millis(900),
+                Box::new(Behavior::OkValue(json!({}))),
+            )
+        };
+        let (mut client, _, starts) = open_client(
+            vec![
+                slow(),
+                slow(),
+                Behavior::OkValue(json!({ "room": { "id": "fresh" } })),
+            ],
+            Duration::from_secs(5),
+        );
+        client.ack("room", "warm-up").unwrap_or_default();
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        client.timeout = Duration::from_millis(100);
+        for _ in 0..2 {
+            assert_eq!(client.ack("room", "m").unwrap_err(), RoomsError::Timeout);
+        }
+        client.timeout = Duration::from_secs(5);
+        assert_eq!(client.create_room("r", "n").unwrap(), "fresh");
+        assert_eq!(starts.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_request_from_the_connector_is_not_taken_as_the_reply() {
+        let (mut client, _, _) = open_client(
+            vec![Behavior::RequestWithSameId(
+                json!({ "room": { "id": "real" } }),
+            )],
+            Duration::from_secs(5),
+        );
+        assert_eq!(client.create_room("r", "n").unwrap(), "real");
+    }
+
+    #[test]
     fn process_exit_returns_error_and_next_call_restarts_once() {
         let (mut client, _, starts) = open_client(
             vec![
@@ -1140,20 +1198,10 @@ mod rooms_tests {
             .create_room(&format!("live-req-1-{run}"), "onetho-rooms-live")
             .expect("create_room");
         master
-            .join_room(
-                &room_id,
-                ConnectorRole::Master,
-                JoinRuntime::Grok,
-                "master-sess",
-            )
+            .join_room(&room_id, JoinRuntime::Grok, "master-sess")
             .expect("master join");
         slave
-            .join_room(
-                &room_id,
-                ConnectorRole::Slave,
-                JoinRuntime::Grok,
-                "slave-sess",
-            )
+            .join_room(&room_id, JoinRuntime::Grok, "slave-sess")
             .expect("slave join");
 
         let notice_id = master
