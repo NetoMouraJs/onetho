@@ -55,6 +55,17 @@ fn restore(app: &AppHandle, state: &OrchestratorState) {
         core.set_store(path);
         core.restore();
     }
+    // Asks the OpenAgentLink launcher, so it stays off this thread.
+    #[cfg(windows)]
+    if let Ok(profile) = crate::paths::profile_data_dir(app) {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            if let Some(rooms) = crate::openagentlink_workers::try_attach(&profile) {
+                core.set_worker_rooms(rooms);
+                core.restore_worker_rooms();
+            }
+        });
+    }
     let handle = app.clone();
     core.set_observer(Arc::new(move |snapshot: Value| {
         let _ = handle.emit(JOBS_EVENT, snapshot);

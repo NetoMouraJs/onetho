@@ -60,6 +60,8 @@ mod openagentlink_hub;
 mod openagentlink_rooms;
 mod openagentlink_setup;
 mod openagentlink_terminal;
+#[cfg(windows)]
+mod openagentlink_workers;
 pub mod orchestrator;
 pub mod orchestrator_core;
 mod orchestrator_shell_host;

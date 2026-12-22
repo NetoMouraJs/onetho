@@ -64,6 +64,10 @@ pub(crate) async fn openagentlink_terminal_setup(
     }
 }
 
+/// Worker rooms reuse the terminal connector resolution (node + packaged bridge).
+#[cfg(windows)]
+pub(crate) use windows::{connector_script, resolve_node};
+
 #[cfg(windows)]
 mod windows {
     use super::*;
@@ -98,14 +102,7 @@ mod windows {
                 );
             }
             let bridge = connector_script(&config.launcher_path, &diagnosis.launcher.connector)?;
-            let current_dir = std::env::current_dir()
-                .map_err(|_| "Could not resolve the working directory for Node.js.")?;
-            let node = which::which_in(
-                "node.exe",
-                Some(crate::cli_resolver::rebuilt_path()),
-                current_dir,
-            )
-            .map_err(|_| "Node.js is required to launch the OpenAgentLink connector.")?;
+            let node = resolve_node()?;
             let mut args = Array::new();
             args.push(bridge.to_string_lossy().as_ref());
             args.push(config.state_root.to_string_lossy().as_ref());
@@ -132,8 +129,22 @@ mod windows {
         }
     }
 
+    pub(crate) fn resolve_node() -> Result<PathBuf, String> {
+        let current_dir = std::env::current_dir()
+            .map_err(|_| "Could not resolve the working directory for Node.js.")?;
+        which::which_in(
+            "node.exe",
+            Some(crate::cli_resolver::rebuilt_path()),
+            current_dir,
+        )
+        .map_err(|_| "Node.js is required to launch the OpenAgentLink connector.".into())
+    }
+
     /// Resolves the connector inside the OpenAgentLink installation next to the launcher.
-    fn connector_script(launcher_path: &Path, relative: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn connector_script(
+        launcher_path: &Path,
+        relative: &Path,
+    ) -> Result<PathBuf, String> {
         if relative.as_os_str().is_empty()
             || !relative
                 .components()

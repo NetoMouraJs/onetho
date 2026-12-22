@@ -85,6 +85,48 @@ next Grok launch removes the managed entry. Restart existing terminals to
 apply changes. The connector uses the installed OAL package and the Hub
 profile's Windows-protected credentials.
 
+## Worker rooms
+
+`oc_send` can store each message in an OpenAgentLink room before delivering it to the
+worker, so a restart does not lose unconfirmed traffic. This uses a **separate Hub**
+for workers only: add a `workers` key to the same `openagentlink.json` (kept when
+Preferences saves known fields):
+
+```json
+{
+  "launcherPath": "C:/Tools/OpenAgentLink/OpenAgentLink.ps1",
+  "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink",
+  "topology": "off",
+  "workers": {
+    "enabled": false,
+    "stateRoot": "C:/ProgramData/OwnerCode/OpenAgentLink-Workers"
+  }
+}
+```
+
+`workers.enabled` defaults to off. When off or absent, `oc_send` behaves exactly as
+before and the response has no `room` field. When on, `stateRoot` must be absolute and
+different from the main Hub folder; the main `topology` (including `off`) does not
+apply. Diagnose for the connector uses the network (`LanHost`) profile against that
+workers folder.
+
+On success the `oc_send` response includes `"room": "stored"`. If the Hub or connector
+fails, the message still goes through the in-memory inbox and the response includes
+`"room": "unavailable"`. After a Hub/connector failure, publishes fail fast for 30
+seconds so `oc_send` stays responsive. Messages above 100,000 characters are not
+published and follow the same fallback.
+
+Confirmation runs only after the worker has received the turn: a worker that fails to start
+leaves its messages in the room, and they come back with the next restart. With rooms on, messages
+that waited together reach the worker as one turn. After a restart, Onetho puts the
+messages that were never delivered back in each job's inbox, without starting workers.
+If the Hub is not up yet, it tries again every minute for an hour. A room the Hub no
+longer accepts is replaced by a new one with the next message.
+
+Onetho reads the `workers` key when it starts, so a change needs a restart. The Hub for
+workers is set up and started by hand for now, with the `LanHost` topology: the `Local`
+profile refuses these messages. Worker rooms are Windows only.
+
 ## Job report
 
 Enable **OpenAgentLink** in **Preferences → Features → Agents** for the active profile.
