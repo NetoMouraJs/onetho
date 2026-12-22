@@ -952,6 +952,9 @@ struct Job {
     hook_pending: Vec<InboxItem>,
     /// Messages sent to Codex with `turn/steer`, by request id, until it accepts or refuses them.
     steering: Vec<(i64, Vec<InboxItem>)>,
+    /// How many messages at the front of the inbox were put back there. The next one put back is
+    /// newer than those and older than the rest.
+    returned: usize,
     /// Grok session that registered with this token. Only that session receives messages.
     hook_session: Option<String>,
     /// Claude settings file for this process. Deleted when the process ends.
@@ -1226,6 +1229,7 @@ impl Job {
             hook_token: None,
             hook_pending: Vec::new(),
             steering: Vec::new(),
+            returned: 0,
             hook_session: None,
             hook_settings: None,
             routing: None,
@@ -1259,10 +1263,10 @@ impl Job {
 
     /// What the worker gets next, with the room ids it carries. `batch` joins everything waiting.
     fn take_inbox(&mut self, batch: bool) -> Option<(String, Vec<String>)> {
-        let first = self.inbox.pop_front()?;
+        let first = self.next_waiting()?;
         let mut text = first.text;
         let mut ids: Vec<String> = first.room_message_id.into_iter().collect();
-        while let Some(next) = batch.then(|| self.inbox.pop_front()).flatten() {
+        while let Some(next) = batch.then(|| self.next_waiting()).flatten() {
             text.push_str("\n\n");
             text.push_str(&next.text);
             ids.extend(next.room_message_id);
@@ -1290,13 +1294,25 @@ impl Job {
         true
     }
 
+    fn next_waiting(&mut self) -> Option<InboxItem> {
+        self.returned = self.returned.saturating_sub(1);
+        self.inbox.pop_front()
+    }
+
+    /// Returns messages the worker did not take to where they were: ahead of anything sent since.
+    fn put_back(&mut self, items: Vec<InboxItem>) {
+        for item in items {
+            let at = self.returned.min(self.inbox.len());
+            self.inbox.insert(at, item);
+            self.returned = at + 1;
+        }
+    }
+
     /// Puts back, in order, what was on its way to a process that is ending.
     fn take_back_in_flight(&mut self) {
         let mut items = std::mem::take(&mut self.hook_pending);
         items.extend(self.steering.drain(..).flat_map(|(_, items)| items));
-        for item in items.into_iter().rev() {
-            self.inbox.push_front(item);
-        }
+        self.put_back(items);
     }
 
     fn teardown(&mut self) {
@@ -2593,7 +2609,7 @@ impl Core {
             if next > HOOK_BATCH_CHARS {
                 break;
             }
-            let item = job.inbox.pop_front().expect("front");
+            let item = job.next_waiting().expect("front");
             used = next;
             taken.push(item);
         }
@@ -2620,11 +2636,9 @@ impl Core {
             else {
                 return;
             };
+            // Empty when the process ended first and took them back. A turn that ended normally
+            // waited for its hook, so the worker has them.
             if job.hook_pending.is_empty() {
-                return;
-            }
-            if job.status != STATUS_RUNNING {
-                job.take_back_in_flight();
                 return;
             }
             let ids: Vec<String> = job
@@ -2641,10 +2655,32 @@ impl Core {
 
     /// The hook reply was not written. The messages return to the front of the inbox, in order.
     pub fn hook_undelivered(&self, token: &str) {
-        let mut inner = guard(&self.inner);
-        let holds = |job: &&mut Job| job.hook_token.as_deref() == Some(token);
-        if let Some(job) = inner.jobs.values_mut().find(holds) {
+        let job_id = {
+            let mut inner = guard(&self.inner);
+            let holds = |job: &&mut Job| job.hook_token.as_deref() == Some(token);
+            let Some(job) = inner.jobs.values_mut().find(holds) else {
+                return;
+            };
             job.take_back_in_flight();
+            job.id.clone()
+        };
+        self.start_what_waits(&job_id);
+    }
+
+    /// Starts the next turn for messages put back after the last one ended, since nothing else
+    /// would. A worker that is still busy, or that failed, keeps them waiting.
+    fn start_what_waits(&self, job_id: &str) {
+        let message = match guard(&self.inner).jobs.get_mut(job_id) {
+            Some(job) if job.status == STATUS_DONE => job.inbox.pop_back(),
+            _ => None,
+        };
+        let Some(message) = message else {
+            return;
+        };
+        if self.deliver_message(job_id, message.clone()).is_err() {
+            if let Some(job) = guard(&self.inner).jobs.get_mut(job_id) {
+                job.inbox.push_back(message);
+            }
         }
     }
 
@@ -2716,6 +2752,7 @@ impl Core {
             };
             if let (Some((_, _, id)), Some(job)) = (&staged, inner.jobs.get_mut(job_id)) {
                 let items = job.inbox.drain(..).collect();
+                job.returned = 0;
                 job.steering.push((*id, items));
             }
             self.notify(&inner);
@@ -2735,7 +2772,6 @@ impl Core {
     /// does when the turn ended first. False when the request was not one of ours.
     fn codex_steer_answered(&self, job_id: &str, id: i64, accepted: bool) -> bool {
         let mut delivered = Vec::new();
-        let mut next_turn = None;
         {
             let mut inner = guard(&self.inner);
             let Some(job) = inner.jobs.get_mut(job_id) else {
@@ -2749,21 +2785,13 @@ impl Core {
                 delivered.extend(items.into_iter().filter_map(|item| item.room_message_id));
                 job.room_unacked.extend(delivered.iter().cloned());
             } else {
-                job.inbox.extend(items);
-                // The turn is over, so nothing else would start these.
-                if job.status == STATUS_DONE {
-                    next_turn = job.inbox.pop_back();
-                }
+                job.put_back(items);
             }
             self.notify(&inner);
         }
         self.room_messages_delivered(job_id, &delivered);
-        if let Some(message) = next_turn {
-            if self.deliver_message(job_id, message.clone()).is_err() {
-                if let Some(job) = guard(&self.inner).jobs.get_mut(job_id) {
-                    job.inbox.push_back(message);
-                }
-            }
+        if !accepted {
+            self.start_what_waits(job_id);
         }
         true
     }
@@ -4325,6 +4353,7 @@ impl Core {
                 hook_token: None,
                 hook_pending: Vec::new(),
                 steering: Vec::new(),
+                returned: 0,
                 hook_session: None,
                 hook_settings: None,
                 routing: None,
@@ -4885,6 +4914,7 @@ impl Core {
                 job.status = STATUS_QUEUED.to_string();
             } else if matches!(job.agent.as_str(), "cursor" | "grok") && status != STATUS_DONE {
                 // Dropped messages are confirmed too, or a restart would bring them back.
+                job.returned = 0;
                 let dropped = job.inbox.drain(..).filter_map(|item| item.room_message_id);
                 job.room_unacked.extend(dropped);
                 owes_room = !job.room_unacked.is_empty();
@@ -6496,6 +6526,7 @@ fn dispatch_tool(
                             hook_token: None,
                             hook_pending: Vec::new(),
                             steering: Vec::new(),
+                            returned: 0,
                             hook_session: None,
                             hook_settings: None,
                             routing: routing_at_start.clone(),
@@ -6921,6 +6952,7 @@ mod restart_tests {
             hook_token: None,
             hook_pending: Vec::new(),
             steering: Vec::new(),
+            returned: 0,
             hook_session: None,
             hook_settings: None,
             routing: None,
@@ -9220,6 +9252,57 @@ mod lifecycle_tests {
         wait_until("confirmed", || guard(&rooms.acked).len() == 1);
         kill_tree(&mut child);
         let _ = child.wait();
+    }
+
+    #[test]
+    fn refused_messages_stay_ahead_of_newer_ones() {
+        let (mut child, stdin) = holding_stdin();
+        let (core, _, first) = steering_codex(&stdin);
+        core.send_message("job-01", "second".into()).expect("sent");
+        let second = guard(&core.inner).jobs["job-01"].steering[1].0;
+        if let Some(job) = guard(&core.inner).jobs.get_mut("job-01") {
+            job.active_turn_id = None;
+        }
+        core.send_message("job-01", "newer".into()).expect("queued");
+        for id in [first, second] {
+            let refused = json!({ "id": id, "error": { "message": "no turn" } });
+            core.on_codex_message("job-01", &stdin, "", &refused);
+        }
+        assert_eq!(waiting_texts(&core), ["steer me", "second", "newer"]);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_turn_that_ends_during_a_hook_neither_strands_nor_repeats_the_message() {
+        for written in [true, false] {
+            let (mut child, stdin) = holding_stdin();
+            let (core, rooms) = hooked(vec![Job {
+                agent: "claude".into(),
+                stdin: Some(Arc::clone(&stdin)),
+                room_id: Some("room-1".into()),
+                inbox: VecDeque::from([InboxItem {
+                    text: "in flight".into(),
+                    room_message_id: Some("msg-1".into()),
+                }]),
+                ..hooked_job("token-a", &[])
+            }]);
+            let taken = core.collect_for_hook("token-a", Some("main"), false);
+            assert!(taken.unwrap().is_some());
+            core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
+            if written {
+                core.hook_delivered("token-a");
+            } else {
+                core.hook_undelivered("token-a");
+            }
+            // Not written: the message starts a turn of its own.
+            let expected = if written { STATUS_DONE } else { STATUS_RUNNING };
+            assert_eq!(guard(&core.inner).jobs["job-01"].status, expected);
+            assert!(waiting_texts(&core).is_empty());
+            wait_until("confirmed", || guard(&rooms.acked).len() == 1);
+            kill_tree(&mut child);
+            let _ = child.wait();
+        }
     }
 
     #[test]

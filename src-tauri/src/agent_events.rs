@@ -1686,7 +1686,7 @@ fn answer_worker_inbox(
         return;
     }
 
-    if event == "SessionStart" {
+    if event == "SessionStart" && !subagent {
         let status = match core.note_hook_session(token, session.unwrap_or("")) {
             Ok(()) => 200,
             Err(_) => 401,
