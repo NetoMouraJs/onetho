@@ -942,6 +942,9 @@ struct Job {
     room_id: Option<String>,
     /// Room messages already handed to the worker and not yet confirmed there.
     room_unacked: Vec<String>,
+    /// Room messages in an opening turn Codex has not been sent yet: it goes out only once the
+    /// thread is open. Not saved, so a start that fails leaves them in the room.
+    room_opening: Vec<String>,
     /// Why this worker ran on the agent it ran on, recorded only when one side was actually
     /// running out — so the board stays quiet when the choice carried no signal.
     routing: Option<Value>,
@@ -1196,6 +1199,7 @@ impl Job {
                         .collect()
                 })
                 .unwrap_or_default(),
+            room_opening: Vec::new(),
             routing: None,
             awaiting_steer: false,
             next_request_id: 10,
@@ -1245,6 +1249,7 @@ impl Job {
         }
         self.room_id = Some(room_id.to_string());
         self.room_unacked.clear();
+        self.room_opening.clear();
         for item in &mut self.inbox {
             item.room_message_id = None;
         }
@@ -2440,7 +2445,8 @@ impl Core {
                 .inbox
                 .iter()
                 .filter_map(|item| item.room_message_id.clone());
-            waiting.chain(job.room_unacked.iter().cloned()).collect()
+            let handed = job.room_unacked.iter().chain(&job.room_opening).cloned();
+            waiting.chain(handed).collect()
         };
         let Some((room_id, mut known)) = guard(&self.inner)
             .jobs
@@ -2479,6 +2485,19 @@ impl Core {
             self.persist();
             self.confirm_room_messages(job_id);
         }
+    }
+
+    /// Codex was sent its opening turn, so the room messages in it are delivered now.
+    fn opening_turn_sent(&self, job_id: &str) {
+        let sent = match guard(&self.inner).jobs.get_mut(job_id) {
+            Some(job) => {
+                let sent = std::mem::take(&mut job.room_opening);
+                job.room_unacked.extend(sent.iter().cloned());
+                sent
+            }
+            None => return,
+        };
+        self.room_messages_delivered(job_id, &sent);
     }
 
     /// The worker never got these. They stay in the room and come back with the next restart.
@@ -2664,6 +2683,7 @@ impl Core {
             }
         });
         if owed.is_some() {
+            self.persist();
             self.confirm_room_messages(job_id);
         } else {
             thread::spawn(move || rooms.acknowledge(&stored.room_id, &stored.message_id));
@@ -3430,11 +3450,16 @@ impl Core {
                 job.take_inbox(batch)
             };
             let mut room_ids = Vec::new();
+            job.room_opening.clear();
             let first_turn = with_budget(
                 match waiting {
                     Some((queued, ids)) => {
-                        job.room_unacked.extend(ids.iter().cloned());
-                        room_ids = ids;
+                        if job.agent == "codex" {
+                            job.room_opening = ids;
+                        } else {
+                            job.room_unacked.extend(ids.iter().cloned());
+                            room_ids = ids;
+                        }
                         queued
                     }
                     None => first_turn_for(&sets, job, profile.instructions.as_deref()),
@@ -3556,8 +3581,11 @@ impl Core {
             self.notify(&inner);
         }
 
-        runtime.open(self, &stdin, &opening);
-        self.room_messages_delivered(job_id, &room_ids);
+        // A write that fails here means the process is gone; the reader below settles the job.
+        match runtime.open(self, &stdin, &opening) {
+            Ok(()) => self.room_messages_delivered(job_id, &room_ids),
+            Err(_) => self.room_messages_undelivered(job_id, &room_ids),
+        }
 
         self.arm_watchdog(job_id);
 
@@ -3890,6 +3918,7 @@ impl Core {
                 inbox: VecDeque::new(),
                 room_id: None,
                 room_unacked: Vec::new(),
+                room_opening: Vec::new(),
                 routing: None,
                 awaiting_steer: false,
                 next_request_id: 10,
@@ -4052,7 +4081,7 @@ impl Core {
                     self.notify(&inner);
                     policy
                 };
-                let _ = send_rpc(
+                let sent = send_rpc(
                     stdin,
                     &json!({
                         "id": 3,
@@ -4064,6 +4093,9 @@ impl Core {
                         )
                     }),
                 );
+                if sent.is_ok() {
+                    self.opening_turn_sent(job_id);
+                }
             }
             return;
         }
@@ -4419,6 +4451,7 @@ impl Core {
             }
             job.status = status.to_string();
             job.pending = None;
+            job.room_opening.clear();
             if !text.trim().is_empty() {
                 job.report = text.trim().to_string();
             }
@@ -4501,9 +4534,6 @@ impl Core {
                 }
             }
         }
-        if owes_room {
-            self.confirm_room_messages(job_id);
-        }
         if let Some((stdin, request, room_ids)) = staged {
             if announce {
                 self.arm_watchdog(job_id);
@@ -4516,6 +4546,9 @@ impl Core {
             self.room_messages_delivered(job_id, &room_ids);
         }
         self.persist();
+        if owes_room {
+            self.confirm_room_messages(job_id);
+        }
         self.signal.notify_all();
         self.drain_queue();
     }
@@ -6012,6 +6045,7 @@ fn dispatch_tool(
                             inbox: VecDeque::new(),
                             room_id: None,
                             room_unacked: Vec::new(),
+                            room_opening: Vec::new(),
                             routing: routing_at_start.clone(),
                             awaiting_steer: false,
                             next_request_id: 10,
@@ -6411,6 +6445,7 @@ mod restart_tests {
             inbox: VecDeque::new(),
             room_id: None,
             room_unacked: Vec::new(),
+            room_opening: Vec::new(),
             routing: None,
             awaiting_steer: false,
             next_request_id: 10,
@@ -7941,7 +7976,9 @@ mod lifecycle_tests {
             "boom".into(),
             true,
         );
-        thread::sleep(Duration::from_millis(50));
+        wait_until("the dropped message is confirmed", || {
+            !guard(&rooms.acked).is_empty()
+        });
         let acked = guard(&rooms.acked);
         assert!(
             acked
@@ -8051,7 +8088,9 @@ mod lifecycle_tests {
         }]);
         core.set_worker_rooms(rooms);
         core.restore_worker_rooms();
-        thread::sleep(Duration::from_millis(80));
+        wait_until("the room is read", || {
+            guard(&core.inner).jobs["job-01"].inbox.len() == 2
+        });
         let inbox: Vec<_> = guard(&core.inner).jobs["job-01"]
             .inbox
             .iter()
@@ -8295,6 +8334,76 @@ mod lifecycle_tests {
         core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
         assert!(guard(&core.inner).jobs["job-01"].room_unacked.is_empty());
         assert!(guard(&rooms.acked).is_empty());
+    }
+
+    /// A Codex job revived with one room message in its opening turn, before the thread is open.
+    fn opening_codex(stdin: &Arc<Mutex<ChildStdin>>) -> (Core, Arc<FakeRooms>) {
+        linked_rooms(vec![Job {
+            agent: "codex".into(),
+            stdin: Some(Arc::clone(stdin)),
+            thread_id: Some("thread-1".into()),
+            room_id: Some("room-1".into()),
+            room_opening: vec!["msg-1".into()],
+            ..job("job-01", "p", STATUS_RUNNING)
+        }])
+    }
+
+    #[test]
+    fn codex_confirms_its_opening_messages_once_the_turn_is_sent() {
+        let (mut child, stdin) = holding_stdin();
+        let (core, rooms) = opening_codex(&stdin);
+        let opened = json!({ "id": 2, "result": { "thread": { "id": "thread-1" } } });
+        core.on_codex_message("job-01", &stdin, "hello", &opened);
+        wait_until("confirmed", || guard(&rooms.acked).len() == 1);
+        assert!(guard(&core.inner).jobs["job-01"].room_opening.is_empty());
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_codex_worker_that_fails_to_open_leaves_its_messages_in_the_room() {
+        let (mut child, stdin) = holding_stdin();
+        let (core, rooms) = opening_codex(&stdin);
+        guard(&rooms.pending).insert(
+            "room-1".into(),
+            vec![RoomItem {
+                id: "msg-1".into(),
+                text: "kept".into(),
+            }],
+        );
+        assert!(core.restore_job_room(rooms.as_ref(), "job-01"));
+        assert!(waiting_texts(&core).is_empty(), "still on its way");
+        let refused = json!({ "id": 2, "error": { "message": "no such thread" } });
+        core.on_codex_message("job-01", &stdin, "hello", &refused);
+        {
+            let inner = guard(&core.inner);
+            assert_eq!(inner.jobs["job-01"].status, STATUS_FAILED);
+            assert!(inner.jobs["job-01"].room_unacked.is_empty());
+        }
+        assert!(guard(&rooms.acked).is_empty());
+        assert!(core.restore_job_room(rooms.as_ref(), "job-01"));
+        assert_eq!(waiting_texts(&core), ["kept"]);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn what_is_owed_to_a_room_is_saved_before_it_is_confirmed() {
+        let path = std::env::temp_dir().join(format!("onetho-owed-{}.json", nanoid::nanoid!()));
+        let (core, rooms) = linked_rooms(vec![Job {
+            room_id: Some("room-1".into()),
+            ..job("job-01", "p", STATUS_DONE)
+        }]);
+        *guard(&rooms.ack_ok) = false;
+        *guard(&core.store) = Some(path.clone());
+        let stored = Published {
+            room_id: "room-1".into(),
+            message_id: "msg-1".into(),
+        };
+        core.discard_room_message(rooms.clone(), "job-01", stored);
+        let saved = std::fs::read_to_string(&path).expect("saved");
+        let _ = std::fs::remove_file(&path);
+        assert!(saved.contains("msg-1"), "{saved}");
     }
 }
 

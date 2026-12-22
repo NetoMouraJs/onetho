@@ -116,7 +116,8 @@ fails, the message still goes through the in-memory inbox and the response inclu
 seconds so `oc_send` stays responsive. Messages above 100,000 characters are not
 published and follow the same fallback.
 
-Confirmation runs only after the worker has received the turn. With rooms on, messages
+Confirmation runs only after the worker has received the turn: a worker that fails to start
+leaves its messages in the room, and they come back with the next restart. With rooms on, messages
 that waited together reach the worker as one turn. After a restart, Onetho puts the
 messages that were never delivered back in each job's inbox, without starting workers.
 If the Hub is not up yet, it tries again every minute for an hour. A room the Hub no

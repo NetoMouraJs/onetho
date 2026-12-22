@@ -179,7 +179,13 @@ impl WorkerRooms for WorkerRoomsBridge {
         if self.in_cooldown() {
             return Err("worker rooms cooling down after a hub failure".into());
         }
-        let read = self.slave().read(room_id).map_err(|e| self.map_error(e))?;
+        let read = match self.slave().read(room_id) {
+            // Nothing will ever come back from it; the next send opens a new room.
+            Err(RoomsError::HubRejected { code, .. }) if room_is_gone(&code) => {
+                return Ok(Vec::new())
+            }
+            read => read.map_err(|error| self.map_error(error))?,
+        };
         Ok(read
             .messages
             .into_iter()
@@ -458,7 +464,7 @@ mod tests {
     fn hub(name: &str, arguments: &Value) -> Value {
         match name {
             "create_room" => json!({ "ok": true, "value": { "room": { "id": "fresh" } } }),
-            "send_message" if arguments["roomId"] == "gone" => {
+            "send_message" | "read_messages" if arguments["roomId"] == "gone" => {
                 json!({ "ok": false, "code": "room_not_found", "message": "x", "retryable": false })
             }
             "send_message" => json!({ "ok": true, "value": { "message": { "id": "m-1" } } }),
@@ -502,6 +508,12 @@ mod tests {
             .publish(Some("kept"), "job-1", "codex", "req-2", "hi")
             .unwrap();
         assert_eq!(sent.room_id, "kept");
+    }
+
+    #[test]
+    fn a_room_that_is_gone_has_nothing_pending() {
+        let (bridge, _) = bridge(Arc::new(SystemClock), hub);
+        assert!(bridge.pending("gone").unwrap().is_empty());
     }
 
     #[test]

@@ -258,16 +258,20 @@ impl WorkerRuntime {
         }
     }
 
-    pub fn open(self, core: &Core, stdin: &Arc<Mutex<ChildStdin>>, opening: &WorkerOpening<'_>) {
+    /// Codex gets the prompt later, once its thread is open; the others get it here.
+    pub fn open(
+        self,
+        core: &Core,
+        stdin: &Arc<Mutex<ChildStdin>>,
+        opening: &WorkerOpening<'_>,
+    ) -> Result<(), String> {
         match self {
             #[cfg(test)]
-            Self::Fixture => {}
-            Self::Cursor | Self::Grok => {}
-            Self::Claude => {
-                let _ = send_rpc(stdin, &claude_turn(opening.prompt));
-            }
+            Self::Fixture => Ok(()),
+            Self::Cursor | Self::Grok => Ok(()),
+            Self::Claude => send_rpc(stdin, &claude_turn(opening.prompt)),
             Self::Codex => {
-                let _ = send_rpc(
+                send_rpc(
                     stdin,
                     &json!({
                         "id": 1,
@@ -277,8 +281,8 @@ impl WorkerRuntime {
                             "capabilities": { "experimentalApi": true }
                         },
                     }),
-                );
-                let _ = send_rpc(stdin, &json!({ "method": "initialized" }));
+                )?;
+                send_rpc(stdin, &json!({ "method": "initialized" }))?;
                 let (method, mut params) = match opening.resume_thread {
                     Some(thread_id) => (
                         "thread/resume",
@@ -306,10 +310,10 @@ impl WorkerRuntime {
                 };
                 let plugins = guard(&core.inner).worker_disabled_plugins.clone();
                 disable_plugins(&mut params, &plugins);
-                let _ = send_rpc(
+                send_rpc(
                     stdin,
                     &json!({ "id": 2, "method": method, "params": params }),
-                );
+                )
             }
         }
     }
