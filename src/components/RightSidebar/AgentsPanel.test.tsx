@@ -9,6 +9,7 @@ import {
   orchestratorClearFinished,
   type OrchestratorJob,
   orchestratorJobs,
+  orchestratorReply,
   orchestratorRestart,
   type OrchestratorSnapshot,
 } from '../../lib/tauri/orchestrator'
@@ -23,6 +24,7 @@ vi.mock('../../lib/tauri/orchestrator', () => ({
   listenOrchestratorJobs: vi.fn(async () => () => {}),
   orchestratorCancelJob: vi.fn(async () => ({})),
   orchestratorAnswer: vi.fn(async () => ({ answered: 'ok', decision: 'accept' })),
+  orchestratorReply: vi.fn(async () => ({ answered: 'job-2' })),
   orchestratorClearFinished: vi.fn(async () => ({ removed: ['job-2'] })),
   orchestratorRestart: vi.fn(async () => ({})),
 }))
@@ -163,6 +165,35 @@ describe('AgentsPanel', () => {
     fireEvent.click(within(runningCard!).getByRole('button', { name: 'Stop' }))
     await act(async () => {})
     expect(orchestratorCancelJob).toHaveBeenCalledWith('job-1')
+  })
+
+  it('shows a question and sends the reply', async () => {
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([
+        job({
+          id: 'job-2',
+          spec: 'Write the tests',
+          status: 'blocked',
+          pendingApproval: {
+            kind: 'question',
+            questionId: 'q-1',
+            question: 'Which folder should I use?',
+            askedAtMs: Date.now(),
+          },
+        }),
+      ]),
+    )
+    render(<AgentsPanel />)
+    expect(await screen.findByText('Which folder should I use?')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Approve once' })).toBeNull()
+    const send = screen.getByRole('button', { name: 'Send answer' })
+    expect(send).toHaveProperty('disabled', true)
+    fireEvent.change(screen.getByPlaceholderText('Write the answer'), {
+      target: { value: 'the second one' },
+    })
+    fireEvent.click(send)
+    await act(async () => {})
+    expect(orchestratorReply).toHaveBeenCalledWith('job-2', 'the second one')
   })
 
   it('hides approval buttons when capabilities.answer is false', async () => {

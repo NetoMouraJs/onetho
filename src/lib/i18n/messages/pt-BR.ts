@@ -2993,6 +2993,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.askIn': 'em {path}',
   'orchestrator.askHint':
     'Recusar deixa ele seguir por outro caminho. Abortar encerra o turno dele.',
+  'orchestrator.questionPlaceholder': 'Escreva a resposta',
+  'orchestrator.questionSend': 'Enviar resposta',
   'orchestrator.answerAccept': 'Aprovar uma vez',
   'orchestrator.answerAcceptTitle': 'Libera só isto; na próxima ele pergunta de novo',
   'orchestrator.answerSession': 'Aprovar pela sessão',

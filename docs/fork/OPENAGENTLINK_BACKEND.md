@@ -153,7 +153,27 @@ with the planner name, the job id and the state.
 Grok reads hooks only from its own folder, so while rooms are on Onetho keeps
 `hooks/onetho-worker.json` under `GROK_HOME`, or `~/.grok` when that is unset. It holds no token,
 and in sessions Onetho did not start the hook exits at once. Turn rooms off and start Onetho once
-to remove it, for example before uninstalling. With rooms off, workers start exactly as before.
+to remove it, for example before uninstalling. With rooms off, workers still start
+without those hooks. Claude and a writable Grok still receive a job token, because
+they use it to ask.
+
+## Worker questions
+
+A worker that cannot continue without a decision asks the planner and stays
+blocked until the answer arrives. The question does not go through a room. The
+answer does, when rooms are on, and is confirmed only after the worker has it.
+
+- **Codex** calls `ask_orchestrator`, given on `thread/start`. `thread/resume`
+  does not send the tool again; the conversation keeps it.
+- **Claude and a writable Grok** run `worker-ask` in the foreground. The command
+  waits up to nine minutes, then asks to be run again with no question. Without
+  a question it waits for the open one, or collects an answer already given.
+- **A read-only Grok** ends the turn with the question in its final message.
+
+`oc_send` or `oc_steer` to that job is the answer. `oc_answer` stays for
+approvals. One question may be open, up to 8,000 characters. Time spent waiting
+does not count toward the job timeout. After 30 minutes with no answer, the
+worker is told to decide and say so in its report.
 
 ## Job report
 

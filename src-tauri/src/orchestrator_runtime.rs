@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use super::STATUS_DONE;
 use super::{
     claude_worker_args, disable_plugins, guard, send_rpc, stage_rpc, stage_turn_start,
-    thread_resume_params, thread_start_params, Core, Inner, Job, STATUS_RUNNING,
+    thread_resume_params, thread_start_params, with_question_tool, Core, Inner, Job,
+    STATUS_RUNNING,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -298,14 +299,14 @@ impl WorkerRuntime {
                     ),
                     None => (
                         "thread/start",
-                        thread_start_params(
+                        with_question_tool(thread_start_params(
                             opening.cwd,
                             opening.approval_policy,
                             opening.sandbox,
                             opening.web_search,
                             opening.model,
                             opening.effort,
-                        ),
+                        )),
                     ),
                 };
                 let plugins = guard(&core.inner).worker_disabled_plugins.clone();

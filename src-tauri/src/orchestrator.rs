@@ -565,6 +565,16 @@ pub fn orchestrator_answer(
     state.core.answer(&job_id, &decision)
 }
 
+/// Answers a worker's question. Approvals stay on `orchestrator_answer`.
+#[tauri::command]
+pub fn orchestrator_reply(
+    state: tauri::State<'_, OrchestratorState>,
+    job_id: String,
+    text: String,
+) -> Result<Value, String> {
+    state.core.reply_question(&job_id, &text)
+}
+
 #[tauri::command]
 pub fn orchestrator_job_diff(
     state: tauri::State<'_, OrchestratorState>,

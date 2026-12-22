@@ -24,6 +24,7 @@ import {
   type OrchestratorDecision,
   type OrchestratorJob,
   orchestratorJobDiff,
+  orchestratorReply,
 } from '../../lib/tauri'
 import { isLightTheme, useAppliedTheme } from '../../lib/themes'
 import {
@@ -178,6 +179,18 @@ function WorkerView({ job, receivedAt, onClose }: WorkerViewProps) {
     setAnswering(true)
     try {
       await orchestratorAnswer(jobId, decision)
+    } catch (error) {
+      pushToast({ title: t('orchestrator.answerFailed'), body: errorText(error) })
+    } finally {
+      setAnswering(false)
+    }
+  }
+
+  const reply = async (jobId: string, text: string) => {
+    if (answering) return
+    setAnswering(true)
+    try {
+      await orchestratorReply(jobId, text)
     } catch (error) {
       pushToast({ title: t('orchestrator.answerFailed'), body: errorText(error) })
     } finally {
@@ -359,6 +372,7 @@ function WorkerView({ job, receivedAt, onClose }: WorkerViewProps) {
               ask={job.pendingApproval}
               answering={answering}
               onAnswer={(jobId, decision) => void answer(jobId, decision)}
+              onReply={(jobId, text) => void reply(jobId, text)}
               t={t}
             />
           </div>

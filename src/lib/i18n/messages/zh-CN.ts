@@ -2590,6 +2590,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.routingRule': '规则 · {role}',
   'orchestrator.askIn': '在 {path}',
   'orchestrator.askHint': '拒绝让它沿着另一条路径继续。中止则结束它在这里的回合。',
+  'orchestrator.questionPlaceholder': '写下回答',
+  'orchestrator.questionSend': '发送回答',
   'orchestrator.answerAccept': '批准一次',
   'orchestrator.answerAcceptTitle': '让它做这一件事，下次它会再次请求',
   'orchestrator.answerSession': '批准该会议',

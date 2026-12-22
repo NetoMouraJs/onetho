@@ -37,6 +37,7 @@ import {
   type OrchestratorDecision,
   type OrchestratorJob,
   type OrchestratorJobStatus,
+  orchestratorReply,
   orchestratorRestart,
 } from '../../lib/tauri/orchestrator'
 import { sidebarTerminalDisplayName } from '../../lib/terminalFactory'
@@ -434,6 +435,38 @@ type AgentJobRowProps = {
   onOpenBoard: (() => void) | null
 }
 
+type QuestionReplyProps = {
+  question: string
+  sending: boolean
+  onSend: (text: string) => void
+}
+
+function QuestionReply({ question, sending, onSend }: QuestionReplyProps) {
+  const t = useT()
+  const [reply, setReply] = useState('')
+  const text = reply.trim()
+  return (
+    <div className={styles.ask}>
+      <span className={styles.askWhat}>{question}</span>
+      <textarea
+        className={styles.askReply}
+        value={reply}
+        disabled={sending}
+        placeholder={t('orchestrator.questionPlaceholder')}
+        onChange={(event) => setReply(event.target.value)}
+      />
+      <button
+        type="button"
+        className={styles.answerButton}
+        disabled={sending || text.length === 0}
+        onClick={() => onSend(text)}
+      >
+        {t('orchestrator.questionSend')}
+      </button>
+    </div>
+  )
+}
+
 function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
   const t = useT()
   const pushToast = useUiStore((s) => s.pushToast)
@@ -568,7 +601,16 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
             </span>
           )}
         </div>
-        {ask ? (
+        {ask?.kind === 'question' ? (
+          <QuestionReply
+            key={ask.questionId}
+            question={ask.question}
+            sending={acting}
+            onSend={(text) =>
+              void run(() => orchestratorReply(job.id, text), t('orchestrator.answerFailed'))
+            }
+          />
+        ) : ask ? (
           <div className={styles.ask}>
             <span className={styles.askWhat}>
               {t(

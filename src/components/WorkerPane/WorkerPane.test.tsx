@@ -15,6 +15,7 @@ const bridge = vi.hoisted(() => ({
   pushJobs: undefined as ((snapshot: unknown) => void) | undefined,
   cancel: vi.fn(async () => undefined),
   answer: vi.fn(async () => undefined),
+  reply: vi.fn(async () => undefined),
   diff: vi.fn(async () => ''),
 }))
 
@@ -36,15 +37,32 @@ vi.mock('../../lib/tauri', async (importOriginal) => ({
   }),
   orchestratorCancelJob: bridge.cancel,
   orchestratorAnswer: bridge.answer,
+  orchestratorReply: bridge.reply,
   orchestratorJobDiff: bridge.diff,
 }))
 vi.mock('../MarkdownPane/MarkdownRenderer', () => ({
   MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div>,
 }))
 vi.mock('../OrchestratorPane', () => ({
-  ApprovalAsk: ({ ask }: { ask: { command: string | null } }) => (
-    <div data-testid="approval">{ask.command}</div>
-  ),
+  ApprovalAsk: ({
+    ask,
+    job,
+    onReply,
+  }: {
+    ask: { command?: string | null; kind?: string; question?: string }
+    job: { id: string }
+    onReply?: (id: string, text: string) => void
+  }) =>
+    ask.kind === 'question' ? (
+      <div>
+        <p>{ask.question}</p>
+        <button type="button" onClick={() => onReply?.(job.id, 'the second one')}>
+          Send answer
+        </button>
+      </div>
+    ) : (
+      <div data-testid="approval">{ask.command}</div>
+    ),
 }))
 
 import { useProjectsStore } from '../../stores/projectsStore'
@@ -296,6 +314,24 @@ describe('WorkerPane', () => {
       }),
     )
     expect(await screen.findByTestId('approval')).toHaveTextContent('rm -rf dist')
+  })
+
+  it('shows a worker question and sends the reply', async () => {
+    show(
+      job({
+        status: 'blocked',
+        pendingApproval: {
+          kind: 'question',
+          questionId: 'q-1',
+          question: 'Which folder should I use?',
+          askedAtMs: 0,
+        },
+      }),
+    )
+    expect(await screen.findByText('Which folder should I use?')).toBeInTheDocument()
+    expect(screen.queryByTestId('approval')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
+    expect(bridge.reply).toHaveBeenCalledWith('job-03', 'the second one')
   })
 
   it('shows the report, the diff and a way out once the worker is done', async () => {
