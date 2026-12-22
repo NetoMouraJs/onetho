@@ -91,6 +91,7 @@ import {
   type OrchestratorJob,
   orchestratorJobDiff,
   type OrchestratorPendingApproval,
+  orchestratorReply,
   orchestratorRestart,
   type OrchestratorShell,
   orchestratorShellRemove,
@@ -265,17 +266,46 @@ function opensByDefault(run: OrchestratorRun): boolean {
 type BindNode = (id: string, element: HTMLElement | null) => void
 
 type AnswerFn = (id: string, decision: OrchestratorDecision) => void
+type ReplyFn = (id: string, questionId: string, text: string) => void
 
 export type ApprovalAskProps = {
   job: OrchestratorJob
   ask: OrchestratorPendingApproval
   answering: boolean
   onAnswer: AnswerFn
+  onReply?: ReplyFn
   t: TFunction
 }
 
 /** Everything here comes off `pendingApproval`; nothing is inferred when a field is missing. */
-export function ApprovalAsk({ job, ask, answering, onAnswer, t }: ApprovalAskProps) {
+export function ApprovalAsk({ job, ask, answering, onAnswer, onReply, t }: ApprovalAskProps) {
+  const [reply, setReply] = useState('')
+  if (ask.kind === 'question') {
+    const text = reply.trim()
+    return (
+      <div className={styles.ask} onPointerDown={(event) => event.stopPropagation()}>
+        <div className={styles.askHead}>
+          <span>{t('orchestrator.askLabel')}</span>
+        </div>
+        <p className={styles.askWhat}>{ask.question}</p>
+        <textarea
+          className={styles.askReply}
+          value={reply}
+          disabled={answering}
+          placeholder={t('orchestrator.questionPlaceholder')}
+          onChange={(event) => setReply(event.target.value)}
+        />
+        <button
+          type="button"
+          className={styles.askAction}
+          disabled={answering || text.length === 0}
+          onClick={() => onReply?.(job.id, ask.questionId, text)}
+        >
+          {t('orchestrator.questionSend')}
+        </button>
+      </div>
+    )
+  }
   const elsewhere = ask.cwd && ask.cwd !== job.cwd ? ask.cwd : null
   const canAnswer = canAnswerJob(job)
 
@@ -342,6 +372,7 @@ type WorkerNodeProps = {
   shortcuts: readonly OrchestratorShortcut[]
   onSelect: (id: string) => void
   onAnswer: AnswerFn
+  onReply: ReplyFn
   onStop: (id: string) => void
   onShortcut: (job: OrchestratorJob, shortcut: OrchestratorShortcut) => void
   onContextMenu: WorkerMenuFn
@@ -358,6 +389,7 @@ function WorkerNode({
   shortcuts,
   onSelect,
   onAnswer,
+  onReply,
   onStop,
   onShortcut,
   onContextMenu,
@@ -518,10 +550,14 @@ function WorkerNode({
 
       {job.status === 'blocked' && job.pendingApproval && (
         <ApprovalAsk
+          key={
+            job.pendingApproval.kind === 'question' ? job.pendingApproval.questionId : 'approval'
+          }
           job={job}
           ask={job.pendingApproval}
           answering={answering}
           onAnswer={onAnswer}
+          onReply={onReply}
           t={t}
         />
       )}
@@ -1331,6 +1367,25 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     }
   }
 
+  const reply = async (jobId: string, questionId: string, text: string) => {
+    if (answering.has(jobId)) return
+    setAnswering((prev) => new Set(prev).add(jobId))
+    try {
+      await orchestratorReply(jobId, questionId, text)
+    } catch (error) {
+      pushToast({
+        title: t('orchestrator.answerFailed'),
+        body: error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      setAnswering((prev) => {
+        const next = new Set(prev)
+        next.delete(jobId)
+        return next
+      })
+    }
+  }
+
   const stopJob = async (jobId: string) => {
     try {
       await orchestratorCancelJob(jobId)
@@ -1829,6 +1884,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                           shortcuts={plannerAliveFor(job) ? shortcuts : []}
                           onSelect={(id) => setInspecting({ kind: 'worker', id })}
                           onAnswer={(id, decision) => void answer(id, decision)}
+                          onReply={(id, questionId, text) => void reply(id, questionId, text)}
                           onStop={(id) => void stopJob(id)}
                           onShortcut={(job, shortcut) => void sendShortcut(job, shortcut)}
                           onContextMenu={openWorkerMenu}

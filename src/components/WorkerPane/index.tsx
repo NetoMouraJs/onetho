@@ -24,6 +24,7 @@ import {
   type OrchestratorDecision,
   type OrchestratorJob,
   orchestratorJobDiff,
+  orchestratorReply,
 } from '../../lib/tauri'
 import { isLightTheme, useAppliedTheme } from '../../lib/themes'
 import {
@@ -178,6 +179,18 @@ function WorkerView({ job, receivedAt, onClose }: WorkerViewProps) {
     setAnswering(true)
     try {
       await orchestratorAnswer(jobId, decision)
+    } catch (error) {
+      pushToast({ title: t('orchestrator.answerFailed'), body: errorText(error) })
+    } finally {
+      setAnswering(false)
+    }
+  }
+
+  const reply = async (jobId: string, questionId: string, text: string) => {
+    if (answering) return
+    setAnswering(true)
+    try {
+      await orchestratorReply(jobId, questionId, text)
     } catch (error) {
       pushToast({ title: t('orchestrator.answerFailed'), body: errorText(error) })
     } finally {
@@ -355,10 +368,16 @@ function WorkerView({ job, receivedAt, onClose }: WorkerViewProps) {
         {job.status === 'blocked' && job.pendingApproval ? (
           <div className={styles.askSlot}>
             <ApprovalAsk
+              key={
+                job.pendingApproval.kind === 'question'
+                  ? job.pendingApproval.questionId
+                  : 'approval'
+              }
               job={job}
               ask={job.pendingApproval}
               answering={answering}
               onAnswer={(jobId, decision) => void answer(jobId, decision)}
+              onReply={(jobId, questionId, text) => void reply(jobId, questionId, text)}
               t={t}
             />
           </div>

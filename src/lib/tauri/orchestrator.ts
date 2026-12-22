@@ -20,7 +20,7 @@ export type OrchestratorJobStatus =
   // failure.
   | 'blocked'
 
-export type OrchestratorApprovalKind = 'command' | 'fileChange'
+export type OrchestratorApprovalKind = 'command' | 'fileChange' | 'question'
 
 export type OrchestratorOalLink = {
   roomId: string
@@ -175,14 +175,21 @@ export function openAgentLinkHubStop(): Promise<OpenAgentLinkHubStatus> {
 }
 
 /** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
-export type OrchestratorPendingApproval = {
-  rpcId: string | number
-  kind: OrchestratorApprovalKind
-  command: string | null
-  cwd: string | null
-  reason: string | null
-  askedAtMs: number
-}
+export type OrchestratorPendingApproval =
+  | {
+      rpcId: string | number
+      kind: 'command' | 'fileChange'
+      command: string | null
+      cwd: string | null
+      reason: string | null
+      askedAtMs: number
+    }
+  | {
+      kind: 'question'
+      questionId: string
+      question: string
+      askedAtMs: number
+    }
 
 export type OrchestratorDecision = 'accept' | 'acceptForSession' | 'decline' | 'abort'
 
@@ -469,6 +476,15 @@ export async function orchestratorAnswer(
   decision: OrchestratorDecision,
 ): Promise<OrchestratorAnswer> {
   return invoke<OrchestratorAnswer>('orchestrator_answer', { jobId, decision })
+}
+
+/** Answers that question, and no later one. Approvals stay on `orchestratorAnswer`. */
+export async function orchestratorReply(
+  jobId: string,
+  questionId: string,
+  text: string,
+): Promise<unknown> {
+  return invoke('orchestrator_reply', { jobId, questionId, text })
 }
 
 /** `steer` bends the turn already running; without it the message becomes the worker's next turn. */

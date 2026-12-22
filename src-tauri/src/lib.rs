@@ -88,6 +88,7 @@ mod scheduler;
 mod secure_store;
 mod session_watcher;
 mod statusline_bridge;
+mod worker_ask;
 mod worker_hook;
 mod worker_wait;
 // The handoff it reports goes over D-Bus, which only the Linux build links (zbus).
@@ -162,6 +163,10 @@ pub fn run() {
     }
     // A planner runs this in the background; it exits when one of that planner's jobs settles.
     if let Some(code) = worker_wait::run_if_requested() {
+        std::process::exit(code);
+    }
+    // A Claude or Grok worker runs this in the foreground and waits for the answer.
+    if let Some(code) = worker_ask::run_if_requested() {
         std::process::exit(code);
     }
 
@@ -405,6 +410,7 @@ pub fn run() {
             orchestrator::orchestrator_restart,
             orchestrator::open_orchestration_window,
             orchestrator::orchestrator_answer,
+            orchestrator::orchestrator_reply,
             orchestrator::orchestrator_job_diff,
             orchestrator::orchestrator_job_activity,
             orchestrator::orchestrator_cancel_job,

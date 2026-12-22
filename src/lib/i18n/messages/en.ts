@@ -2946,6 +2946,8 @@ export const en = {
   'orchestrator.askIn': 'in {path}',
   'orchestrator.askHint':
     'Declining lets it carry on down another path. Aborting ends its turn here.',
+  'orchestrator.questionPlaceholder': 'Write the answer',
+  'orchestrator.questionSend': 'Send answer',
   'orchestrator.answerAccept': 'Approve once',
   'orchestrator.answerAcceptTitle': 'Lets it do this one thing, and it asks again next time',
   'orchestrator.answerSession': 'Approve for the session',

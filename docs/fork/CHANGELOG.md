@@ -10,6 +10,11 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- A worker that cannot continue without a decision can ask the planner, wait, and
+  carry on in the same turn. Codex asks with `ask_orchestrator`; Claude and a
+  writable Grok use `worker-ask`. The planner answers with `oc_send`, and the
+  board shows the question with a reply field
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
 - A Claude or Grok planner can run the `worker-wait` command from `oc_delegate` in the
   background and be woken when one of its jobs finishes or blocks, without staying in
   `oc_check`. Other planners get a toast in Onetho. The command prints only job ids and
