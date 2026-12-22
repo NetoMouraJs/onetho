@@ -1516,6 +1516,7 @@ impl Inner {
         for id in stale {
             self.planners.remove(&id);
             self.planner_seen.remove(&id);
+            self.wait_tokens.remove(&id);
         }
     }
 }
@@ -2563,7 +2564,12 @@ impl Core {
         let deadline = Instant::now() + slice;
         let mut inner = guard(&self.inner);
         loop {
-            if !inner.unread_jobs(&planner).is_empty() {
+            let jobs = inner.unread_jobs(&planner);
+            if !jobs.is_empty() {
+                // With no worker left, nothing else can end while it waits.
+                if inner.busy_for(Some(&planner)) == 0 {
+                    return Ok(PlannerWait::News(jobs));
+                }
                 drop(inner);
                 std::thread::sleep(gather);
                 inner = guard(&self.inner);
@@ -9724,7 +9730,15 @@ mod wait_tests {
             wait(&core, &token),
             PlannerWait::News(vec![("job-01".into(), STATUS_DONE.into())])
         );
-        assert!(started.elapsed() < SLICE);
+        // Nothing else is running, so there is nothing to gather.
+        assert!(started.elapsed() < GATHER);
+    }
+
+    #[test]
+    fn a_pruned_planner_loses_its_wait_token() {
+        let (core, token) = armed(Vec::new());
+        guard(&core.inner).prune_planners(now_ms() + PLANNER_STALE_MS * 2);
+        assert!(core.planner_for_wait(&token).is_none());
     }
 
     #[test]
