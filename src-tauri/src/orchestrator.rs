@@ -43,6 +43,13 @@ impl OrchestratorState {
     }
 }
 
+fn grok_home() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("GROK_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(custom));
+    }
+    dirs_next::home_dir().map(|home| home.join(".grok"))
+}
+
 // Cheap enough for app start, unlike resolving the launchers: settings applied at load need it.
 fn restore(app: &AppHandle, state: &OrchestratorState) {
     if state.restored.swap(true, Ordering::SeqCst) {
@@ -55,6 +62,13 @@ fn restore(app: &AppHandle, state: &OrchestratorState) {
         core.set_store(path);
         core.restore();
     }
+    // Rooms are not linked yet, so this also removes the Grok hook file an earlier run left behind.
+    // The listener adds its port when it binds.
+    core.set_worker_hooks(
+        crate::agent_events::listener_port(),
+        std::env::current_exe().ok(),
+        grok_home(),
+    );
     // Asks the OpenAgentLink launcher, so it stays off this thread.
     #[cfg(windows)]
     if let Ok(profile) = crate::paths::profile_data_dir(app) {

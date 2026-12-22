@@ -945,6 +945,20 @@ struct Job {
     /// Room messages in an opening turn Codex has not been sent yet: it goes out only once the
     /// thread is open. Not saved, so a start that fails leaves them in the room.
     room_opening: Vec<String>,
+    /// Hook token for this worker process, valid until `teardown`. Memory only: never written to
+    /// the job record.
+    hook_token: Option<String>,
+    /// Messages taken by a hook and not yet written back to it.
+    hook_pending: Vec<InboxItem>,
+    /// Messages sent to Codex with `turn/steer`, by request id, until it accepts or refuses them.
+    steering: Vec<(i64, Vec<InboxItem>)>,
+    /// How many messages at the front of the inbox were put back there. The next one put back is
+    /// newer than those and older than the rest.
+    returned: usize,
+    /// Grok session that registered with this token. Only that session receives messages.
+    hook_session: Option<String>,
+    /// Claude settings file for this process. Deleted when the process ends.
+    hook_settings: Option<PathBuf>,
     /// Why this worker ran on the agent it ran on, recorded only when one side was actually
     /// running out — so the board stays quiet when the choice carried no signal.
     routing: Option<Value>,
@@ -1031,6 +1045,10 @@ impl Job {
     }
 
     fn snapshot(&self) -> Value {
+        self.snapshot_for(false)
+    }
+
+    fn snapshot_for(&self, rooms_linked: bool) -> Value {
         let elapsed = match (self.started_at, self.ended_at) {
             (Some(start), Some(end)) => Some(end.saturating_sub(start) as f64 / 1000.0),
             (Some(start), None) => Some(now_ms().saturating_sub(start) as f64 / 1000.0),
@@ -1064,8 +1082,16 @@ impl Job {
             "supersededBy": self.superseded_by,
             "hasDiff": self.diff.is_some(),
             "summary": tail(if self.report.is_empty() { &self.reply } else { &self.report }, 1200),
-            "capabilities": self.capabilities().to_json(),
+            "capabilities": self.capabilities_for(rooms_linked).to_json(),
         })
+    }
+
+    fn capabilities_for(&self, rooms_linked: bool) -> JobCapabilities {
+        let mut caps = self.capabilities();
+        if rooms_linked && self.agent == "grok" {
+            caps.steer = self.status == STATUS_RUNNING;
+        }
+        caps
     }
 
     fn record(&self) -> Value {
@@ -1200,6 +1226,12 @@ impl Job {
                 })
                 .unwrap_or_default(),
             room_opening: Vec::new(),
+            hook_token: None,
+            hook_pending: Vec::new(),
+            steering: Vec::new(),
+            returned: 0,
+            hook_session: None,
+            hook_settings: None,
             routing: None,
             awaiting_steer: false,
             next_request_id: 10,
@@ -1231,10 +1263,10 @@ impl Job {
 
     /// What the worker gets next, with the room ids it carries. `batch` joins everything waiting.
     fn take_inbox(&mut self, batch: bool) -> Option<(String, Vec<String>)> {
-        let first = self.inbox.pop_front()?;
+        let first = self.next_waiting()?;
         let mut text = first.text;
         let mut ids: Vec<String> = first.room_message_id.into_iter().collect();
-        while let Some(next) = batch.then(|| self.inbox.pop_front()).flatten() {
+        while let Some(next) = batch.then(|| self.next_waiting()).flatten() {
             text.push_str("\n\n");
             text.push_str(&next.text);
             ids.extend(next.room_message_id);
@@ -1250,13 +1282,46 @@ impl Job {
         self.room_id = Some(room_id.to_string());
         self.room_unacked.clear();
         self.room_opening.clear();
-        for item in &mut self.inbox {
+        let steering = self.steering.iter_mut().flat_map(|(_, items)| items);
+        for item in self
+            .inbox
+            .iter_mut()
+            .chain(&mut self.hook_pending)
+            .chain(steering)
+        {
             item.room_message_id = None;
         }
         true
     }
 
+    fn next_waiting(&mut self) -> Option<InboxItem> {
+        self.returned = self.returned.saturating_sub(1);
+        self.inbox.pop_front()
+    }
+
+    /// Returns messages the worker did not take to where they were: ahead of anything sent since.
+    fn put_back(&mut self, items: Vec<InboxItem>) {
+        for item in items {
+            let at = self.returned.min(self.inbox.len());
+            self.inbox.insert(at, item);
+            self.returned = at + 1;
+        }
+    }
+
+    /// Puts back, in order, what was on its way to a process that is ending.
+    fn take_back_in_flight(&mut self) {
+        let mut items = std::mem::take(&mut self.hook_pending);
+        items.extend(self.steering.drain(..).flat_map(|(_, items)| items));
+        self.put_back(items);
+    }
+
     fn teardown(&mut self) {
+        self.hook_token = None;
+        self.hook_session = None;
+        self.take_back_in_flight();
+        if let Some(settings) = self.hook_settings.take() {
+            thread::spawn(move || std::fs::remove_file(settings));
+        }
         if let Some(child) = self.child.take() {
             // Detached because callers hold the orchestrator lock and taskkill is not instant.
             thread::spawn(move || {
@@ -1341,7 +1406,7 @@ impl Inner {
             .order
             .iter()
             .filter_map(|id| self.jobs.get(id))
-            .map(Job::snapshot)
+            .map(|job| job.snapshot_for(self.rooms_linked))
             .collect();
         let planners: Vec<Value> = self
             .planners
@@ -1472,6 +1537,8 @@ pub struct Core {
     /// Held while a message is stored and queued, and while a restart reads a room, so both see
     /// the same messages. Taken before `inner`, never while holding it.
     room_order: Arc<Mutex<()>>,
+    /// Port, executable and Grok home for mid-turn hooks. Set by the app; absent in tests until asked.
+    worker_hook: Arc<Mutex<WorkerHookHost>>,
     inner: Arc<Mutex<Inner>>,
     signal: Arc<Condvar>,
     /// One launcher per worker backend (`"codex"`, `"claude"`, ...), keyed by `Launcher::kind`, so
@@ -1519,9 +1586,27 @@ impl Default for Core {
             activity: Arc::default(),
             worker_rooms: Arc::default(),
             room_order: Arc::default(),
+            worker_hook: Arc::default(),
         }
     }
 }
+
+/// What the app tells the core about the hook listener. Empty until the app sets it.
+#[derive(Clone, Default)]
+struct WorkerHookHost {
+    port: Option<u16>,
+    exe: Option<PathBuf>,
+    grok_home: Option<PathBuf>,
+}
+
+/// The hook token is unknown or no longer valid.
+#[derive(Debug)]
+pub struct HookRefused;
+
+const HOOK_BATCH_CHARS: usize = 8_000;
+const HOOK_PORT_ENV: &str = "ONETHO_WORKER_HOOK_PORT";
+const HOOK_TOKEN_ENV: &str = "ONETHO_WORKER_HOOK_TOKEN";
+const GROK_HOOK_FILE: &str = "onetho-worker.json";
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
@@ -2403,6 +2488,312 @@ impl Core {
     pub fn set_worker_rooms(&self, rooms: Arc<dyn WorkerRooms>) {
         *guard(&self.worker_rooms) = Some(rooms);
         guard(&self.inner).rooms_linked = true;
+        self.sync_grok_hook_file();
+    }
+
+    /// Listener port, this executable and the Grok home. The core does not look them up itself.
+    pub fn set_worker_hooks(
+        &self,
+        port: Option<u16>,
+        exe: Option<PathBuf>,
+        grok_home: Option<PathBuf>,
+    ) {
+        {
+            let mut host = guard(&self.worker_hook);
+            if port.is_some() {
+                host.port = port;
+            }
+            if exe.is_some() {
+                host.exe = exe;
+            }
+            if grok_home.is_some() {
+                host.grok_home = grok_home;
+            }
+        }
+        self.sync_grok_hook_file();
+    }
+
+    /// Writes the Grok hook file while rooms are on and removes it otherwise. Touches no other file
+    /// in that folder. The lock is held throughout, so the last caller sees the final setting.
+    fn sync_grok_hook_file(&self) {
+        let host = guard(&self.worker_hook);
+        let Some(home) = &host.grok_home else {
+            return;
+        };
+        let path = home.join("hooks").join(GROK_HOOK_FILE);
+        let linked = guard(&self.inner).rooms_linked;
+        if !linked {
+            let _ = std::fs::remove_file(&path);
+            return;
+        }
+        let Some(exe) = &host.exe else {
+            return;
+        };
+        let body = hook_document(exe, &["SessionStart", "PostToolUse", "PostToolUseFailure"]);
+        if std::fs::read(&path).ok().as_deref() == Some(body.as_bytes()) {
+            return;
+        }
+        let _ = std::fs::create_dir_all(home.join("hooks"));
+        let temp = path.with_extension("json.tmp");
+        let saved = std::fs::write(&temp, body).and_then(|()| std::fs::rename(&temp, &path));
+        if let Err(error) = saved {
+            eprintln!("[orchestrator] Could not write the Grok worker hook: {error}");
+        }
+    }
+
+    /// Registers the Grok session that called `SessionStart` with this token.
+    pub fn note_hook_session(&self, token: &str, session: &str) -> Result<(), HookRefused> {
+        let mut inner = guard(&self.inner);
+        let Some(job) = inner
+            .jobs
+            .values_mut()
+            .find(|job| job.hook_token.as_deref() == Some(token))
+        else {
+            return Err(HookRefused);
+        };
+        if job.agent == "grok" && job.hook_session.is_none() && !session.is_empty() {
+            job.hook_session = Some(session.to_string());
+        }
+        Ok(())
+    }
+
+    /// Test hook: a running job that already holds this token.
+    #[cfg(test)]
+    pub fn arm_hook_token(&self, job_id: &str, agent: &str, token: &str) {
+        let mut inner = guard(&self.inner);
+        let record =
+            json!({ "id": job_id, "agent": agent, "runId": "run-01", "spec": "", "cwd": "" });
+        let mut job = Job::from_record(&record).expect("job");
+        job.status = STATUS_RUNNING.to_string();
+        job.hook_token = Some(token.to_string());
+        inner.order.push(job_id.to_string());
+        inner.jobs.insert(job_id.to_string(), job);
+    }
+
+    /// Collects inbox messages for a hook. The job is found only by the token.
+    pub fn collect_for_hook(
+        &self,
+        token: &str,
+        session: Option<&str>,
+        is_subagent: bool,
+    ) -> Result<Option<String>, HookRefused> {
+        let mut inner = guard(&self.inner);
+        let Some(job) = inner
+            .jobs
+            .values_mut()
+            .find(|job| job.hook_token.as_deref() == Some(token))
+        else {
+            return Err(HookRefused);
+        };
+        // A correction waiting for the interrupt belongs to the next turn, not to the one it stops.
+        if job.status != STATUS_RUNNING
+            || is_subagent
+            || job.awaiting_steer
+            || !job.hook_pending.is_empty()
+        {
+            return Ok(None);
+        }
+        // Agents the worker starts itself inherit its token, so only its own session is answered.
+        let main = match job.agent.as_str() {
+            "grok" => job.hook_session.as_deref(),
+            _ => job.thread_id.as_deref(),
+        };
+        if main.is_none() || session != main {
+            return Ok(None);
+        }
+        let mut taken = Vec::new();
+        let mut used = 0usize;
+        while let Some(front) = job.inbox.front() {
+            let extra = if taken.is_empty() { 0 } else { 2 };
+            let next = used + extra + front.text.chars().count();
+            if next > HOOK_BATCH_CHARS {
+                break;
+            }
+            let item = job.next_waiting().expect("front");
+            used = next;
+            taken.push(item);
+        }
+        if taken.is_empty() {
+            return Ok(None);
+        }
+        let text = taken
+            .iter()
+            .map(|item| item.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        job.hook_pending = taken;
+        Ok(Some(text))
+    }
+
+    /// The hook reply was written. Confirm the room messages it carried.
+    pub fn hook_delivered(&self, token: &str) {
+        let (job_id, ids) = {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner
+                .jobs
+                .values_mut()
+                .find(|job| job.hook_token.as_deref() == Some(token))
+            else {
+                return;
+            };
+            // Empty when the process ended first and took them back. A turn that ended normally
+            // waited for its hook, so the worker has them.
+            if job.hook_pending.is_empty() {
+                return;
+            }
+            let ids: Vec<String> = job
+                .hook_pending
+                .iter()
+                .filter_map(|item| item.room_message_id.clone())
+                .collect();
+            job.hook_pending.clear();
+            job.room_unacked.extend(ids.iter().cloned());
+            (job.id.clone(), ids)
+        };
+        self.room_messages_delivered(&job_id, &ids);
+    }
+
+    /// The hook reply was not written. The messages return to the front of the inbox, in order.
+    pub fn hook_undelivered(&self, token: &str) {
+        let job_id = {
+            let mut inner = guard(&self.inner);
+            let holds = |job: &&mut Job| job.hook_token.as_deref() == Some(token);
+            let Some(job) = inner.jobs.values_mut().find(holds) else {
+                return;
+            };
+            job.take_back_in_flight();
+            job.id.clone()
+        };
+        self.start_what_waits(&job_id);
+    }
+
+    /// Starts the next turn for messages put back after the last one ended, since nothing else
+    /// would. A worker that is still busy, or that failed, keeps them waiting.
+    fn start_what_waits(&self, job_id: &str) {
+        let message = match guard(&self.inner).jobs.get_mut(job_id) {
+            Some(job) if job.status == STATUS_DONE => job.inbox.pop_back(),
+            _ => None,
+        };
+        let Some(message) = message else {
+            return;
+        };
+        if self.deliver_message(job_id, message.clone()).is_err() {
+            if let Some(job) = guard(&self.inner).jobs.get_mut(job_id) {
+                job.inbox.push_back(message);
+            }
+        }
+    }
+
+    fn arm_worker_hook(&self, job_id: &str, extra_args: &[String]) -> Option<ArmedHook> {
+        let (agent, linked) = {
+            let inner = guard(&self.inner);
+            let job = inner.jobs.get(job_id)?;
+            (job.agent.clone(), inner.rooms_linked)
+        };
+        if !linked || (agent != "claude" && agent != "grok") {
+            return None;
+        }
+        if agent == "claude"
+            && extra_args
+                .iter()
+                .any(|arg| arg == "--settings" || arg.starts_with("--settings="))
+        {
+            return None;
+        }
+        let host = guard(&self.worker_hook).clone();
+        let port = host.port?;
+        let token = nanoid::nanoid!(32);
+        let settings = if agent == "claude" {
+            let exe = host.exe?;
+            let path = std::env::temp_dir().join(format!(
+                "onetho-worker-{}-{}.json",
+                job_id,
+                nanoid::nanoid!(8)
+            ));
+            let body = hook_document(&exe, &["PostToolUse", "PostToolUseFailure"]);
+            std::fs::write(&path, body).ok()?;
+            Some(path)
+        } else {
+            None
+        };
+        {
+            let mut inner = guard(&self.inner);
+            let job = inner.jobs.get_mut(job_id)?;
+            job.hook_token = Some(token.clone());
+            job.hook_session = None;
+            job.hook_settings = settings.clone();
+        }
+        Some(ArmedHook {
+            token,
+            port,
+            settings,
+        })
+    }
+
+    /// Sends everything waiting for a Codex worker into the turn it is running. Its answer arrives
+    /// later, in `codex_steer_answered`, so a slow worker holds nobody up.
+    fn steer_codex(&self, job_id: &str, message: InboxItem) -> Result<Value, String> {
+        let (stdin, request, id) = {
+            let mut inner = guard(&self.inner);
+            let job = inner
+                .jobs
+                .get_mut(job_id)
+                .ok_or_else(|| format!("unknown job {job_id}"))?;
+            job.inbox.push_back(message);
+            let waiting = job.inbox.len();
+            let texts: Vec<&str> = job.inbox.iter().map(|item| item.text.as_str()).collect();
+            let text = texts.join("\n\n");
+            let staged = WorkerRuntime::Codex.stage_steer(&mut inner, job_id, text);
+            let staged = match staged {
+                Ok(WorkerSteer::Direct((stdin, request), _)) => {
+                    request["id"].as_i64().map(|id| (stdin, request, id))
+                }
+                _ => None,
+            };
+            if let (Some((_, _, id)), Some(job)) = (&staged, inner.jobs.get_mut(job_id)) {
+                let items = job.inbox.drain(..).collect();
+                job.returned = 0;
+                job.steering.push((*id, items));
+            }
+            self.notify(&inner);
+            match staged {
+                Some(staged) => staged,
+                None => return Ok(json!({ "queued": job_id, "waiting": waiting })),
+            }
+        };
+        if send_rpc(&stdin, &request).is_err() {
+            self.codex_steer_answered(job_id, id, false);
+            return Ok(json!({ "queued": job_id }));
+        }
+        Ok(json!({ "sent": job_id }))
+    }
+
+    /// Confirms the messages Codex took, or keeps for the next turn the ones it refused, which it
+    /// does when the turn ended first. False when the request was not one of ours.
+    fn codex_steer_answered(&self, job_id: &str, id: i64, accepted: bool) -> bool {
+        let mut delivered = Vec::new();
+        {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get_mut(job_id) else {
+                return false;
+            };
+            let Some(at) = job.steering.iter().position(|(request, _)| *request == id) else {
+                return false;
+            };
+            let (_, items) = job.steering.remove(at);
+            if accepted {
+                delivered.extend(items.into_iter().filter_map(|item| item.room_message_id));
+                job.room_unacked.extend(delivered.iter().cloned());
+            } else {
+                job.put_back(items);
+            }
+            self.notify(&inner);
+        }
+        self.room_messages_delivered(job_id, &delivered);
+        if !accepted {
+            self.start_what_waits(job_id);
+        }
+        true
     }
 
     fn worker_rooms(&self) -> Option<Arc<dyn WorkerRooms>> {
@@ -2445,7 +2836,17 @@ impl Core {
                 .inbox
                 .iter()
                 .filter_map(|item| item.room_message_id.clone());
-            let handed = job.room_unacked.iter().chain(&job.room_opening).cloned();
+            let handed = job
+                .room_unacked
+                .iter()
+                .chain(&job.room_opening)
+                .cloned()
+                .chain(
+                    job.hook_pending
+                        .iter()
+                        .chain(job.steering.iter().flat_map(|(_, items)| items))
+                        .filter_map(|item| item.room_message_id.clone()),
+                );
             waiting.chain(handed).collect()
         };
         let Some((room_id, mut known)) = guard(&self.inner)
@@ -2604,6 +3005,16 @@ impl Core {
             .thread_id
             .clone()
             .ok_or_else(|| format!("job {job_id} has no thread"))?;
+        // With rooms, a Codex turn in flight takes the message now instead of waiting for the end.
+        if inner.rooms_linked
+            && job.agent == "codex"
+            && job.status == STATUS_RUNNING
+            && job.active_turn_id.is_some()
+            && job.stdin.is_some()
+        {
+            drop(inner);
+            return self.steer_codex(job_id, message);
+        }
         // Waiting beats both alternatives: refusing would make the lead babysit the worker,
         // and steering would bend the turn already in flight instead of adding to it.
         if !job.settled() {
@@ -3528,6 +3939,17 @@ impl Core {
             }
             return;
         }
+        let hook = self.arm_worker_hook(job_id, &profile.extra_args);
+        let grok_env;
+        let opening = if runtime == WorkerRuntime::Grok {
+            grok_env = hook_env(&profile.env, hook.as_ref());
+            WorkerOpening {
+                env: &grok_env,
+                ..opening
+            }
+        } else {
+            opening
+        };
         if runtime == WorkerRuntime::Grok {
             if let Err(error) = self.spawn_grok_worker(job_id, &launcher.program, &opening) {
                 self.room_messages_undelivered(job_id, &room_ids);
@@ -3539,6 +3961,15 @@ impl Core {
         }
 
         let mut command = worker_command(&launcher, runtime, &opening, memory);
+        if runtime == WorkerRuntime::Claude {
+            if let Some(hook) = &hook {
+                if let Some(settings) = &hook.settings {
+                    command.args(["--settings", &settings.to_string_lossy()]);
+                }
+                command.env(HOOK_PORT_ENV, hook.port.to_string());
+                command.env(HOOK_TOKEN_ENV, &hook.token);
+            }
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -3919,6 +4350,12 @@ impl Core {
                 room_id: None,
                 room_unacked: Vec::new(),
                 room_opening: Vec::new(),
+                hook_token: None,
+                hook_pending: Vec::new(),
+                steering: Vec::new(),
+                returned: 0,
+                hook_session: None,
+                hook_settings: None,
                 routing: None,
                 awaiting_steer: false,
                 next_request_id: 10,
@@ -4014,6 +4451,14 @@ impl Core {
         if let (Some(rpc_id), true) = (message.get("id").cloned(), !method.is_empty()) {
             self.on_worker_request(job_id, stdin, &rpc_id, method, &params);
             return;
+        }
+
+        if method.is_empty() {
+            if let Some(id) = message.get("id").and_then(Value::as_i64) {
+                if self.codex_steer_answered(job_id, id, message.get("error").is_none()) {
+                    return;
+                }
+            }
         }
 
         // Codex refused to open the thread or start its first turn, e.g. on a model or effort it
@@ -4469,6 +4914,7 @@ impl Core {
                 job.status = STATUS_QUEUED.to_string();
             } else if matches!(job.agent.as_str(), "cursor" | "grok") && status != STATUS_DONE {
                 // Dropped messages are confirmed too, or a restart would bring them back.
+                job.returned = 0;
                 let dropped = job.inbox.drain(..).filter_map(|item| item.room_message_id);
                 job.room_unacked.extend(dropped);
                 owes_room = !job.room_unacked.is_empty();
@@ -4606,6 +5052,37 @@ fn first_turn_for(sets: &[RuleSet], job: &Job, instructions: Option<&str>) -> St
         Some(instructions) => first_turn_text(&block, &format!("{instructions}\n\n{}", job.spec)),
         None => first_turn_text(&block, &job.spec),
     }
+}
+
+struct ArmedHook {
+    token: String,
+    port: u16,
+    settings: Option<PathBuf>,
+}
+
+fn hook_env(base: &[(String, String)], hook: Option<&ArmedHook>) -> Vec<(String, String)> {
+    let mut env = base.to_vec();
+    if let Some(hook) = hook {
+        env.push((HOOK_PORT_ENV.to_string(), hook.port.to_string()));
+        env.push((HOOK_TOKEN_ENV.to_string(), hook.token.clone()));
+    }
+    env
+}
+
+/// Hooks that run this executable as `worker-hook` on the given events. Claude and Grok read the
+/// same format.
+fn hook_document(exe: &Path, events: &[&str]) -> String {
+    let group = json!([{ "hooks": [{
+        "type": "command",
+        "command": exe.to_string_lossy().replace('\\', "/"),
+        "args": ["worker-hook"],
+        "timeout": 5
+    }] }]);
+    let hooks: Map<String, Value> = events
+        .iter()
+        .map(|event| (event.to_string(), group.clone()))
+        .collect();
+    json!({ "hooks": hooks }).to_string()
 }
 
 /// The command line and environment of a Codex or Claude worker: the launcher's own, the runtime's,
@@ -5346,7 +5823,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_send",
-            "description": "Give a worker more work on its existing thread, keeping everything it already learned. If it is still busy the message waits and starts as its next turn, so you never have to interrupt it or poll for it to be free. Use oc_steer instead when the turn it is running now is going the wrong way.",
+            "description": "Give a worker more work on its existing thread, keeping everything it already learned. If it is still busy the message waits and starts as its next turn, or with worker rooms on reaches it during the current one, so you never have to interrupt it or poll for it to be free. Use oc_steer instead when the turn it is running now is going the wrong way.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -6046,6 +6523,12 @@ fn dispatch_tool(
                             room_id: None,
                             room_unacked: Vec::new(),
                             room_opening: Vec::new(),
+                            hook_token: None,
+                            hook_pending: Vec::new(),
+                            steering: Vec::new(),
+                            returned: 0,
+                            hook_session: None,
+                            hook_settings: None,
                             routing: routing_at_start.clone(),
                             awaiting_steer: false,
                             next_request_id: 10,
@@ -6228,10 +6711,30 @@ fn dispatch_tool(
             let job_id = required_str(arguments, "jobId")?;
             let message = required_str(arguments, "message")?;
             let mut inner = guard(&core.inner);
+            let rooms_linked = inner.rooms_linked;
             let job = inner
                 .jobs
                 .get(&job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
+            if job.agent == "grok" {
+                if !rooms_linked {
+                    return Err(unsupported_capability("steer", "grok", None));
+                }
+                if job.status != STATUS_RUNNING {
+                    return Err(unsupported_capability(
+                        "steer",
+                        "grok",
+                        Some(job.status.as_str()),
+                    ));
+                }
+                let job = inner
+                    .jobs
+                    .get_mut(&job_id)
+                    .ok_or_else(|| format!("unknown job {job_id}"))?;
+                job.inbox.push_front(message.into());
+                core.notify(&inner);
+                return Ok(json!({ "steered": job_id, "delivery": "next tool use" }));
+            }
             job.require_capability("steer", |caps| caps.steer)?;
             let runtime = WorkerRuntime::for_agent(&job.agent)?;
             let steer = runtime.stage_steer(&mut inner, &job_id, message)?;
@@ -6446,6 +6949,12 @@ mod restart_tests {
             room_id: None,
             room_unacked: Vec::new(),
             room_opening: Vec::new(),
+            hook_token: None,
+            hook_pending: Vec::new(),
+            steering: Vec::new(),
+            returned: 0,
+            hook_session: None,
+            hook_settings: None,
             routing: None,
             awaiting_steer: false,
             next_request_id: 10,
@@ -8404,6 +8913,470 @@ mod lifecycle_tests {
         let saved = std::fs::read_to_string(&path).expect("saved");
         let _ = std::fs::remove_file(&path);
         assert!(saved.contains("msg-1"), "{saved}");
+    }
+
+    fn hooked(jobs: Vec<Job>) -> (Core, Arc<FakeRooms>) {
+        let (core, rooms) = linked_rooms(jobs);
+        core.set_worker_hooks(Some(9), Some(PathBuf::from("C:/onetho/alethe.exe")), None);
+        (core, rooms)
+    }
+
+    #[test]
+    fn a_job_token_does_not_collect_another_jobs_messages() {
+        let (core, _) = hooked(vec![
+            Job {
+                thread_id: Some("main".into()),
+                hook_token: Some("token-a".into()),
+                inbox: VecDeque::from([InboxItem {
+                    text: "for a".into(),
+                    room_message_id: None,
+                }]),
+                ..job("job-01", "p", STATUS_RUNNING)
+            },
+            Job {
+                thread_id: Some("main".into()),
+                hook_token: Some("token-b".into()),
+                inbox: VecDeque::from([InboxItem {
+                    text: "for b".into(),
+                    room_message_id: None,
+                }]),
+                ..job("job-02", "p", STATUS_RUNNING)
+            },
+        ]);
+        let delivery = core
+            .collect_for_hook("token-a", Some("main"), false)
+            .expect("token")
+            .expect("message");
+        assert_eq!(delivery, "for a");
+        assert_eq!(waiting_texts_of(&core, "job-02"), ["for b"]);
+    }
+
+    fn waiting_texts_of(core: &Core, job_id: &str) -> Vec<String> {
+        guard(&core.inner).jobs[job_id]
+            .inbox
+            .iter()
+            .map(|item| item.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_hook_token_stops_after_the_end_the_release_and_a_new_start() {
+        let (core, _) = hooked(vec![Job {
+            hook_token: Some("token-old".into()),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.finish("job-01", STATUS_DONE, None, String::new(), true);
+        assert!(core
+            .collect_for_hook("token-old", Some("main"), false)
+            .is_err());
+
+        guard(&core.inner)
+            .jobs
+            .get_mut("job-01")
+            .unwrap()
+            .hook_token = Some("token-release".into());
+        guard(&core.inner).jobs.get_mut("job-01").unwrap().status = STATUS_DONE.into();
+        let _ = dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-01"] })),
+            Some("p"),
+        );
+        assert!(core
+            .collect_for_hook("token-release", Some("main"), false)
+            .is_err());
+
+        guard(&core.inner)
+            .jobs
+            .get_mut("job-01")
+            .unwrap()
+            .hook_token = Some("token-before".into());
+        let armed = core.arm_worker_hook("job-01", &[]).expect("armed");
+        assert_ne!(armed.token, "token-before");
+        assert!(core
+            .collect_for_hook("token-before", Some("main"), false)
+            .is_err());
+        assert!(core
+            .collect_for_hook(&armed.token, Some("main"), false)
+            .is_ok());
+    }
+
+    #[test]
+    fn a_hook_token_is_not_written_to_the_job_record() {
+        let job = Job {
+            hook_token: Some("secret-hook-token".into()),
+            ..job("job-01", "p", STATUS_RUNNING)
+        };
+        let record = job.record().to_string();
+        assert!(!record.contains("secret-hook-token"), "{record}");
+    }
+
+    #[test]
+    fn a_hook_takes_whole_messages_in_order_up_to_eight_thousand_characters() {
+        let (core, _) = hooked(vec![Job {
+            thread_id: Some("main".into()),
+            hook_token: Some("token-a".into()),
+            inbox: VecDeque::from([
+                InboxItem {
+                    text: "a".repeat(10),
+                    room_message_id: None,
+                },
+                InboxItem {
+                    text: "b".repeat(7_990),
+                    room_message_id: None,
+                },
+                InboxItem {
+                    text: "later".into(),
+                    room_message_id: None,
+                },
+            ]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        let delivery = core
+            .collect_for_hook("token-a", Some("main"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery, "a".repeat(10));
+        assert_eq!(waiting_texts(&core).len(), 2);
+
+        let (core, _) = hooked(vec![Job {
+            thread_id: Some("main".into()),
+            hook_token: Some("token-a".into()),
+            inbox: VecDeque::from([InboxItem {
+                text: "x".repeat(8_001),
+                room_message_id: None,
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        assert!(core
+            .collect_for_hook("token-a", Some("main"), false)
+            .unwrap()
+            .is_none());
+        assert_eq!(waiting_texts(&core)[0].chars().count(), 8_001);
+    }
+
+    #[test]
+    fn a_failed_hook_write_puts_the_messages_back_in_order() {
+        let (core, _) = hooked(vec![Job {
+            thread_id: Some("main".into()),
+            hook_token: Some("token-a".into()),
+            inbox: VecDeque::from([
+                InboxItem {
+                    text: "first".into(),
+                    room_message_id: None,
+                },
+                InboxItem {
+                    text: "second".into(),
+                    room_message_id: None,
+                },
+            ]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.collect_for_hook("token-a", Some("main"), false)
+            .unwrap()
+            .unwrap();
+        core.hook_undelivered("token-a");
+        assert_eq!(waiting_texts(&core), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_job_that_ends_during_a_hook_keeps_the_message_once() {
+        let (core, rooms) = hooked(vec![Job {
+            room_id: Some("room-1".into()),
+            thread_id: Some("main".into()),
+            hook_token: Some("token-a".into()),
+            inbox: VecDeque::from([InboxItem {
+                text: "keep me".into(),
+                room_message_id: Some("msg-1".into()),
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        core.collect_for_hook("token-a", Some("main"), false)
+            .unwrap()
+            .unwrap();
+        core.finish("job-01", STATUS_DONE, None, String::new(), true);
+        core.hook_delivered("token-a");
+        assert_eq!(waiting_texts(&core), ["keep me"]);
+        assert!(guard(&rooms.acked).is_empty());
+    }
+
+    #[test]
+    fn a_subagent_hook_receives_no_message() {
+        let (core, _) = hooked(vec![Job {
+            thread_id: Some("main".into()),
+            hook_token: Some("token-a".into()),
+            inbox: VecDeque::from([InboxItem {
+                text: "main only".into(),
+                room_message_id: None,
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        assert!(core
+            .collect_for_hook("token-a", Some("main"), true)
+            .unwrap()
+            .is_none());
+        assert_eq!(waiting_texts(&core), ["main only"]);
+    }
+
+    #[test]
+    fn rooms_off_leave_no_hook_token_argument_or_file() {
+        let dir = std::env::temp_dir().join(format!("onetho-grok-{}", nanoid::nanoid!()));
+        let core = core_with(vec![job("job-01", "p", STATUS_RUNNING)]);
+        core.set_worker_hooks(
+            Some(9),
+            Some(PathBuf::from("C:/onetho/alethe.exe")),
+            Some(dir.clone()),
+        );
+        assert!(core.arm_worker_hook("job-01", &[]).is_none());
+        assert!(!dir.join("hooks").join("onetho-worker.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_grok_hook_file_is_written_once_and_only_that_file_is_removed() {
+        let dir = std::env::temp_dir().join(format!("onetho-grok-{}", nanoid::nanoid!()));
+        std::fs::create_dir_all(dir.join("hooks")).unwrap();
+        let sibling = dir.join("hooks").join("mine.json");
+        std::fs::write(&sibling, "{}").unwrap();
+        let (core, _) = linked_rooms(vec![job("job-01", "p", STATUS_RUNNING)]);
+        core.set_worker_hooks(
+            Some(9),
+            Some(PathBuf::from("C:/onetho/alethe.exe")),
+            Some(dir.clone()),
+        );
+        let path = dir.join("hooks").join("onetho-worker.json");
+        let first = std::fs::read_to_string(&path).unwrap();
+        assert!(first.contains("worker-hook"), "{first}");
+        assert!(first.contains("SessionStart"), "{first}");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        core.set_worker_hooks(Some(9), None, None);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
+        guard(&core.inner).rooms_linked = false;
+        core.sync_grok_hook_file();
+        assert!(!path.exists());
+        assert!(sibling.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grok_steer_follows_the_room_setting() {
+        let core = core_with(vec![Job {
+            agent: "grok".into(),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        let error = dispatch_tool(
+            &core,
+            "oc_steer",
+            &args(json!({ "jobId": "job-01", "message": "now" })),
+            Some("p"),
+        )
+        .expect_err("rooms off");
+        assert!(error.contains("steer is not supported for grok"), "{error}");
+        assert_eq!(
+            core.snapshot()["jobs"][0]["capabilities"]["steer"],
+            json!(false)
+        );
+
+        let (core, _) = linked_rooms(vec![Job {
+            agent: "grok".into(),
+            inbox: VecDeque::from([InboxItem {
+                text: "later".into(),
+                room_message_id: None,
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        let steered = dispatch_tool(
+            &core,
+            "oc_steer",
+            &args(json!({ "jobId": "job-01", "message": "now" })),
+            Some("p"),
+        )
+        .expect("steer");
+        assert_eq!(steered["delivery"], json!("next tool use"));
+        assert_eq!(waiting_texts(&core), ["now", "later"]);
+        assert_eq!(
+            core.snapshot()["jobs"][0]["capabilities"]["steer"],
+            json!(true)
+        );
+    }
+
+    fn steering_codex(stdin: &Arc<Mutex<ChildStdin>>) -> (Core, Arc<FakeRooms>, i64) {
+        let (core, rooms) = linked_rooms(vec![Job {
+            agent: "codex".into(),
+            thread_id: Some("thread-1".into()),
+            active_turn_id: Some("turn-1".into()),
+            stdin: Some(Arc::clone(stdin)),
+            room_id: Some("room-1".into()),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        let sent = core
+            .send_message("job-01", "steer me".into())
+            .expect("sent");
+        assert_eq!(sent["sent"], json!("job-01"), "{sent}");
+        assert!(guard(&rooms.acked).is_empty(), "Codex has not answered yet");
+        let id = guard(&core.inner).jobs["job-01"].steering[0].0;
+        (core, rooms, id)
+    }
+
+    #[test]
+    fn codex_confirms_a_message_it_took_into_its_turn() {
+        let (mut child, stdin) = holding_stdin();
+        let (core, rooms, id) = steering_codex(&stdin);
+        let taken = json!({ "id": id, "result": { "turnId": "turn-1" } });
+        core.on_codex_message("job-01", &stdin, "", &taken);
+        wait_until("confirmed", || guard(&rooms.acked).len() == 1);
+        assert!(waiting_texts(&core).is_empty());
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_message_codex_refused_goes_out_with_the_next_turn() {
+        let refused = |id: i64| json!({ "id": id, "error": { "message": "no turn" } });
+        let (mut child, stdin) = holding_stdin();
+        let (core, rooms, id) = steering_codex(&stdin);
+        core.on_codex_message("job-01", &stdin, "", &refused(id));
+        assert_eq!(waiting_texts(&core), ["steer me"], "the turn still ends");
+        assert!(guard(&rooms.acked).is_empty());
+
+        // The turn ended before the answer: the refusal itself starts the next one.
+        let (core, rooms, id) = steering_codex(&stdin);
+        core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_DONE);
+        core.on_codex_message("job-01", &stdin, "", &refused(id));
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_RUNNING);
+        wait_until("confirmed", || guard(&rooms.acked).len() == 1);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn refused_messages_stay_ahead_of_newer_ones() {
+        let (mut child, stdin) = holding_stdin();
+        let (core, _, first) = steering_codex(&stdin);
+        core.send_message("job-01", "second".into()).expect("sent");
+        let second = guard(&core.inner).jobs["job-01"].steering[1].0;
+        if let Some(job) = guard(&core.inner).jobs.get_mut("job-01") {
+            job.active_turn_id = None;
+        }
+        core.send_message("job-01", "newer".into()).expect("queued");
+        for id in [first, second] {
+            let refused = json!({ "id": id, "error": { "message": "no turn" } });
+            core.on_codex_message("job-01", &stdin, "", &refused);
+        }
+        assert_eq!(waiting_texts(&core), ["steer me", "second", "newer"]);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_turn_that_ends_during_a_hook_neither_strands_nor_repeats_the_message() {
+        for written in [true, false] {
+            let (mut child, stdin) = holding_stdin();
+            let (core, rooms) = hooked(vec![Job {
+                agent: "claude".into(),
+                stdin: Some(Arc::clone(&stdin)),
+                room_id: Some("room-1".into()),
+                inbox: VecDeque::from([InboxItem {
+                    text: "in flight".into(),
+                    room_message_id: Some("msg-1".into()),
+                }]),
+                ..hooked_job("token-a", &[])
+            }]);
+            let taken = core.collect_for_hook("token-a", Some("main"), false);
+            assert!(taken.unwrap().is_some());
+            core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
+            if written {
+                core.hook_delivered("token-a");
+            } else {
+                core.hook_undelivered("token-a");
+            }
+            // Not written: the message starts a turn of its own.
+            let expected = if written { STATUS_DONE } else { STATUS_RUNNING };
+            assert_eq!(guard(&core.inner).jobs["job-01"].status, expected);
+            assert!(waiting_texts(&core).is_empty());
+            wait_until("confirmed", || guard(&rooms.acked).len() == 1);
+            kill_tree(&mut child);
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn a_process_that_ends_gives_back_what_was_on_its_way() {
+        let (mut child, stdin) = holding_stdin();
+        let (core, rooms, _) = steering_codex(&stdin);
+        core.finish("job-01", STATUS_FAILED, None, "gone".into(), true);
+        assert_eq!(waiting_texts(&core), ["steer me"]);
+        assert!(guard(&rooms.acked).is_empty());
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_hook_leaves_a_correction_for_the_turn_after_the_interrupt() {
+        let (core, _) = hooked(vec![Job {
+            agent: "claude".into(),
+            awaiting_steer: true,
+            ..hooked_job("token-a", &["turn around"])
+        }]);
+        let taken = core.collect_for_hook("token-a", Some("main"), false);
+        assert!(taken.unwrap().is_none());
+        assert_eq!(waiting_texts(&core), ["turn around"]);
+    }
+
+    #[test]
+    fn an_agent_started_by_the_worker_gets_nothing() {
+        let (core, _) = hooked(vec![Job {
+            agent: "claude".into(),
+            ..hooked_job("token-a", &["main only"])
+        }]);
+        for session in [None, Some("nested")] {
+            let taken = core.collect_for_hook("token-a", session, false);
+            assert!(taken.unwrap().is_none());
+        }
+        let taken = core.collect_for_hook("token-a", Some("main"), false);
+        assert_eq!(taken.unwrap().as_deref(), Some("main only"));
+    }
+
+    /// A running job whose own session is "main", with these messages waiting.
+    fn hooked_job(token: &str, waiting: &[&str]) -> Job {
+        Job {
+            thread_id: Some("main".into()),
+            hook_token: Some(token.into()),
+            inbox: waiting.iter().map(|text| text.to_string().into()).collect(),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }
+    }
+
+    #[test]
+    fn a_grok_hook_waits_for_the_session_that_registered() {
+        let (core, _) = hooked(vec![Job {
+            agent: "grok".into(),
+            hook_token: Some("token-g".into()),
+            inbox: VecDeque::from([InboxItem {
+                text: "for the main session".into(),
+                room_message_id: None,
+            }]),
+            ..job("job-01", "p", STATUS_RUNNING)
+        }]);
+        assert!(core
+            .collect_for_hook("token-g", Some("main"), false)
+            .unwrap()
+            .is_none());
+        core.note_hook_session("token-g", "main").unwrap();
+        assert!(core
+            .collect_for_hook("token-g", Some("other"), false)
+            .unwrap()
+            .is_none());
+        let delivery = core
+            .collect_for_hook("token-g", Some("main"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(delivery, "for the main session");
     }
 }
 
