@@ -127,6 +127,24 @@ Onetho reads the `workers` key when it starts, so a change needs a restart. The 
 workers is set up and started by hand for now, with the `LanHost` topology: the `Local`
 profile refuses these messages. Worker rooms are Windows only.
 
+With rooms on, a message sent while a worker is busy reaches it during that turn:
+
+- **Claude and Grok** run the `worker-hook` subcommand after each tool. It returns the waiting
+  messages, whole and in order, up to 8,000 characters. A longer message waits for the next
+  turn, with the ones behind it. A worker that uses no more tools gets them when the turn ends.
+- **Codex** receives them through `turn/steer`. When it refuses, because the turn ended first,
+  they start the next turn.
+
+Each worker process gets its own token, kept in memory and refused once the process ends. Only
+the worker's own session is answered: its subagents, and agents it starts itself, get nothing. A
+Claude role that already passes `--settings` keeps the delivery at the end of the turn.
+`oc_steer` also works on Grok: the correction goes ahead of the other waiting messages.
+
+Grok reads hooks only from its own folder, so while rooms are on Onetho keeps
+`hooks/onetho-worker.json` under `GROK_HOME`, or `~/.grok` when that is unset. It holds no token,
+and in sessions Onetho did not start the hook exits at once. Turn rooms off and start Onetho once
+to remove it, for example before uninstalling. With rooms off, workers start exactly as before.
+
 ## Job report
 
 Enable **OpenAgentLink** in **Preferences → Features → Agents** for the active profile.

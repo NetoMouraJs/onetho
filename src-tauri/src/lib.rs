@@ -88,6 +88,7 @@ mod scheduler;
 mod secure_store;
 mod session_watcher;
 mod statusline_bridge;
+mod worker_hook;
 // The handoff it reports goes over D-Bus, which only the Linux build links (zbus).
 #[cfg(target_os = "linux")]
 mod single_instance_probe;
@@ -152,6 +153,10 @@ use tauri::Manager;
 pub fn run() {
     // Claude Code runs this executable as its status line command; it must not start the app.
     if let Some(code) = statusline_bridge::run_if_requested() {
+        std::process::exit(code);
+    }
+    // Claude and Grok call this after a tool; without the worker variables it exits at once.
+    if let Some(code) = worker_hook::run_if_requested() {
         std::process::exit(code);
     }
 
