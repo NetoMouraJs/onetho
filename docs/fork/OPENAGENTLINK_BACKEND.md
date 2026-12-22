@@ -140,6 +140,16 @@ the worker's own session is answered: its subagents, and agents it starts itself
 Claude role that already passes `--settings` keeps the delivery at the end of the turn.
 `oc_steer` also works on Grok: the correction goes ahead of the other waiting messages.
 
+Waking the planner does not depend on worker rooms. For a registered Claude or Grok
+planner, `oc_delegate` also returns a `worker-wait` command, for Bash and for PowerShell. The
+planner runs it in the background; it exits when one of its jobs finishes or blocks, or when
+none is left to wait for, and the planner then calls `oc_check`. Jobs that finish within two
+seconds come together. The command prints job ids and states only, and says so if Onetho closes.
+Its token opens no other route.
+
+Any other planner, such as Codex, is not woken by a command that ends, so Onetho shows a toast
+with the planner name, the job id and the state.
+
 Grok reads hooks only from its own folder, so while rooms are on Onetho keeps
 `hooks/onetho-worker.json` under `GROK_HOME`, or `~/.grok` when that is unset. It holds no token,
 and in sessions Onetho did not start the hook exits at once. Turn rooms off and start Onetho once

@@ -2455,6 +2455,8 @@ export const zhCN: Record<MessageKey, string> = {
   'diff.error.binary': '二进制文件无法作为文本显示',
   'diff.error.tooLarge': '差异过大，无法显示（> 2MB）',
   'diff.error.generic': '无法加载差异',
+  'orchestrator.jobNotice.title': '工作者更新',
+  'orchestrator.jobNotice.line': '{planner}：{id} {status}',
   'orchestrator.addPlannerTitle': '打开另一个代理终端进行协调',
   'orchestrator.attachCodex.actionTitle': '将已有 Codex 会话挂到此看板',
   'orchestrator.attachCodex.title': '挂接 Codex 会话',

@@ -89,6 +89,7 @@ mod secure_store;
 mod session_watcher;
 mod statusline_bridge;
 mod worker_hook;
+mod worker_wait;
 // The handoff it reports goes over D-Bus, which only the Linux build links (zbus).
 #[cfg(target_os = "linux")]
 mod single_instance_probe;
@@ -157,6 +158,10 @@ pub fn run() {
     }
     // Claude and Grok call this after a tool; without the worker variables it exits at once.
     if let Some(code) = worker_hook::run_if_requested() {
+        std::process::exit(code);
+    }
+    // A planner runs this in the background; it exits when one of that planner's jobs settles.
+    if let Some(code) = worker_wait::run_if_requested() {
         std::process::exit(code);
     }
 
