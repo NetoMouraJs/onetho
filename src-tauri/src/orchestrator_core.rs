@@ -1387,6 +1387,8 @@ struct Inner {
     shell_counter: u64,
     cursor_runs: HashMap<String, Arc<CursorRun>>,
     grok_runs: HashMap<String, Arc<GrokRun>>,
+    /// One wait token per planner, created on that planner's first `oc_delegate`. Memory only.
+    wait_tokens: HashMap<String, String>,
 }
 
 const DELIVERY_DONE: &str = "worker_done";
@@ -1449,6 +1451,27 @@ impl Inner {
             .values()
             .filter(|job| job.busy() && visible_to(planner, job.planner_id.as_deref()))
             .count()
+    }
+
+    fn unread_jobs(&self, planner: &str) -> Vec<(String, String)> {
+        let mut seen = HashSet::new();
+        let mut jobs = Vec::new();
+        for delivery in &self.deliveries {
+            if delivery.sent || delivery.planner_id.as_deref() != Some(planner) {
+                continue;
+            }
+            if !seen.insert(delivery.job_id.clone()) {
+                continue;
+            }
+            // The turn that ended is the news, even when the next one has already started.
+            let status = match self.jobs.get(&delivery.job_id) {
+                _ if delivery.kind == DELIVERY_BLOCKED => STATUS_BLOCKED,
+                Some(job) if !job.busy() => job.status.as_str(),
+                _ => STATUS_DONE,
+            };
+            jobs.push((delivery.job_id.clone(), status.to_string()));
+        }
+        jobs
     }
 
     fn enqueue(&mut self, job_id: &str) {
@@ -1602,6 +1625,24 @@ struct WorkerHookHost {
 /// The hook token is unknown or no longer valid.
 #[derive(Debug)]
 pub struct HookRefused;
+
+/// The wait token is unknown.
+#[derive(Debug)]
+pub struct WaitRefused;
+
+/// What one wait slice found. `Idle` means the slice ended with nothing to report, so the
+/// receiver can write a heartbeat and wait again.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PlannerWait {
+    Idle,
+    Nothing,
+    News(Vec<(String, String)>),
+}
+
+/// Nearby finishes are gathered before the wait returns.
+/// The standalone orchestrator test binary compiles this file without the listener that calls it.
+#[allow(dead_code)]
+pub const WAIT_GATHER: Duration = Duration::from_secs(2);
 
 const HOOK_BATCH_CHARS: usize = 8_000;
 const HOOK_PORT_ENV: &str = "ONETHO_WORKER_HOOK_PORT";
@@ -2489,6 +2530,93 @@ impl Core {
         *guard(&self.worker_rooms) = Some(rooms);
         guard(&self.inner).rooms_linked = true;
         self.sync_grok_hook_file();
+    }
+
+    /// The planner that owns this wait token, if the token is still known.
+    #[allow(dead_code)]
+    pub fn planner_for_wait(&self, token: &str) -> Option<String> {
+        guard(&self.inner)
+            .wait_tokens
+            .iter()
+            .find(|(_, known)| known.as_str() == token)
+            .map(|(planner, _)| planner.clone())
+    }
+
+    /// Waits until this planner has unread news, nothing left to wait for, or `slice` ends.
+    /// Does not mark deliveries read: that stays with `oc_check`.
+    #[allow(dead_code)]
+    pub fn wait_for_planner_news(
+        &self,
+        token: &str,
+        slice: Duration,
+    ) -> Result<PlannerWait, WaitRefused> {
+        self.wait_for_planner_news_within(token, slice, WAIT_GATHER)
+    }
+
+    fn wait_for_planner_news_within(
+        &self,
+        token: &str,
+        slice: Duration,
+        gather: Duration,
+    ) -> Result<PlannerWait, WaitRefused> {
+        let planner = self.planner_for_wait(token).ok_or(WaitRefused)?;
+        let deadline = Instant::now() + slice;
+        let mut inner = guard(&self.inner);
+        loop {
+            if !inner.unread_jobs(&planner).is_empty() {
+                drop(inner);
+                std::thread::sleep(gather);
+                inner = guard(&self.inner);
+                let jobs = inner.unread_jobs(&planner);
+                if !jobs.is_empty() {
+                    return Ok(PlannerWait::News(jobs));
+                }
+                // `oc_check` read them meanwhile.
+                continue;
+            }
+            if inner.busy_for(Some(&planner)) == 0 {
+                return Ok(PlannerWait::Nothing);
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(PlannerWait::Idle);
+            };
+            inner = self
+                .signal
+                .wait_timeout(inner, remaining)
+                .map_err(|_| WaitRefused)?
+                .0;
+        }
+    }
+
+    /// The two shell forms of `worker-wait`, when this planner should be woken by that command.
+    fn wait_offer(&self, planner: Option<&str>) -> Option<Value> {
+        let planner = planner?;
+        let (agent, token) = {
+            let inner = guard(&self.inner);
+            let agent = inner.planners.get(planner)?.agent.clone();
+            let token = inner.wait_tokens.get(planner)?.clone();
+            (agent, token)
+        };
+        if agent != "claude" && agent != "grok" {
+            return None;
+        }
+        let host = guard(&self.worker_hook);
+        let port = host.port?;
+        let exe = host.exe.as_ref()?.to_string_lossy().into_owned();
+        let bash_exe = if cfg!(windows) {
+            exe.replace('\\', "/")
+        } else {
+            exe.clone()
+        };
+        Some(json!({
+            "bash": format!("'{}' worker-wait {port} {token}", bash_exe.replace('\'', "'\\''")),
+            // PowerShell neither waits for a windowed program nor shows what it prints, unless its
+            // output goes through a pipe.
+            "powershell": format!(
+                "& '{}' worker-wait {port} {token} | Write-Output",
+                exe.replace('\'', "''")
+            ),
+        }))
     }
 
     /// Listener port, this executable and the Grok home. The core does not look them up itself.
@@ -5670,7 +5798,7 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "oc_delegate",
-            "description": "Hand independent units of work to Codex, Claude, Cursor or Grok workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with oc_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see oc_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe.",
+            "description": "Hand independent units of work to Codex, Claude, Cursor or Grok workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with oc_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see oc_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe. When the response includes wait, run the one for your shell in the background if none is already running, end the turn, and call oc_check when it exits; oc_check with wait still works.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -6399,6 +6527,15 @@ fn dispatch_tool(
             // One delegate call is one run: the batch the lead asked for at one moment. Grouping by
             // it is what lets several rounds of delegation stay apart instead of piling into one list.
             let planner_id = planner.map(ToOwned::to_owned);
+            if let Some(planner_id) = planner_id.as_deref() {
+                let mut inner = guard(&core.inner);
+                if inner.planners.contains_key(planner_id) {
+                    inner
+                        .wait_tokens
+                        .entry(planner_id.to_string())
+                        .or_insert_with(|| nanoid::nanoid!(32));
+                }
+            }
 
             // Resolved here so the refusal happens before anything is created, and so the job
             // records the set's real name rather than whatever spelling the planner used.
@@ -6557,6 +6694,12 @@ fn dispatch_tool(
                 "jobs": created,
                 "next": "call oc_check with wait true"
             });
+            if let Some(wait) = core.wait_offer(planner) {
+                response["wait"] = wait;
+                response["next"] = json!(
+                    "run the wait command for your shell in the background if none is already running, end the turn, and call oc_check when it exits. Run it again while workers are still busy, or after oc_send. oc_check with wait still works"
+                );
+            }
             if let Some((_, run)) = &from_playbook {
                 response["playbook"] = run.summary.clone();
             }
@@ -9434,5 +9577,248 @@ mod attach_codex_tests {
             again.contains("already attached"),
             "unexpected error: {again}"
         );
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::thread;
+
+    const GATHER: Duration = Duration::from_millis(80);
+    const SLICE: Duration = Duration::from_secs(2);
+
+    fn planner(id: &str, agent: &str) -> Planner {
+        Planner {
+            id: id.into(),
+            label: id.into(),
+            agent: agent.into(),
+            cwd: Some("C:/project".into()),
+        }
+    }
+
+    fn sample(id: &str, owner: &str, status: &str) -> Job {
+        Job {
+            id: id.into(),
+            planner_id: Some(owner.into()),
+            status: status.into(),
+            ..restart_tests::finished_job(None, "\"never\"", Some(900_000))
+        }
+    }
+
+    fn armed(jobs: Vec<Job>) -> (Core, String) {
+        let core = Core::default();
+        core.register_planner(planner("planner-a", "claude"));
+        core.register_planner(planner("planner-b", "codex"));
+        {
+            let mut inner = guard(&core.inner);
+            inner
+                .wait_tokens
+                .insert("planner-a".into(), "wait-a".into());
+            for job in jobs {
+                inner.order.push(job.id.clone());
+                inner.jobs.insert(job.id.clone(), job);
+            }
+        }
+        (core, "wait-a".into())
+    }
+
+    fn finish(core: &Core, job_id: &str, status: &str, text: &str) {
+        {
+            let mut inner = guard(&core.inner);
+            if let Some(job) = inner.jobs.get_mut(job_id) {
+                job.status = status.into();
+            }
+            let kind = if status == STATUS_BLOCKED {
+                DELIVERY_BLOCKED
+            } else {
+                DELIVERY_DONE
+            };
+            inner.push_delivery(kind, job_id, Some(status.into()), text.into());
+        }
+        core.signal.notify_all();
+    }
+
+    fn wait(core: &Core, token: &str) -> PlannerWait {
+        core.wait_for_planner_news_within(token, SLICE, GATHER)
+            .expect("known token")
+    }
+
+    #[test]
+    fn a_job_that_ends_wakes_the_wait() {
+        let (core, token) = armed(vec![sample("job-01", "planner-a", STATUS_RUNNING)]);
+        let worker = core.clone();
+        let (ready, started) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            ready.send(()).unwrap();
+            wait(&worker, &token)
+        });
+        started.recv().unwrap();
+        thread::sleep(Duration::from_millis(30));
+        finish(&core, "job-01", STATUS_DONE, "secret report");
+        assert_eq!(
+            handle.join().unwrap(),
+            PlannerWait::News(vec![("job-01".into(), STATUS_DONE.into())])
+        );
+    }
+
+    #[test]
+    fn a_job_that_blocks_wakes_the_wait() {
+        let (core, token) = armed(vec![sample("job-01", "planner-a", STATUS_RUNNING)]);
+        let worker = core.clone();
+        let handle = thread::spawn(move || wait(&worker, &token));
+        thread::sleep(Duration::from_millis(30));
+        finish(&core, "job-01", STATUS_BLOCKED, "question");
+        assert_eq!(
+            handle.join().unwrap(),
+            PlannerWait::News(vec![("job-01".into(), STATUS_BLOCKED.into())])
+        );
+    }
+
+    #[test]
+    fn two_finishes_inside_the_gather_window_come_back_together() {
+        let (core, token) = armed(vec![
+            sample("job-01", "planner-a", STATUS_RUNNING),
+            sample("job-02", "planner-a", STATUS_RUNNING),
+        ]);
+        finish(&core, "job-01", STATUS_DONE, "one");
+        let worker = core.clone();
+        let handle = thread::spawn(move || wait(&worker, &token));
+        thread::sleep(Duration::from_millis(20));
+        finish(&core, "job-02", STATUS_BLOCKED, "two");
+        assert_eq!(
+            handle.join().unwrap(),
+            PlannerWait::News(vec![
+                ("job-01".into(), STATUS_DONE.into()),
+                ("job-02".into(), STATUS_BLOCKED.into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn news_already_read_does_not_end_the_wait_while_another_job_is_busy() {
+        let (core, token) = armed(vec![
+            sample("job-01", "planner-a", STATUS_DONE),
+            sample("job-02", "planner-a", STATUS_RUNNING),
+        ]);
+        finish(&core, "job-01", STATUS_DONE, "already");
+        let mut arguments = Map::new();
+        call_tool(&core, "oc_check", &arguments, Some("planner-a")).expect("check");
+        arguments.clear();
+        let worker = core.clone();
+        let handle = thread::spawn(move || {
+            worker
+                .wait_for_planner_news_within(&token, Duration::from_millis(200), GATHER)
+                .expect("known token")
+        });
+        assert_eq!(handle.join().unwrap(), PlannerWait::Idle);
+    }
+
+    #[test]
+    fn news_from_before_the_wait_ends_it() {
+        let (core, token) = armed(vec![sample("job-01", "planner-a", STATUS_DONE)]);
+        finish(&core, "job-01", STATUS_DONE, "before");
+        let started = Instant::now();
+        assert_eq!(
+            wait(&core, &token),
+            PlannerWait::News(vec![("job-01".into(), STATUS_DONE.into())])
+        );
+        assert!(started.elapsed() < SLICE);
+    }
+
+    #[test]
+    fn a_turn_that_ended_is_news_even_when_the_next_one_started() {
+        let (core, token) = armed(vec![sample("job-01", "planner-a", STATUS_RUNNING)]);
+        finish(&core, "job-01", STATUS_DONE, "first turn");
+        if let Some(job) = guard(&core.inner).jobs.get_mut("job-01") {
+            job.status = STATUS_RUNNING.into();
+        }
+        assert_eq!(
+            wait(&core, &token),
+            PlannerWait::News(vec![("job-01".into(), STATUS_DONE.into())])
+        );
+    }
+
+    #[test]
+    fn nothing_busy_ends_the_wait_at_once() {
+        let (core, token) = armed(vec![sample("job-01", "planner-a", STATUS_DONE)]);
+        let started = Instant::now();
+        assert_eq!(wait(&core, &token), PlannerWait::Nothing);
+        assert!(started.elapsed() < GATHER);
+    }
+
+    #[test]
+    fn another_planners_jobs_do_not_count() {
+        let (core, token) = armed(vec![
+            sample("job-01", "planner-b", STATUS_RUNNING),
+            sample("job-02", "planner-a", STATUS_DONE),
+        ]);
+        finish(&core, "job-01", STATUS_DONE, "other");
+        assert_eq!(wait(&core, &token), PlannerWait::Nothing);
+    }
+
+    #[test]
+    fn an_unknown_wait_token_is_refused() {
+        let (core, _) = armed(Vec::new());
+        assert!(core
+            .wait_for_planner_news_within("nope", SLICE, GATHER)
+            .is_err());
+    }
+
+    #[test]
+    fn oc_check_after_the_wait_still_returns_the_unread_text() {
+        let (core, token) = armed(vec![sample("job-01", "planner-a", STATUS_DONE)]);
+        finish(&core, "job-01", STATUS_DONE, "the report");
+        assert!(matches!(wait(&core, &token), PlannerWait::News(_)));
+        let checked = call_tool(&core, "oc_check", &Map::new(), Some("planner-a")).expect("check");
+        assert_eq!(checked["deliveries"][0]["text"], json!("the report"));
+        assert_eq!(checked["deliveries"][0]["repeat"], json!(false));
+    }
+
+    #[test]
+    fn delegate_offers_wait_only_for_a_claude_or_grok_planner_with_port_and_exe() {
+        let core = Core::default();
+        core.register_planner(planner("planner-a", "claude"));
+        core.register_planner(planner("planner-b", "codex"));
+        core.set_worker_hooks(
+            Some(9123),
+            Some(PathBuf::from(r"C:\Program Files\Al's\alethe.exe")),
+            None,
+        );
+        let mut arguments = Map::new();
+        arguments.insert("tasks".into(), json!(["work"]));
+        arguments.insert("cwd".into(), json!(std::env::temp_dir().to_string_lossy()));
+        let offered =
+            call_tool(&core, "oc_delegate", &arguments, Some("planner-a")).expect("delegated");
+        let token = guard(&core.inner).wait_tokens["planner-a"].clone();
+        #[cfg(windows)]
+        assert_eq!(
+            offered["wait"]["bash"],
+            json!(
+                format!("'C:/Program Files/Al''s/alethe.exe' worker-wait 9123 {token}")
+                    .replace("''", "'\\''")
+            )
+        );
+        assert_eq!(
+            offered["wait"]["powershell"],
+            json!(format!(
+                "& 'C:\\Program Files\\Al''s\\alethe.exe' worker-wait 9123 {token} | Write-Output"
+            ))
+        );
+        assert!(offered["next"]
+            .as_str()
+            .unwrap()
+            .contains("run the wait command"));
+
+        let codex = call_tool(&core, "oc_delegate", &arguments, Some("planner-b")).expect("codex");
+        assert!(codex.get("wait").is_none());
+        assert_eq!(codex["next"], json!("call oc_check with wait true"));
+
+        let bare = Core::default();
+        bare.register_planner(planner("planner-a", "claude"));
+        let missing = call_tool(&bare, "oc_delegate", &arguments, Some("planner-a")).expect("bare");
+        assert!(missing.get("wait").is_none());
+        assert_eq!(missing["next"], json!("call oc_check with wait true"));
     }
 }

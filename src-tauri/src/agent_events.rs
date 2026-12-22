@@ -1,7 +1,7 @@
 // Receives agent hooks and orchestration requests over authenticated local HTTP.
 
 use crate::provider_common::run_blocking;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::OnceLock;
@@ -1595,6 +1595,7 @@ enum HookRoute {
     Hook,
     UsageClaude,
     WorkerInbox,
+    WorkerWait,
 }
 
 fn hook_route(method: &tiny_http::Method, url: &str) -> Result<HookRoute, u16> {
@@ -1609,6 +1610,7 @@ fn hook_route(method: &tiny_http::Method, url: &str) -> Result<HookRoute, u16> {
         "/hook" => Ok(HookRoute::Hook),
         "/usage/claude" => Ok(HookRoute::UsageClaude),
         "/worker-inbox" => Ok(HookRoute::WorkerInbox),
+        "/worker-wait" => Ok(HookRoute::WorkerWait),
         _ => Err(404),
     }
 }
@@ -1622,6 +1624,15 @@ fn job_token(request: &tiny_http::Request) -> Option<String> {
         .filter(|token| !token.is_empty())
 }
 
+fn wait_token(request: &tiny_http::Request) -> Option<String> {
+    request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv("X-Onetho-Wait"))
+        .map(|header| header.value.as_str().to_string())
+        .filter(|token| !token.is_empty())
+}
+
 fn accept_hook_request(request: tiny_http::Request) -> Option<(tiny_http::Request, HookRoute)> {
     let route = match hook_route(request.method(), request.url()) {
         Ok(route) => route,
@@ -1630,11 +1641,11 @@ fn accept_hook_request(request: tiny_http::Request) -> Option<(tiny_http::Reques
             return None;
         }
     };
-    // The general token does not open the worker inbox, and a job token opens no other route.
-    let allowed = if route == HookRoute::WorkerInbox {
-        job_token(&request).is_some()
-    } else {
-        check_token(&request)
+    // The general token opens neither worker route. A job token or a wait token opens only its own.
+    let allowed = match route {
+        HookRoute::WorkerInbox => job_token(&request).is_some(),
+        HookRoute::WorkerWait => wait_token(&request).is_some(),
+        _ => check_token(&request),
     };
     if !allowed {
         let _ = request.respond(tiny_http::Response::empty(401));
@@ -1649,6 +1660,65 @@ fn hook_field<'a>(payload: &'a serde_json::Value, snake: &str, camel: &str) -> O
         .and_then(serde_json::Value::as_str)
         .or_else(|| payload.get(camel).and_then(serde_json::Value::as_str))
         .filter(|value| !value.is_empty())
+}
+
+const WAIT_HEARTBEAT: Duration = Duration::from_secs(15);
+
+/// Holds the wait open, writing a heartbeat until there is news or nothing left to wait for.
+/// The core lock is not held while the connection is written.
+fn answer_worker_wait(
+    core: &crate::orchestrator_core::Core,
+    request: tiny_http::Request,
+    token: &str,
+) {
+    if core.planner_for_wait(token).is_none() {
+        let _ = request.respond(tiny_http::Response::empty(401));
+        return;
+    }
+    let mut writer = request.into_writer();
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n";
+    if writer
+        .write_all(head.as_bytes())
+        .and_then(|()| writer.flush())
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        match core.wait_for_planner_news(token, WAIT_HEARTBEAT) {
+            Err(_) => return,
+            Ok(crate::orchestrator_core::PlannerWait::Idle) => {
+                if writer
+                    .write_all(b"alive\n")
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(crate::orchestrator_core::PlannerWait::Nothing) => {
+                let _ = writer
+                    .write_all(b"Nothing to wait for.\n")
+                    .and_then(|()| writer.flush());
+                return;
+            }
+            Ok(crate::orchestrator_core::PlannerWait::News(jobs)) => {
+                let mut body = String::new();
+                for (id, status) in jobs {
+                    body.push_str(&id);
+                    body.push(' ');
+                    body.push_str(&status);
+                    body.push('\n');
+                }
+                body.push_str("Read the result with oc_check.\n");
+                let _ = writer
+                    .write_all(body.as_bytes())
+                    .and_then(|()| writer.flush());
+                return;
+            }
+        }
+    }
 }
 
 /// Answers one worker hook. The body and the message text are not logged.
@@ -1777,6 +1847,16 @@ pub fn start_listener(app: AppHandle) {
             {
                 eprintln!("[agent_events] failed to read body: {e}");
                 let _ = request.respond(tiny_http::Response::empty(400));
+                continue;
+            }
+
+            if route == HookRoute::WorkerWait {
+                let token = wait_token(&request).unwrap_or_default();
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let state = app.state::<crate::orchestrator::OrchestratorState>();
+                    answer_worker_wait(state.core(), request, &token);
+                });
                 continue;
             }
 
@@ -2220,6 +2300,62 @@ mod tests {
             },
         );
         assert_eq!(status_of(&unknown), 401);
+    }
+
+    #[test]
+    fn the_worker_wait_uses_only_the_wait_token() {
+        let general = super::init_token().to_string();
+        let refused = exchange(
+            &format!(
+                "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nx-alethe-token: {general}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            ),
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&refused), 401);
+
+        let missing = exchange(
+            "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&missing), 401);
+
+        let job = exchange(
+            "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: job-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&job), 401);
+
+        let accepted = exchange(
+            "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Wait: wait-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                let (request, route) = super::accept_hook_request(request).expect("wait token");
+                assert_eq!(route, super::HookRoute::WorkerWait);
+                request.respond(tiny_http::Response::empty(200)).unwrap();
+            },
+        );
+        assert_eq!(status_of(&accepted), 200);
+
+        let other = exchange(
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Wait: wait-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&other), 401);
+
+        let inbox = exchange(
+            "POST /worker-inbox HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Wait: wait-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&inbox), 401);
     }
 
     /// Live run with a real agent, which spends its quota: a message sent while it works must reach

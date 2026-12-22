@@ -2784,6 +2784,8 @@ export const en = {
   'diff.error.binary': 'Binary file cannot be displayed as text',
   'diff.error.tooLarge': 'Diff is too large to display (> 2MB)',
   'diff.error.generic': 'Could not load the diff',
+  'orchestrator.jobNotice.title': 'Worker update',
+  'orchestrator.jobNotice.line': '{planner}: {id} {status}',
   'orchestrator.addPlannerTitle': 'Open another agent terminal to orchestrate from',
   'orchestrator.attachCodex.actionTitle': 'Attach an existing Codex session to this board',
   'orchestrator.attachCodex.title': 'Attach Codex session',

@@ -58,6 +58,7 @@ import { useKeybindings } from './hooks/useKeybindings'
 import { useOpenAgentLinkHubAutoStart } from './hooks/useOpenAgentLinkHubAutoStart'
 import { useOpenRouterUsage } from './hooks/useOpenRouterUsage'
 import { useOrchestrationSettingsSync } from './hooks/useOrchestrationSettingsSync'
+import { useOrchestratorJobNotice } from './hooks/useOrchestratorJobNotice'
 import { usePlaybooksSync } from './hooks/usePlaybooksSync'
 import { useRemoteControlService } from './hooks/useRemoteControlService'
 import { useResourceSupervisor } from './hooks/useResourceSupervisor'
@@ -244,6 +245,7 @@ export default function App() {
   useKeybindings()
   useDiscordPresence()
   useOrchestrationSettingsSync()
+  useOrchestratorJobNotice()
   usePlaybooksSync()
   useRemoteControlService()
   useCloseConfirmation()

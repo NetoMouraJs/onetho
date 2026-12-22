@@ -10,6 +10,11 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- A Claude or Grok planner can run the `worker-wait` command from `oc_delegate` in the
+  background and be woken when one of its jobs finishes or blocks, without staying in
+  `oc_check`. Other planners get a toast in Onetho. The command prints only job ids and
+  states; the report is still read with `oc_check`
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
 - Optional OpenAgentLink worker rooms for `oc_send`: when enabled in
   `openagentlink.json`, messages are stored in a dedicated Hub before delivery and
   survive a restart; the option stays off by default. With rooms on, a message can

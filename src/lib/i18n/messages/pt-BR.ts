@@ -2831,6 +2831,8 @@ export const ptBR: Record<MessageKey, string> = {
   'diff.error.binary': 'Arquivo binário não pode ser exibido como texto',
   'diff.error.tooLarge': 'Diff muito grande para exibir (> 2MB)',
   'diff.error.generic': 'Não foi possível carregar o diff',
+  'orchestrator.jobNotice.title': 'Atualização de worker',
+  'orchestrator.jobNotice.line': '{planner}: {id} {status}',
   'orchestrator.addPlannerTitle': 'Abrir outro terminal de agente para orquestrar',
   'orchestrator.attachCodex.actionTitle': 'Anexar uma sessão Codex existente a este quadro',
   'orchestrator.attachCodex.title': 'Anexar sessão Codex',
