@@ -9520,13 +9520,12 @@ mod lifecycle_tests {
 
     #[test]
     fn a_refused_write_leaves_the_message_unconfirmed() {
-        let (mut child, stdin) = holding_stdin();
-        kill_tree(&mut child);
+        // It exits by itself and starts nothing, so no other process can keep the pipe open.
+        let mut command = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        command.args([if cfg!(windows) { "/c" } else { "-c" }, "exit"]);
+        let mut child = command.stdin(Stdio::piped()).spawn().expect("a process");
+        let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin")));
         let _ = child.wait();
-        // On Windows a process another test starts meanwhile can hold a copy of the pipe for a while.
-        wait_until("the pipe closed", || {
-            guard(&stdin).write_all(b"\n").is_err()
-        });
         let (core, rooms) = linked_rooms(vec![Job {
             agent: "claude".into(),
             stdin: Some(stdin),
@@ -10261,8 +10260,9 @@ mod lifecycle_tests {
                 [(Some("room-1".into()), "the second one".into())],
                 "{agent}"
             );
-            assert!(guard(&rooms.acked).is_empty(), "{agent}");
+            // Codex has the answer at once, so its copy may be confirmed already.
             if agent != "codex" {
+                assert!(guard(&rooms.acked).is_empty(), "{agent}");
                 let question_id = guard(&core.inner).jobs["job-01"]
                     .question
                     .as_ref()
