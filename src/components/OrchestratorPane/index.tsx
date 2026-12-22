@@ -266,7 +266,7 @@ function opensByDefault(run: OrchestratorRun): boolean {
 type BindNode = (id: string, element: HTMLElement | null) => void
 
 type AnswerFn = (id: string, decision: OrchestratorDecision) => void
-type ReplyFn = (id: string, text: string) => void
+type ReplyFn = (id: string, questionId: string, text: string) => void
 
 export type ApprovalAskProps = {
   job: OrchestratorJob
@@ -299,7 +299,7 @@ export function ApprovalAsk({ job, ask, answering, onAnswer, onReply, t }: Appro
           type="button"
           className={styles.askAction}
           disabled={answering || text.length === 0}
-          onClick={() => onReply?.(job.id, text)}
+          onClick={() => onReply?.(job.id, ask.questionId, text)}
         >
           {t('orchestrator.questionSend')}
         </button>
@@ -550,6 +550,9 @@ function WorkerNode({
 
       {job.status === 'blocked' && job.pendingApproval && (
         <ApprovalAsk
+          key={
+            job.pendingApproval.kind === 'question' ? job.pendingApproval.questionId : 'approval'
+          }
           job={job}
           ask={job.pendingApproval}
           answering={answering}
@@ -1364,11 +1367,11 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     }
   }
 
-  const reply = async (jobId: string, text: string) => {
+  const reply = async (jobId: string, questionId: string, text: string) => {
     if (answering.has(jobId)) return
     setAnswering((prev) => new Set(prev).add(jobId))
     try {
-      await orchestratorReply(jobId, text)
+      await orchestratorReply(jobId, questionId, text)
     } catch (error) {
       pushToast({
         title: t('orchestrator.answerFailed'),
@@ -1881,7 +1884,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                           shortcuts={plannerAliveFor(job) ? shortcuts : []}
                           onSelect={(id) => setInspecting({ kind: 'worker', id })}
                           onAnswer={(id, decision) => void answer(id, decision)}
-                          onReply={(id, text) => void reply(id, text)}
+                          onReply={(id, questionId, text) => void reply(id, questionId, text)}
                           onStop={(id) => void stopJob(id)}
                           onShortcut={(job, shortcut) => void sendShortcut(job, shortcut)}
                           onContextMenu={openWorkerMenu}

@@ -894,6 +894,10 @@ struct WorkerQuestion {
     channel: QuestionChannel,
     asked_at_ms: u64,
     answer: Option<InboxItem>,
+    /// The planner has read it, so what it sends next can be the answer.
+    seen: bool,
+    /// Which `worker-ask` gets the answer: the last one to ask for it.
+    waiter: u64,
 }
 
 /// What `worker-ask` should do after the core accepts the call.
@@ -902,7 +906,7 @@ pub enum AskStart {
     /// The answer was already given. Write it, then confirm delivery.
     Ready { question_id: String, text: String },
     /// Stay connected until the answer, the turn, or the job ends.
-    Waiting { question_id: String },
+    Waiting { question_id: String, waiter: u64 },
 }
 
 /// A slice of that wait.
@@ -910,7 +914,7 @@ pub enum AskStart {
 pub enum AskWait {
     Idle,
     Answer(String),
-    /// The job or the question is gone and no answer is left to collect.
+    /// The question is closed, or a newer `worker-ask` waits for its answer.
     Gone,
 }
 
@@ -1724,6 +1728,7 @@ const HOOK_BATCH_CHARS: usize = 8_000;
 const QUESTION_LIMIT: usize = 8_000;
 const QUESTION_WAIT: Duration = Duration::from_secs(30 * 60);
 const NO_ANSWER: &str = "No answer came. Decide yourself and say so in your report.";
+const QUESTION_UNREAD: &str = "This did not answer the worker: it has a question you have not read. Read it with oc_check, then answer it with oc_send.";
 const QUESTION_OPEN: &str = "An earlier question is still open. Get its answer before asking another: with worker-ask, run it without a question.";
 const QUESTION_EMPTY: &str = "The question is empty.";
 const QUESTION_LONG: &str = "The question is longer than 8000 characters.";
@@ -3113,6 +3118,7 @@ impl Core {
                     job.hook_pending
                         .iter()
                         .chain(job.steering.iter().flat_map(|(_, items)| items))
+                        .chain(job.question.iter().flat_map(|question| &question.answer))
                         .filter_map(|item| item.room_message_id.clone()),
                 );
             waiting.chain(handed).collect()
@@ -3205,8 +3211,39 @@ impl Core {
     }
 
     /// `oc_send`: stores the message in the worker's room when rooms are linked, then delivers it.
+    /// It answers the question that is open.
     fn send_message(&self, job_id: &str, message: String) -> Result<Value, String> {
-        let question = self.question_waiting(job_id);
+        self.send_message_to(job_id, self.question_waiting(job_id), message)
+    }
+
+    /// A planner that has not read the open question is answering an older one, or just writing, so
+    /// its message waits like any other. The board has no planner and always shows the question.
+    fn send_from_planner(
+        &self,
+        planner: Option<&str>,
+        job_id: &str,
+        message: String,
+    ) -> Result<Value, String> {
+        let unread = planner.is_some()
+            && guard(&self.inner)
+                .jobs
+                .get(job_id)
+                .and_then(|job| job.question.as_ref())
+                .is_some_and(|question| question.answer.is_none() && !question.seen);
+        if !unread {
+            return self.send_message(job_id, message);
+        }
+        let mut sent = self.send_message_to(job_id, None, message)?;
+        sent["note"] = json!(QUESTION_UNREAD);
+        Ok(sent)
+    }
+
+    fn send_message_to(
+        &self,
+        job_id: &str,
+        question: Option<String>,
+        message: String,
+    ) -> Result<Value, String> {
         let Some(rooms) = self.worker_rooms() else {
             return self.answer_or_deliver(job_id, question, message.into());
         };
@@ -4534,7 +4571,8 @@ impl Core {
             if job.question.is_some() {
                 return Err(QUESTION_OPEN.into());
             }
-            if job.settled() || job.status != STATUS_RUNNING {
+            // Codex can already be waiting for an approval.
+            if job.status != STATUS_RUNNING && job.pending.is_none() {
                 return Err(QUESTION_NOT_RUNNING.into());
             }
             job.question = Some(WorkerQuestion {
@@ -4543,6 +4581,8 @@ impl Core {
                 channel,
                 asked_at_ms: now_ms(),
                 answer: None,
+                seen: false,
+                waiter: 0,
             });
             job.status = STATUS_BLOCKED.to_string();
             job.pause_budget();
@@ -4565,10 +4605,27 @@ impl Core {
         let core = self.clone();
         let job_id = job_id.to_string();
         let question_id = question_id.to_string();
-        let wait = *guard(&self.question_wait);
+        let deadline = Instant::now() + *guard(&self.question_wait);
         thread::spawn(move || {
-            thread::sleep(wait);
-            core.expire_question(&job_id, &question_id);
+            let mut inner = guard(&core.inner);
+            while inner
+                .jobs
+                .get(&job_id)
+                .and_then(|job| job.question.as_ref())
+                .is_some_and(|question| question.id == question_id && question.answer.is_none())
+            {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    drop(inner);
+                    core.expire_question(&job_id, &question_id);
+                    return;
+                }
+                inner = core
+                    .signal
+                    .wait_timeout(inner, left)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
+            }
         });
     }
 
@@ -4700,16 +4757,20 @@ impl Core {
             .ok_or_else(|| "refused".to_string())?;
         if let Some(text) = question {
             let id = self.open_question(&job_id, text, QuestionChannel::Command)?;
-            return Ok(AskStart::Waiting { question_id: id });
+            return Ok(AskStart::Waiting {
+                question_id: id,
+                waiter: 0,
+            });
         }
-        let inner = guard(&self.inner);
+        let mut inner = guard(&self.inner);
         let job = inner
             .jobs
-            .get(&job_id)
+            .get_mut(&job_id)
             .ok_or_else(|| QUESTION_NONE.to_string())?;
-        let Some(open) = job.question.as_ref() else {
+        let Some(open) = job.question.as_mut() else {
             return Err(QUESTION_NONE.into());
         };
+        open.waiter += 1;
         if let Some(answer) = &open.answer {
             return Ok(AskStart::Ready {
                 question_id: open.id.clone(),
@@ -4718,11 +4779,18 @@ impl Core {
         }
         Ok(AskStart::Waiting {
             question_id: open.id.clone(),
+            waiter: open.waiter,
         })
     }
 
     #[allow(dead_code)]
-    pub fn wait_worker_ask(&self, token: &str, question_id: &str, slice: Duration) -> AskWait {
+    pub fn wait_worker_ask(
+        &self,
+        token: &str,
+        question_id: &str,
+        waiter: u64,
+        slice: Duration,
+    ) -> AskWait {
         let deadline = Instant::now() + slice;
         let mut inner = guard(&self.inner);
         loop {
@@ -4734,7 +4802,7 @@ impl Core {
                 return AskWait::Gone;
             };
             match job.question.as_ref() {
-                Some(question) if question.id == question_id => {
+                Some(question) if question.id == question_id && question.waiter == waiter => {
                     if let Some(answer) = &question.answer {
                         return AskWait::Answer(answer.text.clone());
                     }
@@ -4775,15 +4843,38 @@ impl Core {
     }
 
     /// The person answers a question from the board. Approvals stay on `answer`.
-    pub fn reply_question(&self, job_id: &str, text: &str) -> Result<Value, String> {
+    pub fn reply_question(
+        &self,
+        job_id: &str,
+        question_id: &str,
+        text: &str,
+    ) -> Result<Value, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("the answer is empty".into());
         }
-        if self.question_waiting(job_id).is_none() {
-            return Err(format!("job {job_id} is not waiting on a question"));
+        let question = self.question_waiting(job_id);
+        if question.as_deref() != Some(question_id) {
+            return Err(format!(
+                "job {job_id} is no longer waiting on that question"
+            ));
         }
-        self.send_message(job_id, text.to_string())
+        self.send_message_to(job_id, question, text.to_string())
+    }
+
+    fn questions_seen(&self, shown: &Value) {
+        let mut inner = guard(&self.inner);
+        for job in shown["jobs"].as_array().into_iter().flatten() {
+            let id = job["pendingApproval"]["questionId"].as_str();
+            let question = job["id"]
+                .as_str()
+                .and_then(|job_id| inner.jobs.get_mut(job_id))
+                .and_then(|job| job.question.as_mut())
+                .filter(|question| id == Some(question.id.as_str()));
+            if let Some(question) = question {
+                question.seen = true;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -7295,6 +7386,7 @@ fn dispatch_tool(
             }
 
             let mut deliveries = Vec::new();
+            let mut asked = Vec::new();
             let mut ack = None;
             for delivery in inner
                 .deliveries
@@ -7304,6 +7396,15 @@ fn dispatch_tool(
                 deliveries.push(delivery.to_value());
                 delivery.sent = true;
                 ack = Some(delivery.seq);
+                if delivery.outcome.as_deref() == Some(OUTCOME_QUESTION) {
+                    asked.push(delivery.job_id.clone());
+                }
+            }
+            for job_id in asked {
+                let job = inner.jobs.get_mut(&job_id);
+                if let Some(question) = job.and_then(|job| job.question.as_mut()) {
+                    question.seen = true;
+                }
             }
             let pending = inner.busy_for(planner);
             let blocked = inner.jobs.values().any(|job| {
@@ -7386,20 +7487,24 @@ fn dispatch_tool(
                 .filter(|id| !id.is_empty());
             playbooks::listing(&loaded, id)
         }
-        "oc_status" => Ok(planner_status(
-            core.snapshot(),
-            planner,
-            arguments
-                .get("all")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        )),
+        "oc_status" => {
+            let shown = planner_status(
+                core.snapshot(),
+                planner,
+                arguments
+                    .get("all")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            );
+            core.questions_seen(&shown);
+            Ok(shown)
+        }
 
         "oc_steer" => {
             let job_id = required_str(arguments, "jobId")?;
             let message = required_str(arguments, "message")?;
             if core.question_waiting(&job_id).is_some() {
-                return core.send_message(&job_id, message);
+                return core.send_from_planner(planner, &job_id, message);
             }
             let mut inner = guard(&core.inner);
             let rooms_linked = inner.rooms_linked;
@@ -7453,7 +7558,7 @@ fn dispatch_tool(
         "oc_send" => {
             let job_id = required_str(arguments, "jobId")?;
             let message = required_str(arguments, "message")?;
-            core.send_message(&job_id, message)
+            core.send_from_planner(planner, &job_id, message)
         }
 
         "oc_answer" => {
@@ -10161,6 +10266,7 @@ mod lifecycle_tests {
                 },
             )
             .expect("opened");
+            dispatch_tool(&core, "oc_check", &args(json!({})), Some("p")).expect("read");
             let sent = dispatch_tool(
                 &core,
                 "oc_send",
@@ -10291,6 +10397,7 @@ mod lifecycle_tests {
             .expect("opened");
         let refused = core.answer("job-01", "accept").expect_err("question");
         assert_eq!(refused, ANSWER_WITH_SEND);
+        dispatch_tool(&core, "oc_status", &args(json!({})), Some("p")).expect("read");
         let steered = dispatch_tool(
             &core,
             "oc_steer",
@@ -10316,17 +10423,27 @@ mod lifecycle_tests {
 
     #[test]
     fn a_question_and_an_approval_at_once_are_answered_apart() {
-        for approval_first in [true, false] {
+        for (approval_first, asked_first) in
+            [(true, true), (false, true), (true, false), (false, false)]
+        {
             let (mut child, stdin) = holding_stdin();
             let core = core_with(vec![Job {
                 stdin: Some(Arc::clone(&stdin)),
                 ..running("codex")
             }]);
-            let channel = QuestionChannel::Codex { rpc_id: json!(7) };
-            core.open_question("job-01", "which folder?", channel)
-                .expect("opened");
+            let ask = || {
+                let channel = QuestionChannel::Codex { rpc_id: json!(7) };
+                core.open_question("job-01", "which folder?", channel)
+                    .expect("opened");
+            };
+            if asked_first {
+                ask();
+            }
             let method = "item/commandExecution/requestApproval";
             core.on_worker_request("job-01", &stdin, &json!(8), method, &json!({}));
+            if !asked_first {
+                ask();
+            }
             let approve = || core.answer("job-01", "accept").expect("approved");
             let reply = || {
                 core.send_message("job-01", "the second".into())
@@ -10353,6 +10470,93 @@ mod lifecycle_tests {
             drop(inner);
             let _ = child.kill();
         }
+    }
+
+    #[test]
+    fn a_planner_answers_only_a_question_it_has_read() {
+        for tool in ["oc_send", "oc_steer"] {
+            let core = core_with(vec![running("claude")]);
+            let open = |text: &str| core.open_question("job-01", text, QuestionChannel::Command);
+            let call = |tool: &str, with: Value| {
+                dispatch_tool(&core, tool, &args(with), Some("p")).expect("call")
+            };
+            let first = open("which folder?").expect("opened");
+            call("oc_check", json!({}));
+            core.expire_question("job-01", &first);
+            core.question_delivered("job-01", &first);
+            let second = open("which name?").expect("opened");
+            let late = call(tool, json!({ "jobId": "job-01", "message": "the folder" }));
+            assert_eq!(late["queued"], "job-01", "{late}");
+            assert_eq!(late["note"], QUESTION_UNREAD);
+            assert_eq!(core.question_waiting("job-01"), Some(second));
+            call("oc_check", json!({}));
+            let read = call(tool, json!({ "jobId": "job-01", "message": "the name" }));
+            assert_eq!(read, json!({ "answered": "job-01" }));
+            assert_eq!(inbox_of(&core), ["the folder"]);
+        }
+    }
+
+    #[test]
+    fn the_board_answers_only_the_question_it_shows() {
+        let core = core_with(vec![running("claude")]);
+        let id = core
+            .open_question("job-01", "which folder?", QuestionChannel::Command)
+            .expect("opened");
+        assert!(core.reply_question("job-01", "an older one", "no").is_err());
+        assert!(inbox_of(&core).is_empty());
+        let sent = core
+            .reply_question("job-01", &id, "the second")
+            .expect("answered");
+        assert_eq!(sent["answered"], "job-01");
+    }
+
+    #[test]
+    fn the_last_worker_ask_gets_the_answer() {
+        let core = core_with(vec![Job {
+            hook_token: Some("token".into()),
+            ..running("claude")
+        }]);
+        let start = |question| match core.begin_worker_ask("token", question).expect("asked") {
+            AskStart::Waiting {
+                question_id,
+                waiter,
+            } => (question_id, waiter),
+            AskStart::Ready { .. } => panic!("no answer yet"),
+        };
+        let (id, old) = start(Some("which folder?"));
+        let (_, new) = start(None);
+        core.send_message("job-01", "the second".into())
+            .expect("answered");
+        let wait = |waiter| core.wait_worker_ask("token", &id, waiter, Duration::ZERO);
+        assert!(matches!(wait(old), AskWait::Gone));
+        assert!(matches!(wait(new), AskWait::Answer(text) if text == "the second"));
+    }
+
+    #[test]
+    fn a_restored_room_does_not_repeat_an_answer_on_its_way() {
+        let (core, rooms) = linked_rooms(vec![Job {
+            room_id: Some("room-1".into()),
+            ..running("claude")
+        }]);
+        core.open_question("job-01", "which folder?", QuestionChannel::Command)
+            .expect("opened");
+        core.send_message("job-01", "the second".into())
+            .expect("answered");
+        let stored = guard(&core.inner).jobs["job-01"]
+            .question
+            .as_ref()
+            .and_then(|question| question.answer.as_ref())
+            .and_then(|answer| answer.room_message_id.clone())
+            .expect("stored in the room");
+        guard(&rooms.pending)
+            .entry("room-1".into())
+            .or_default()
+            .push(RoomItem {
+                id: stored,
+                text: "the second".into(),
+            });
+        assert!(core.restore_job_room(rooms.as_ref(), "job-01"));
+        assert!(inbox_of(&core).is_empty());
     }
 
     #[test]
@@ -10391,7 +10595,7 @@ mod lifecycle_tests {
             .begin_worker_ask("token", Some("which folder?"))
             .expect("opened");
         let question_id = match started {
-            AskStart::Waiting { question_id } => question_id,
+            AskStart::Waiting { question_id, .. } => question_id,
             AskStart::Ready { .. } => panic!("waiting"),
         };
         // The command died: nothing confirmed delivery.

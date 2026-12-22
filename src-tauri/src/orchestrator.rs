@@ -570,9 +570,10 @@ pub fn orchestrator_answer(
 pub fn orchestrator_reply(
     state: tauri::State<'_, OrchestratorState>,
     job_id: String,
+    question_id: String,
     text: String,
 ) -> Result<Value, String> {
-    state.core.reply_question(&job_id, &text)
+    state.core.reply_question(&job_id, &question_id, &text)
 }
 
 #[tauri::command]

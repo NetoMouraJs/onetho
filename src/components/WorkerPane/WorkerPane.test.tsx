@@ -49,14 +49,17 @@ vi.mock('../OrchestratorPane', () => ({
     job,
     onReply,
   }: {
-    ask: { command?: string | null; kind?: string; question?: string }
+    ask: { command?: string | null; kind?: string; question?: string; questionId?: string }
     job: { id: string }
-    onReply?: (id: string, text: string) => void
+    onReply?: (id: string, questionId: string, text: string) => void
   }) =>
     ask.kind === 'question' ? (
       <div>
         <p>{ask.question}</p>
-        <button type="button" onClick={() => onReply?.(job.id, 'the second one')}>
+        <button
+          type="button"
+          onClick={() => onReply?.(job.id, ask.questionId ?? '', 'the second one')}
+        >
           Send answer
         </button>
       </div>
@@ -331,7 +334,7 @@ describe('WorkerPane', () => {
     expect(await screen.findByText('Which folder should I use?')).toBeInTheDocument()
     expect(screen.queryByTestId('approval')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Send answer' }))
-    expect(bridge.reply).toHaveBeenCalledWith('job-03', 'the second one')
+    expect(bridge.reply).toHaveBeenCalledWith('job-03', 'q-1', 'the second one')
   })
 
   it('shows the report, the diff and a way out once the worker is done', async () => {

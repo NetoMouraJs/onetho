@@ -193,7 +193,7 @@ describe('AgentsPanel', () => {
     })
     fireEvent.click(send)
     await act(async () => {})
-    expect(orchestratorReply).toHaveBeenCalledWith('job-2', 'the second one')
+    expect(orchestratorReply).toHaveBeenCalledWith('job-2', 'q-1', 'the second one')
   })
 
   it('hides approval buttons when capabilities.answer is false', async () => {

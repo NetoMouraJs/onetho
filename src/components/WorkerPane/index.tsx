@@ -186,11 +186,11 @@ function WorkerView({ job, receivedAt, onClose }: WorkerViewProps) {
     }
   }
 
-  const reply = async (jobId: string, text: string) => {
+  const reply = async (jobId: string, questionId: string, text: string) => {
     if (answering) return
     setAnswering(true)
     try {
-      await orchestratorReply(jobId, text)
+      await orchestratorReply(jobId, questionId, text)
     } catch (error) {
       pushToast({ title: t('orchestrator.answerFailed'), body: errorText(error) })
     } finally {
@@ -368,11 +368,16 @@ function WorkerView({ job, receivedAt, onClose }: WorkerViewProps) {
         {job.status === 'blocked' && job.pendingApproval ? (
           <div className={styles.askSlot}>
             <ApprovalAsk
+              key={
+                job.pendingApproval.kind === 'question'
+                  ? job.pendingApproval.questionId
+                  : 'approval'
+              }
               job={job}
               ask={job.pendingApproval}
               answering={answering}
               onAnswer={(jobId, decision) => void answer(jobId, decision)}
-              onReply={(jobId, text) => void reply(jobId, text)}
+              onReply={(jobId, questionId, text) => void reply(jobId, questionId, text)}
               t={t}
             />
           </div>

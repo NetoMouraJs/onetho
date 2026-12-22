@@ -607,7 +607,10 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
             question={ask.question}
             sending={acting}
             onSend={(text) =>
-              void run(() => orchestratorReply(job.id, text), t('orchestrator.answerFailed'))
+              void run(
+                () => orchestratorReply(job.id, ask.questionId, text),
+                t('orchestrator.answerFailed'),
+              )
             }
           />
         ) : ask ? (

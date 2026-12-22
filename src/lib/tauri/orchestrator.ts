@@ -478,9 +478,13 @@ export async function orchestratorAnswer(
   return invoke<OrchestratorAnswer>('orchestrator_answer', { jobId, decision })
 }
 
-/** Answers the question a worker is stopped on. Approvals stay on `orchestratorAnswer`. */
-export async function orchestratorReply(jobId: string, text: string): Promise<unknown> {
-  return invoke('orchestrator_reply', { jobId, text })
+/** Answers that question, and no later one. Approvals stay on `orchestratorAnswer`. */
+export async function orchestratorReply(
+  jobId: string,
+  questionId: string,
+  text: string,
+): Promise<unknown> {
+  return invoke('orchestrator_reply', { jobId, questionId, text })
 }
 
 /** `steer` bends the turn already running; without it the message becomes the worker's next turn. */

@@ -55,7 +55,7 @@ describe('ApprovalAsk', () => {
       target: { value: '  the second one  ' },
     })
     fireEvent.click(send)
-    expect(onReply).toHaveBeenCalledWith('job-1', 'the second one')
+    expect(onReply).toHaveBeenCalledWith('job-1', 'q-1', 'the second one')
   })
 
   it('keeps the approval buttons for a command', () => {

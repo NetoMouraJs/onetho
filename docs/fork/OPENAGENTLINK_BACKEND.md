@@ -171,7 +171,9 @@ answer does, when rooms are on, and is confirmed only after the worker has it.
 - **A read-only Grok** ends the turn with the question in its final message.
 
 `oc_send` or `oc_steer` to that job is the answer. `oc_answer` stays for
-approvals. One question may be open, up to 8,000 characters. Time spent waiting
+approvals. A planner answers a question it has read in `oc_check` or
+`oc_status`; until then its message waits like any other, so a late answer never
+lands on a newer question. One question may be open, up to 8,000 characters. Time spent waiting
 does not count toward the job timeout. After 30 minutes with no answer, the
 worker is told to decide and say so in its report.
 

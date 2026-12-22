@@ -1752,11 +1752,14 @@ fn answer_worker_ask(
             return;
         }
     };
-    let (question_id, ready) = match started {
+    let (question_id, waiter, ready) = match started {
         crate::orchestrator_core::AskStart::Ready { question_id, text } => {
-            (question_id, Some(text))
+            (question_id, 0, Some(text))
         }
-        crate::orchestrator_core::AskStart::Waiting { question_id } => (question_id, None),
+        crate::orchestrator_core::AskStart::Waiting {
+            question_id,
+            waiter,
+        } => (question_id, waiter, None),
     };
     let mut writer = request.into_writer();
     let head =
@@ -1776,7 +1779,7 @@ fn answer_worker_ask(
         return;
     }
     loop {
-        match core.wait_worker_ask(token, &question_id, WAIT_HEARTBEAT) {
+        match core.wait_worker_ask(token, &question_id, waiter, WAIT_HEARTBEAT) {
             crate::orchestrator_core::AskWait::Idle => {
                 if writer
                     .write_all(b"alive\n")
@@ -2417,8 +2420,15 @@ mod tests {
         let body = r#"{"question":"which folder?"}"#;
         let answering = core.clone();
         std::thread::spawn(move || {
+            let shown = || {
+                let job = &answering.snapshot()["jobs"][0];
+                job["pendingApproval"]["questionId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            };
             while answering
-                .reply_question("job-01", "the second folder")
+                .reply_question("job-01", &shown(), "the second folder")
                 .is_err()
             {
                 std::thread::sleep(std::time::Duration::from_millis(5));

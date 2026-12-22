@@ -16,7 +16,7 @@ const KEEP_WAITING: &str =
 const CLOSED: &str = "Onetho closed or stopped responding.";
 const MISSING: &str = "The worker variables are not set.";
 const REFUSED: &str = "The worker token was refused.";
-const GONE: &str = "The question is no longer open.";
+const GONE: &str = "The question is closed, or another worker-ask is waiting for its answer.";
 /// Above the core's own limit, so a long question is refused there with the reason.
 const INPUT_LIMIT: u64 = 64 * 1024;
 
@@ -89,15 +89,7 @@ fn run(
             // Until this arrives Onetho keeps the answer, so a command its shell has killed loses
             // nothing.
             if print(&text) {
-                let _ = send(
-                    port,
-                    &token,
-                    &serde_json::json!({ "received": question_id }),
-                )
-                .and_then(|mut stream| {
-                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-                    stream.read(&mut [0_u8; 64])
-                });
+                confirm(port, &token, &question_id);
             }
             0
         }
@@ -116,6 +108,21 @@ fn configured(port: Option<&str>, token: Option<&str>) -> Option<(u16, String)> 
     let port = port?.parse().ok()?;
     let token = token.filter(|token| !token.is_empty())?;
     Some((port, token.to_string()))
+}
+
+/// An answer left unconfirmed is given again, so a confirmation that fails is repeated.
+fn confirm(port: u16, token: &str, question_id: &str) {
+    let body = serde_json::json!({ "received": question_id });
+    for _ in 0..3 {
+        let reply = send(port, token, &body).and_then(|mut stream| {
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            stream.read(&mut [0_u8; 64])
+        });
+        if matches!(reply, Ok(read) if read > 0) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 fn send(port: u16, token: &str, body: &serde_json::Value) -> std::io::Result<TcpStream> {
@@ -394,6 +401,8 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.read(&mut buf);
             let _ = stream.write_all(ok_answer("the second").as_bytes());
+            // The first confirmation is dropped without a reply.
+            drop(listener.accept().unwrap());
             let (mut stream, _) = listener.accept().unwrap();
             let mut raw = Vec::new();
             while !raw.ends_with(b"}") {
