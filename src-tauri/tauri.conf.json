@@ -88,7 +88,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdERjQwQTVDMDJFMDY3QzQKUldURVorQUNYQXIwZlpTZjNhc1dNamhiSERnalducjJCdDdiR0NFYy8ydnJqcU52VG05cFNqcHUK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDNGRUQxQjU1NjcyODg0RUYKUldUdmhDaG5WUnZ0UDhVVW9lS2I0dHJLSE4wOXFRQ1FmZ3lkNXc5ak1HL2UzT2RqVnIrcGVzWlYK",
       "endpoints": ["https://github.com/NetoMouraJs/onetho/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"
