@@ -20,7 +20,10 @@ vi.mock('../../../lib/tauri/orchestrator', () => ({
 vi.mock('../../../lib/tauri/agents', () => ({
   discoverProviderModels: vi.fn(async (provider: string) =>
     provider === 'grok'
-      ? [{ id: 'grok-test', label: 'Grok Test Model' }]
+      ? [
+          { id: 'grok-test', label: 'Grok Test Model' },
+          { id: 'grok-4.5', label: 'Grok 4.5' },
+        ]
       : [{ id: 'cursor-test', label: 'Cursor Test Model' }],
   ),
 }))
@@ -270,6 +273,37 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Model for scout' }))
     expect(screen.getByRole('option', { name: 'Grok Test Model' })).toBeTruthy()
+  })
+
+  it('offers Grok efforts and clears xhigh when switching to Grok 4.5', async () => {
+    withRoles([{ ...reviewer, agent: 'grok', model: 'grok-test', effort: null }])
+    render(<OrchestrationPage />)
+    await act(async () => {})
+
+    const effort = screen.getByRole('button', { name: 'Effort for reviewer' })
+    expect(effort).not.toBeDisabled()
+    fireEvent.click(effort)
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      "Model's default",
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ])
+    fireEvent.click(screen.getByRole('option', { name: 'xhigh' }))
+    expect(orchestration().roles[0].effort).toBe('xhigh')
+
+    choose('Model for reviewer', 'Grok 4.5')
+    expect(orchestration().roles[0]).toMatchObject({ model: 'grok-4.5', effort: null })
+    fireEvent.click(effort)
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      "Model's default",
+      'low',
+      'medium',
+      'high',
+    ])
+    fireEvent.click(screen.getByRole('option', { name: 'high' }))
+    expect(orchestration().roles[0].effort).toBe('high')
   })
 
   it('offers the efforts Claude Code takes for a Claude role', () => {

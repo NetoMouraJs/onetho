@@ -42,6 +42,8 @@ pub enum ArgSlot {
     Cwd(&'static str),
     /// Flag name, then the model; omitted when the opening has no model.
     Model(&'static str),
+    /// Flag name, then the effort; omitted when the opening has no effort.
+    Effort(&'static str),
     /// Flag name, then the session to resume; omitted on the first turn.
     Resume(&'static str),
     /// The prompt as its own argv element (never concatenated into a shell string).
@@ -175,6 +177,7 @@ pub const GROK: PerTurnManifest = PerTurnManifest {
         ArgSlot::Lit("Write,StrReplace,Shell"),
         ArgSlot::Cwd("--cwd"),
         ArgSlot::Model("--model"),
+        ArgSlot::Effort("--reasoning-effort"),
         ArgSlot::Resume("--resume"),
         ArgSlot::Extra,
     ],
@@ -191,6 +194,7 @@ pub const GROK: PerTurnManifest = PerTurnManifest {
         ArgSlot::Lit("Shell(git reset --hard*)"),
         ArgSlot::Cwd("--cwd"),
         ArgSlot::Model("--model"),
+        ArgSlot::Effort("--reasoning-effort"),
         ArgSlot::Resume("--resume"),
         ArgSlot::Extra,
     ],
@@ -392,13 +396,22 @@ impl PerTurnRun {
 
     pub fn read_result(&self, code: Option<i32>) -> Result<PerTurnResult, String> {
         let stderr = read_stderr_prefix(&self.dir.join("stderr.txt"));
+        let stderr_lower = stderr.to_ascii_lowercase();
         if self
             .manifest
             .auth_stderr
             .iter()
-            .any(|needle| stderr.contains(*needle))
+            .any(|needle| stderr_lower.contains(*needle))
         {
             return Err(self.manifest.auth_message.into());
+        }
+        if self.manifest.agent == "grok" && code.is_some_and(|code| code != 0) {
+            if let Some(reason) = stderr.lines().find_map(|line| {
+                line.split_once("--effort/--reasoning-effort:")
+                    .map(|(_, reason)| reason.trim())
+            }) {
+                return Err(format!("Grok CLI rejected the reasoning effort: {reason}"));
+            }
         }
         if code != Some(0) {
             return Err(match code {
@@ -460,6 +473,12 @@ pub fn expand_args(
                 if let Some(model) = opening.model {
                     args.push((*flag).into());
                     args.push(model.into());
+                }
+            }
+            ArgSlot::Effort(flag) => {
+                if let Some(effort) = opening.effort {
+                    args.push((*flag).into());
+                    args.push(effort.into());
                 }
             }
             ArgSlot::Resume(flag) => {
@@ -636,7 +655,7 @@ fn read_stderr_prefix(path: &Path) -> String {
             use std::io::Read;
             let mut prefix = Vec::new();
             let _ = file.take(8192).read_to_end(&mut prefix);
-            decode_stderr(&prefix).to_ascii_lowercase()
+            decode_stderr(&prefix)
         })
         .unwrap_or_default()
 }
@@ -852,6 +871,104 @@ mod tests {
         assert_eq!(grok[1], "say hi; rm -rf /");
         assert!(grok.windows(2).any(|pair| pair == ["--permission-mode", "plan"]));
         assert!(grok.windows(2).any(|pair| pair == ["--cwd", r"C:\repo"]));
+    }
+
+    #[test]
+    fn grok_arguments_keep_exact_order_with_or_without_effort_and_resume() {
+        let mut opening = WorkerOpening {
+            cwd: ".",
+            prompt: "task",
+            resume_thread: None,
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: Some("grok-4.7"),
+            effort: None,
+            extra_args: &["--add-dir".into(), "docs".into()],
+            env: &[],
+            allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
+        };
+        for (slots, permissions) in [
+            (
+                GROK.args_read_only,
+                vec!["--permission-mode", "plan", "--disallowed-tools", "Write,StrReplace,Shell"],
+            ),
+            (
+                GROK.args_writable,
+                vec![
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--deny",
+                    "Shell(git push*)",
+                    "--deny",
+                    "Shell(git reset --hard*)",
+                ],
+            ),
+        ] {
+            for effort in [None, Some("high")] {
+                opening.effort = effort;
+                for session in [None, Some("sess-1")] {
+                    let mut expected = vec!["-p", "task", "--output-format", "json"];
+                    expected.extend(permissions.iter().copied());
+                    expected.extend(["--cwd", ".", "--model", "grok-4.7"]);
+                    if let Some(effort) = effort {
+                        expected.extend(["--reasoning-effort", effort]);
+                    }
+                    if let Some(session) = session {
+                        expected.extend(["--resume", session]);
+                    }
+                    expected.extend(["--add-dir", "docs"]);
+                    assert_eq!(expand_args(slots, &opening, session), expected);
+                }
+            }
+        }
+        for slots in [CURSOR.args_read_only, CURSOR.args_writable] {
+            opening.effort = None;
+            let without = expand_args(slots, &opening, Some("sess-1"));
+            opening.effort = Some("high");
+            assert_eq!(expand_args(slots, &opening, Some("sess-1")), without);
+        }
+    }
+
+    #[test]
+    fn grok_effort_rejection_reports_the_reason_after_authentication_checks() {
+        let opening = WorkerOpening {
+            cwd: ".",
+            prompt: "task",
+            resume_thread: None,
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: None,
+            effort: Some("max"),
+            extra_args: &[],
+            env: &[],
+            allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
+        };
+        let run = PerTurnRun::prepare(&GROK, Path::new("fake-grok.exe"), &opening, None).unwrap();
+        let stderr = run.dir().join("stderr.txt");
+        let rejection = concat!(
+            "warning: --disallowed-tools \"Write\" names no tool, so it removes nothing\n",
+            "Error: --effort/--reasoning-effort: unknown effort level 'max'; use one of: xhigh, high, medium, low\n",
+            "extra line\n",
+        );
+        fs::write(&stderr, rejection).unwrap();
+        assert_eq!(
+            run.read_result(Some(1)).unwrap_err(),
+            "Grok CLI rejected the reasoning effort: unknown effort level 'max'; use one of: xhigh, high, medium, low"
+        );
+        assert_eq!(run.read_result(None).unwrap_err(), GROK.no_exit_code_message);
+        fs::write(&stderr, "Error: Some other problem").unwrap();
+        assert_eq!(
+            run.read_result(Some(1)).unwrap_err(),
+            GROK.exit_code_message.replace("{code}", "1")
+        );
+        fs::write(&stderr, format!("{rejection}Authentication required\n")).unwrap();
+        assert_eq!(run.read_result(Some(1)).unwrap_err(), GROK.auth_message);
     }
 
     #[test]

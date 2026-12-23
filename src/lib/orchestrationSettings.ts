@@ -27,6 +27,13 @@ export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
  */
 export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
+/** Efforts reported by Grok 2.0.25 for Grok 4.7 and 4.6. */
+export const GROK_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+
+export function grokEfforts(model: string | null): readonly string[] {
+  return model === 'grok-4.5' ? GROK_EFFORTS.slice(0, 3) : GROK_EFFORTS
+}
+
 /** A week. Past what any worker budget needs, and far below what the orchestrator can hold. */
 export const MAX_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
 
@@ -262,9 +269,9 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
   }
   if (allowMcp !== undefined && typeof allowMcp !== 'boolean') return false
   // The headless Claude launch bypasses permissions and has no read-only mode.
-  // Cursor and Grok accept an explicit readOnly toggle (#85); they still reject effort.
-  if (agent === 'cursor' || agent === 'grok') return !effort
-  return agent === 'codex' || !readOnly
+  // Cursor accepts an explicit readOnly toggle (#85) but rejects effort.
+  if (agent === 'cursor') return !effort
+  return agent !== 'claude' || !readOnly
 }
 
 /**

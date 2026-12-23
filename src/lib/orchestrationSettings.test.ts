@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   formatRoleEnv,
+  grokEfforts,
   isValidRole,
   normalizeOrchestrationSettings,
   normalizeRoutingSettings,
@@ -41,6 +42,12 @@ describe('role extras', () => {
       roleProfileProblem(role({ agent: 'grok', readOnly: true, extraArgs: ['--permission-mode'] }))
         ?.kind,
     ).toBe('flag')
+    for (const flag of ['--effort', '--reasoning-effort']) {
+      expect(roleProfileProblem(role({ agent: 'grok', extraArgs: [flag, 'high'] }))).toEqual({
+        kind: 'flag',
+        value: flag,
+      })
+    }
     expect(roleProfileProblem(role({ env: { path: 'x' } }))).toEqual({ kind: 'env', value: 'path' })
     expect(roleProfileProblem(role({ env: { AI_MEMORY_X: '1' } }))?.kind).toBe('env')
     expect(roleProfileProblem(role({ extraArgs: ['-c', 'x=1'], env: { CODEX_HOME: 'y' } }))).toBe(
@@ -134,12 +141,20 @@ describe('isValidRole for Cursor and Grok', () => {
     timeoutSeconds: null,
   }
 
-  it('accepts an explicit writable Cursor or Grok role and still rejects effort', () => {
+  it('accepts an explicit writable Cursor or Grok role and accepts effort only for Grok', () => {
     expect(isValidRole({ ...base, agent: 'cursor', readOnly: true })).toBe(true)
     expect(isValidRole({ ...base, agent: 'cursor', readOnly: false })).toBe(true)
     expect(isValidRole({ ...base, agent: 'grok', readOnly: false })).toBe(true)
     expect(isValidRole({ ...base, agent: 'cursor', readOnly: false, effort: 'low' })).toBe(false)
-    expect(isValidRole({ ...base, agent: 'grok', readOnly: true, effort: 'low' })).toBe(false)
+    expect(isValidRole({ ...base, agent: 'grok', readOnly: true, effort: 'low' })).toBe(true)
+    expect(isValidRole({ ...base, agent: 'grok', readOnly: false, effort: 'xhigh' })).toBe(true)
+  })
+
+  it('offers the Grok efforts and excludes xhigh for Grok 4.5', () => {
+    expect(grokEfforts(null)).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(grokEfforts('grok-4.7')).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(grokEfforts('grok-4.6')).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(grokEfforts('grok-4.5')).toEqual(['low', 'medium', 'high'])
   })
 
   it('accepts an allowMcp boolean and rejects a non-boolean', () => {

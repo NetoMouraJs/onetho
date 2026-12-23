@@ -8,6 +8,11 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- Configure reasoning effort for Grok orchestration roles and keep it across worker turns
+  ([#161](https://github.com/NetoMouraJs/onetho/issues/161)).
+
 ## [0.1.0] - 2026-12-23
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
