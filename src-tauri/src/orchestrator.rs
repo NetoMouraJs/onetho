@@ -178,9 +178,7 @@ fn prepare(app: &AppHandle, state: &OrchestratorState) {
         core.set_launcher(Launcher::cursor_headless(program));
     }
     // Prefer ~/.grok/bin/agent-host over a PATH shim such as Cursor's grok.ps1 wrapper (#83).
-    if let Some(program) = crate::orchestrator_core::find_grok_worker_program()
-        .or_else(|| cli_resolver::find_windows_cli_launcher("grok"))
-    {
+    if let Some(program) = cli_resolver::find_grok_program() {
         core.set_launcher(Launcher::grok_headless(program));
     }
     core.set_shell_host(Arc::new(crate::orchestrator_shell_host::PtyShellHost::new(

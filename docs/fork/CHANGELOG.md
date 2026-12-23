@@ -58,6 +58,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - A Claude worker that runs several turns now keeps the session cost the CLI
   reports, instead of adding each turn's accumulated cost again
   ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
+- The Grok model list asks the same program the Grok worker starts, including
+  `agent-host` when that is the installed launcher. The Cursor model list stays
+  empty, without running the launcher, when Cursor was redirected to Grok
+  ([#154](https://github.com/NetoMouraJs/onetho/issues/154)).
 - Editing a project no longer runs `claude models`, which the Claude CLI does
   not provide
   ([#153](https://github.com/NetoMouraJs/onetho/issues/153)).
