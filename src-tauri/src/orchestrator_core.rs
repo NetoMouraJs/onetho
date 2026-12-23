@@ -2253,8 +2253,28 @@ fn claude_worker_args(
     args
 }
 
-/// Roles the ai-memory hook records as they are; any other role, or none, is `automation`.
+/// Roles the ai-memory hook records. Onetho role names are translated to one of these first;
+/// any other role, or none, is `automation`.
 const AI_MEMORY_SESSION_ROLES: [&str; 3] = ["builder", "reviewer", "qa"];
+
+/// The ai-memory session role for a worker. Matching ignores case, and `_` is the same as `-`.
+fn ai_memory_session_role(role: Option<&str>) -> &'static str {
+    let Some(role) = role else {
+        return "automation";
+    };
+    let normalized = role.to_ascii_lowercase().replace('_', "-");
+    let mapped = match normalized.as_str() {
+        "coder" | "builder-installer" => "builder",
+        "plan-reviewer" | "coder-reviewer" => "reviewer",
+        "plan-tester" => "qa",
+        other => other,
+    };
+    AI_MEMORY_SESSION_ROLES
+        .iter()
+        .copied()
+        .find(|known| *known == mapped)
+        .unwrap_or("automation")
+}
 
 /// What a worker's launch adds for ai-memory and MCP access (#74). Nothing is injected at start:
 /// the recovery snapshot `no-handoff` still lets through comes from any unfinished session in the
@@ -2267,15 +2287,12 @@ fn ai_memory_worker_launch(
     label: &str,
     allow_mcp: bool,
 ) -> (Vec<String>, Vec<(String, String)>) {
-    let role = role
-        .map(str::to_ascii_lowercase)
-        .filter(|role| AI_MEMORY_SESSION_ROLES.contains(&role.as_str()))
-        .unwrap_or_else(|| "automation".to_string());
+    let role = ai_memory_session_role(role);
     let no_recall = role == "reviewer" || role == "qa";
     let env = vec![
         ("AI_MEMORY_HOOK_INJECT".to_string(), "none".to_string()),
         ("AI_MEMORY_AUTO_HANDOFF".to_string(), "off".to_string()),
-        ("AI_MEMORY_SESSION_ROLE".to_string(), role),
+        ("AI_MEMORY_SESSION_ROLE".to_string(), role.to_string()),
         ("AI_MEMORY_SESSION_LABEL".to_string(), label.to_string()),
     ];
     let args = match (allow_mcp, no_recall, agent) {
@@ -2286,6 +2303,7 @@ fn ai_memory_worker_launch(
         (_, true, "codex") => {
             vec!["-c".to_string(), "mcp_servers.ai-memory.enabled=false".to_string()]
         }
+        (_, true, "grok") => vec!["--deny".to_string(), "MCPTool(ai-memory__*)".to_string()],
         _ => Vec::new(),
     };
     (args, env)
@@ -4236,6 +4254,7 @@ impl Core {
             }
         }
         let grok_env = hook_env(&profile.env, hook.as_ref());
+        let (memory_args, memory_env) = memory;
         let opening = WorkerOpening {
             cwd: &cwd,
             prompt: &spec,
@@ -4252,6 +4271,8 @@ impl Core {
                 &profile.env
             },
             allow_mcp: profile.allow_mcp,
+            memory_args: &memory_args,
+            memory_env: &memory_env,
         };
         if runtime == WorkerRuntime::Cursor {
             if let Err(error) = self.spawn_cursor_worker(job_id, &launcher.program, &opening) {
@@ -4272,7 +4293,7 @@ impl Core {
             return;
         }
 
-        let mut command = worker_command(&launcher, runtime, &opening, memory);
+        let mut command = worker_command(&launcher, runtime, &opening);
         if runtime == WorkerRuntime::Claude {
             if let Some(hook) = &hook {
                 if let Some(settings) = &hook.settings {
@@ -5847,7 +5868,6 @@ fn worker_command(
     launcher: &Launcher,
     runtime: WorkerRuntime,
     opening: &WorkerOpening<'_>,
-    memory: (Vec<String>, Vec<(String, String)>),
 ) -> Command {
     let mut command = Command::new(&launcher.program);
     command
@@ -5857,15 +5877,14 @@ fn worker_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     runtime.configure_command(&mut command, opening);
-    let (memory_args, memory_env) = memory;
-    command.args(memory_args);
+    command.args(opening.memory_args);
     command.args(opening.extra_args);
     // A worker that inherited the planner's id would get the planner tools too.
     command.env_remove(PLANNER_ENV);
     for (key, value) in launcher
         .env
         .iter()
-        .chain(memory_env.iter())
+        .chain(opening.memory_env.iter())
         .chain(opening.env.iter())
     {
         command.env(key, value);
@@ -5944,6 +5963,93 @@ mod tests {
         assert_eq!(ai_memory_session_label(Some("LOCAL - JOB-4"), "job-4"), "LOCAL - JOB-4 (job-4)");
         assert_eq!(ai_memory_session_label(Some("  "), "job-4"), "job-4");
         assert_eq!(ai_memory_session_label(None, "job-4"), "job-4");
+    }
+
+    fn session_role(role: Option<&str>) -> String {
+        let (_, env) = ai_memory_worker_launch("codex", role, "job-role", true);
+        env_of(&env, "AI_MEMORY_SESSION_ROLE").unwrap().to_string()
+    }
+
+    #[test]
+    fn a_coder_role_is_recorded_as_builder() {
+        assert_eq!(session_role(Some("coder")), "builder");
+        assert_eq!(session_role(Some("CODER")), "builder");
+    }
+
+    #[test]
+    fn a_builder_installer_role_is_recorded_as_builder() {
+        assert_eq!(session_role(Some("builder-installer")), "builder");
+        assert_eq!(session_role(Some("Builder_Installer")), "builder");
+    }
+
+    #[test]
+    fn a_plan_reviewer_role_is_recorded_as_reviewer() {
+        assert_eq!(session_role(Some("plan-reviewer")), "reviewer");
+        assert_eq!(session_role(Some("PLAN_REVIEWER")), "reviewer");
+    }
+
+    #[test]
+    fn a_coder_reviewer_role_is_recorded_as_reviewer() {
+        assert_eq!(session_role(Some("coder-reviewer")), "reviewer");
+        assert_eq!(session_role(Some("Coder_Reviewer")), "reviewer");
+    }
+
+    #[test]
+    fn a_plan_tester_role_is_recorded_as_qa() {
+        assert_eq!(session_role(Some("plan-tester")), "qa");
+        assert_eq!(session_role(Some("Plan_Tester")), "qa");
+    }
+
+    #[test]
+    fn a_builder_role_is_recorded_as_builder() {
+        assert_eq!(session_role(Some("builder")), "builder");
+        assert_eq!(session_role(Some("BUILDER")), "builder");
+    }
+
+    #[test]
+    fn a_reviewer_role_is_recorded_as_reviewer() {
+        assert_eq!(session_role(Some("reviewer")), "reviewer");
+        assert_eq!(session_role(Some("Reviewer")), "reviewer");
+    }
+
+    #[test]
+    fn a_qa_role_is_recorded_as_qa() {
+        assert_eq!(session_role(Some("qa")), "qa");
+        assert_eq!(session_role(Some("QA")), "qa");
+    }
+
+    #[test]
+    fn the_new_reviewer_and_qa_roles_get_the_same_recall_cut_as_reviewer() {
+        let (reviewer_codex, _) = ai_memory_worker_launch("codex", Some("reviewer"), "job-cut", true);
+        let (reviewer_claude, _) = ai_memory_worker_launch("claude", Some("reviewer"), "job-cut", true);
+        for role in ["plan-reviewer", "coder-reviewer", "plan-tester", "PLAN_TESTER"] {
+            let (args, env) = ai_memory_worker_launch("codex", Some(role), "job-cut", true);
+            assert_eq!(args, reviewer_codex, "{role}");
+            assert!(
+                env_of(&env, "AI_MEMORY_SESSION_ROLE") == Some("reviewer")
+                    || env_of(&env, "AI_MEMORY_SESSION_ROLE") == Some("qa"),
+                "{role}"
+            );
+            let (args, _) = ai_memory_worker_launch("claude", Some(role), "job-cut", true);
+            assert_eq!(args, reviewer_claude, "{role}");
+        }
+        for role in ["coder", "builder-installer", "builder"] {
+            let (args, env) = ai_memory_worker_launch("codex", Some(role), "job-cut", true);
+            assert!(args.is_empty(), "{role}: {args:?}");
+            assert_eq!(env_of(&env, "AI_MEMORY_SESSION_ROLE"), Some("builder"));
+        }
+    }
+
+    #[test]
+    fn a_grok_reviewer_or_qa_worker_denies_ai_memory_tools() {
+        for role in ["reviewer", "coder-reviewer", "plan-tester"] {
+            let (args, _) = ai_memory_worker_launch("grok", Some(role), "job-grok", true);
+            assert_eq!(args, ["--deny", "MCPTool(ai-memory__*)"], "{role}");
+        }
+        for role in ["coder", "builder", "architect"] {
+            let (args, _) = ai_memory_worker_launch("grok", Some(role), "job-grok", true);
+            assert!(args.is_empty(), "{role}: {args:?}");
+        }
     }
 
     fn scratch_repo(name: &str) -> PathBuf {
@@ -6154,6 +6260,8 @@ mod tests {
             extra_args: &extra,
             env: &env,
             allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
         };
         for (launcher, runtime) in [
             (
@@ -6165,7 +6273,7 @@ mod tests {
                 WorkerRuntime::Codex,
             ),
         ] {
-            let command = worker_command(&launcher, runtime, &opening, (Vec::new(), Vec::new()));
+            let command = worker_command(&launcher, runtime, &opening);
             let args = command
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())

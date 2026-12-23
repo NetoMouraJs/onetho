@@ -519,6 +519,11 @@ pub fn release_all_permissions(app: &AppHandle) {
     emit_released(app, &pending_permissions().release_all(), "shutdown");
 }
 
+const HOOK_SETTINGS_PREFIX: &str = "alethe-agent-hooks-";
+/// What a settings file holds once its app has closed.
+const EMPTY_HOOK_SETTINGS: &[u8] = b"{}";
+const EMPTY_HOOK_SETTINGS_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 #[derive(Default)]
 struct HookSettingsFiles {
     paths: std::collections::HashSet<PathBuf>,
@@ -535,19 +540,60 @@ impl HookSettingsFiles {
         Ok(())
     }
 
+    /// Empties the files instead of deleting them: Claude Code keeps `--settings <path>` with the
+    /// session and refuses to resume it when the file is gone (#159).
     fn cleanup(&mut self) -> Result<(), String> {
         self.closing = true;
-        self.paths.retain(|path| match std::fs::remove_file(path) {
-            Ok(()) => false,
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        self.paths.retain(|path| {
+            write_private_file(path, EMPTY_HOOK_SETTINGS).is_err()
+                && !path
+                    .parent()
+                    .is_some_and(|dir| matches!(dir.try_exists(), Ok(false)))
         });
         if self.paths.is_empty() {
             return Ok(());
         }
         Err(format!(
-            "could not remove {} agent hook settings files",
+            "could not empty {} agent hook settings files",
             self.paths.len()
         ))
+    }
+
+    /// Removes files emptied long ago, only for the port this app listens on: no other running app
+    /// writes those. Takes `self` so a terminal starting now cannot write a file between the check
+    /// and the removal.
+    fn prune_emptied(&self, dir: &Path, port: u16, now: std::time::SystemTime) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let ours = format!("{HOOK_SETTINGS_PREFIX}{port}-");
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let written_here = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&ours)?.strip_suffix(".json"))
+                .is_some_and(|rest| rest.starts_with("full-") || rest.starts_with("session-"));
+            if !written_here {
+                continue;
+            }
+            let path = entry.path();
+            // Not `entry.metadata()`: Windows may answer that from a stale directory listing.
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let old = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > EMPTY_HOOK_SETTINGS_KEEP);
+            if metadata.is_file()
+                && old
+                && metadata.len() == EMPTY_HOOK_SETTINGS.len() as u64
+                && std::fs::read(&path).is_ok_and(|body| body == EMPTY_HOOK_SETTINGS)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -556,7 +602,7 @@ fn hook_settings_files() -> &'static std::sync::Mutex<HookSettingsFiles> {
     FILES.get_or_init(|| std::sync::Mutex::new(HookSettingsFiles::default()))
 }
 
-// Track only this process's files; ADR-013 explains why cleanup never scans shared folders.
+// Exit touches only this process's files; ADR-013 explains why, and what the start may remove.
 pub fn cleanup_settings_files() {
     let result = hook_settings_files()
         .lock()
@@ -564,6 +610,15 @@ pub fn cleanup_settings_files() {
         .and_then(|mut files| files.cleanup());
     if let Err(error) = result {
         let _ = crate::logging::record_app_event("agent.hooks.cleanup".to_string(), error);
+    }
+}
+
+fn prune_emptied_settings_files(port: u16) {
+    let Ok(dir) = hook_settings_dir() else {
+        return;
+    };
+    if let Ok(files) = hook_settings_files().lock() {
+        files.prune_emptied(&dir, port, std::time::SystemTime::now());
     }
 }
 
@@ -595,7 +650,7 @@ pub fn agent_hooks_settings_path(
         (false, true) => "session-voice",
     };
     let path = hook_settings_dir()?.join(format!(
-        "alethe-agent-hooks-{port}-{variant}-{safe_planner}.json"
+        "{HOOK_SETTINGS_PREFIX}{port}-{variant}-{safe_planner}.json"
     ));
     let mut settings =
         claude_hooks_settings(&endpoint, init_token(), &planner_id, orchestrator, voice);
@@ -697,8 +752,9 @@ fn write_private_file(path: &Path, body: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod settings_cleanup_tests {
-    use super::HookSettingsFiles;
+    use super::{HookSettingsFiles, EMPTY_HOOK_SETTINGS_KEEP};
     use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
 
     fn scratch() -> PathBuf {
         let directory =
@@ -708,7 +764,7 @@ mod settings_cleanup_tests {
     }
 
     #[test]
-    fn shutdown_removes_all_owned_variants_and_preserves_other_files() {
+    fn shutdown_empties_all_owned_variants_and_preserves_other_files() {
         let directory = scratch();
         let mut files = HookSettingsFiles::default();
         let paths: Vec<_> = [
@@ -731,31 +787,81 @@ mod settings_cleanup_tests {
         files.cleanup().unwrap();
         files.cleanup().unwrap();
 
-        assert!(paths.iter().all(|path| !path.exists()));
+        // A session keeps the path, so the file stays, without the token.
+        for path in &paths {
+            assert_eq!(std::fs::read(path).unwrap(), b"{}");
+        }
         assert!(files.paths.is_empty());
         assert_eq!(std::fs::read(&unrelated).unwrap(), b"keep");
-        std::fs::remove_file(unrelated).unwrap();
-        std::fs::remove_dir(directory).unwrap();
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 4);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
-    fn cleanup_retries_failed_removals_on_the_next_exit_event() {
+    fn cleanup_retries_failed_files_on_the_next_exit_event() {
         let directory = scratch();
         let path = directory.join("settings.json");
         let mut files = HookSettingsFiles::default();
         files.write(&path, b"settings").unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside"), b"").unwrap();
 
         assert!(files.cleanup().is_err());
         assert!(files.paths.contains(&path));
-        std::fs::remove_dir(&path).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
         std::fs::write(&path, b"settings").unwrap();
         files.cleanup().unwrap();
 
-        assert!(!path.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
         assert!(files.paths.is_empty());
-        std::fs::remove_dir(directory).unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn cleanup_has_nothing_to_retry_when_the_folder_is_gone() {
+        let directory = scratch();
+        let mut files = HookSettingsFiles::default();
+        files
+            .write(&directory.join("settings.json"), b"settings")
+            .unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        files.cleanup().unwrap();
+        assert!(files.paths.is_empty());
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn start_removes_only_settings_emptied_long_ago() {
+        let directory = scratch();
+        let emptied = directory.join("alethe-agent-hooks-9123-full-a.json");
+        let in_use = directory.join("alethe-agent-hooks-9123-session-b.json");
+        let kept_files = [
+            "alethe-agent-hooks-9124-full-a.json",
+            "alethe-agent-hooks-9123-backup.json",
+            "alethe-agent-hooks-backup.json",
+            "someone-else.json",
+        ]
+        .map(|name| directory.join(name));
+        let folder = directory.join("alethe-agent-hooks-9123-full-c.json");
+        std::fs::write(&emptied, b"{}").unwrap();
+        std::fs::write(&in_use, b"{\"hooks\":{}}").unwrap();
+        for path in &kept_files {
+            std::fs::write(path, b"{}").unwrap();
+        }
+        std::fs::create_dir(&folder).unwrap();
+        let files = HookSettingsFiles::default();
+        let kept = SystemTime::now() + EMPTY_HOOK_SETTINGS_KEEP;
+
+        files.prune_emptied(&directory, 9123, kept - Duration::from_secs(60 * 60));
+        assert!(emptied.exists());
+
+        files.prune_emptied(&directory, 9123, kept + Duration::from_secs(60 * 60));
+        assert!(!emptied.exists());
+        assert!(in_use.exists() && folder.exists());
+        assert!(kept_files.iter().all(|path| path.exists()));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1908,6 +2014,7 @@ pub fn start_listener(app: AppHandle) {
             state.core().set_worker_hooks(Some(port), None, None);
         }
         eprintln!("[agent_events] listening on {}", listener_addr(port));
+        std::thread::spawn(move || prune_emptied_settings_files(port));
 
         let sweeper = app.clone();
         std::thread::spawn(move || loop {
@@ -2615,7 +2722,9 @@ mod tests {
         }
 
         let agent = std::env::var("ONETHO_LIVE_AGENT").expect("ONETHO_LIVE_AGENT");
-        let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/alethe.exe");
+        // This test runs from the `deps` folder of the same build, wherever that is.
+        let test = std::env::current_exe().unwrap();
+        let exe = test.ancestors().nth(2).unwrap().join("alethe.exe");
         assert!(exe.exists(), "build the app first");
         let core = Core::default();
         let rooms = Arc::new(Rooms::default());
