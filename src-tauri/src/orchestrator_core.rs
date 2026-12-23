@@ -4512,9 +4512,9 @@ impl Core {
             job.turn_request_id = None;
             // Work that arrived while the worker was down leads; otherwise this is its first turn.
             // Rules ride only on that first turn: a follow-up already has them in its conversation.
-            // With rooms, a restart can bring messages back for a worker that never finished its first
-            // turn: the task still leads and they follow it.
-            let waiting = if batch && job.thread_id.is_none() {
+            // Without a thread there is no conversation yet: the task leads, and what was sent while
+            // the worker waited, or came back with a restart, follows it.
+            let waiting = if job.thread_id.is_none() {
                 None
             } else {
                 job.take_inbox(batch)
@@ -5669,9 +5669,12 @@ impl Core {
                 .iter()
                 .filter(|id| {
                     inner.jobs.get(*id).is_some_and(|job| {
-                        // Clearing the history must not take a message that waits for the limit.
+                        // Clearing the history must not take a message that waits for the limit,
+                        // or that waited for it when the app closed.
+                        let waits = job.held_by_limit
+                            || (job.status == STATUS_DONE && !job.inbox.is_empty());
                         job.settled()
-                            && !job.held_by_limit
+                            && !waits
                             && job.status != STATUS_ATTACHED
                             && visible_to(planner, job.planner_id.as_deref())
                     })
@@ -8400,6 +8403,8 @@ fn dispatch_tool(
                     let settled = job.settled();
                     if settled {
                         job.teardown();
+                        // Released on purpose: a higher limit must not start it again.
+                        job.held_by_limit = false;
                         job.status = STATUS_RELEASED.to_string();
                         inner.queue.retain(|queued| queued != job_id);
                         core.notify(&inner);
@@ -10864,9 +10869,31 @@ mod lifecycle_tests {
                 id: "job-02".into(),
                 ..limited(0, STATUS_DONE)
             },
+            // As it comes back when the app reopens.
+            Job {
+                id: "job-03".into(),
+                inbox: waiting_message(),
+                ..limited(120, STATUS_DONE)
+            },
         ]);
         assert_eq!(core.clear_settled_jobs(None), ["job-02"]);
-        assert_eq!(guard(&core.inner).jobs["job-01"].inbox.len(), 1);
+        for id in ["job-01", "job-03"] {
+            assert_eq!(guard(&core.inner).jobs[id].inbox.len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_released_worker_does_not_start_again_when_the_limit_rises() {
+        let core = core_with(vec![Job {
+            inbox: waiting_message(),
+            held_by_limit: true,
+            ..limited(120, STATUS_DONE)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        let arguments = json!({ "jobIds": ["job-01"] });
+        call_tool(&core, "oc_release", arguments.as_object().unwrap(), None).unwrap();
+        core.resume_limited_work();
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_RELEASED);
     }
 
     #[test]

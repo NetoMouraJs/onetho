@@ -294,6 +294,60 @@ mod tests {
         assert!(!snapshot.contains("GROK_TEAM"), "{snapshot}");
     }
 
+    /// What the program was given: a file on Windows, the command itself elsewhere.
+    fn launched(run: &GrokRun) -> String {
+        if cfg!(windows) {
+            fs::read_to_string(run.dir().join("launch.json")).unwrap()
+        } else {
+            run.command.clone()
+        }
+    }
+
+    #[test]
+    fn messages_for_a_queued_grok_worker_follow_its_task() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{ "name": "review", "agent": "grok", "readOnly": true }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({
+                "tasks": ["Fill the slot", "Read the manual"],
+                "role": "review",
+                "cwd": std::env::temp_dir()
+            }),
+        )
+        .unwrap();
+        for (message, waiting) in [("First note", 1), ("Second note", 2)] {
+            let sent = json!({ "jobId": "job-02", "message": message });
+            let sent = call(&core, None, "oc_send", sent).unwrap();
+            assert_eq!(sent["waiting"], waiting);
+        }
+        complete(&core, "job-01", &shell(&core, "job-01"), "slot free");
+
+        let texts = ["Read the manual", "First note", "Second note"];
+        for (turn, expected) in texts.into_iter().enumerate() {
+            let run = shell(&core, "job-02");
+            let given = launched(&run);
+            for text in texts {
+                assert_eq!(given.contains(text), text == expected, "{turn}: {given}");
+            }
+            let session = (turn > 0).then_some("grok-session");
+            assert_eq!(run.previous_session.as_deref(), session);
+            complete(&core, "job-02", &run, "done");
+        }
+        assert_eq!(core.counts(), (0, 0));
+    }
+
     #[test]
     fn grok_jobs_from_both_planners_share_the_queue_and_resume_the_same_session() {
         let core = Core::default();

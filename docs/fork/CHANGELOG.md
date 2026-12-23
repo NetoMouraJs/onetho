@@ -55,6 +55,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- A message sent to a Grok or Cursor worker that is still waiting for a slot no
+  longer replaces its task. The worker starts with the task and gets the message in
+  the next turn
+  ([#149](https://github.com/NetoMouraJs/onetho/issues/149)).
 - A Claude worker that runs several turns now keeps the session cost the CLI
   reports, instead of adding each turn's accumulated cost again
   ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
