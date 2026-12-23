@@ -285,6 +285,10 @@ export type OrchestratorJob = {
   seconds: number | null
   plan: string[]
   tokens: OrchestratorTokens | null
+  /** Counted tokens the job limit uses. Present only when a job limit is set. */
+  tokenSpend?: number
+  /** The job token limit in force. Present only when a job limit is set. */
+  tokenLimit?: number
   /** Reported session cost. Null when the provider does not expose a monetary price. */
   costUsd: number | null
   /** Claude's per-turn usage report; null for Codex workers. */
@@ -382,6 +386,10 @@ export type OrchestratorSnapshot = {
   running: number
   queued: number
   concurrencyLimit: number
+  /** Counted tokens every worker spent today. Present only when a day limit is set. */
+  dayTokenSpend?: number
+  /** The day token limit. Present only when a day limit is set. */
+  dayTokenLimit?: number
   shells: OrchestratorShell[]
   /** The roles from the Orchestration settings, as the orchestrator will apply them. */
   roles: OrchestrationRole[]

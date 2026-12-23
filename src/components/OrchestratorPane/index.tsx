@@ -120,7 +120,9 @@ import {
   AgentGlyph,
   contextShare,
   formatElapsed,
+  formatJobTokens,
   formatTokens,
+  outcomeLabel,
   playbookChip,
   statusTitle,
 } from './nodeFormat'
@@ -397,7 +399,7 @@ function WorkerNode({
   t,
 }: WorkerNodeProps) {
   const share = contextShare(job)
-  const tokens = formatTokens(job.tokens?.total?.totalTokens)
+  const tokens = formatJobTokens(job)
   const cost =
     job.costUsd !== null ? fmtUsd(job.costUsd) : tokens ? t('orchestrator.noPrice') : null
   const elapsed = formatElapsed(useLiveSeconds(job.seconds, CLOCK_STATUSES.has(job.status)))
@@ -564,8 +566,8 @@ function WorkerNode({
 
       {job.status === 'failed' && job.outcome && (
         <div className={styles.errBar}>
-          <span className={styles.errText} title={job.outcome}>
-            {job.outcome}
+          <span className={styles.errText} title={outcomeLabel(job.outcome, t)}>
+            {outcomeLabel(job.outcome, t)}
           </span>
         </div>
       )}
@@ -1655,6 +1657,20 @@ export const OrchestratorPane = memo(function OrchestratorPane({
             >
               {t('orchestrator.limit', { count: String(snapshot.concurrencyLimit) })}
             </span>
+            {snapshot.dayTokenLimit !== undefined && (
+              <span
+                className={styles.secondaryCount}
+                title={t('orchestrator.dayTokensTitle', {
+                  spent: String(snapshot.dayTokenSpend ?? 0),
+                  limit: String(snapshot.dayTokenLimit),
+                })}
+              >
+                {t('orchestrator.dayTokens', {
+                  spent: formatTokens(snapshot.dayTokenSpend) ?? '0',
+                  limit: formatTokens(snapshot.dayTokenLimit) ?? '0',
+                })}
+              </span>
+            )}
           </div>
           <div className={styles.actions}>
             <button

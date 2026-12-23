@@ -860,6 +860,14 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationConcurrencyIncrease': '增加同时运行的工作者',
   'prefs.orchestrationDefaultTimeout': '每个工作者的默认预算（秒）',
   'prefs.orchestrationTimeoutHint': '规划器未指定预算时使用。0 表示工作者不受时间限制。',
+  'prefs.orchestrationJobTokenLimit': '每个任务的 token 上限',
+  'prefs.orchestrationJobTokenHint':
+    '计入的 token：缓存外的输入、缓存创建和输出。0 表示不限制。角色可以单独设置。',
+  'prefs.orchestrationDayTokenLimit': '每天的 token 上限',
+  'prefs.orchestrationDayTokenHint':
+    '所有工作者合计，按本地日期。0 表示不限制。达到上限后会拒绝新任务和新消息，已排队的工作会等待。',
+  'prefs.orchestrationTokenLimit': 'Token',
+  'prefs.orchestrationTokenLimitFor': '{name} 的 token 上限',
   'prefs.orchestrationWorkerPlugins': '在工作者中关闭的 Codex 插件',
   'prefs.orchestrationWorkerPluginsHint':
     '每行或用逗号分隔填写一个插件 ID，例如 ecc@ecc。Codex 工作者启动时不加载这些插件的钩子和上下文；你自己的钩子和 MCP 服务器不受影响。',
@@ -2477,6 +2485,10 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.emptyTitle': '还没有工人。',
   'orchestrator.emptyBody': '让代理人委派，每个工人 Alethe 一开始运行时都会出现在这里。',
   'orchestrator.tokensTitle': '该工作人员已使用的代币',
+  'orchestrator.dayTokens': '今日 {spent} / {limit}',
+  'orchestrator.dayTokensTitle': '工作者今天已使用 {spent} / {limit} 个 token',
+  'orchestrator.outcomeTimeout': '已在时间上限处停止',
+  'orchestrator.outcomeTokenLimit': '已在 token 上限处停止',
   'orchestrator.costTitle': '该工作人员报告的会话费用',
   'orchestrator.noPrice': '无价格',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} 个令牌在此规划会话中',

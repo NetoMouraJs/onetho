@@ -999,6 +999,14 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationDefaultTimeout': 'Orçamento padrão por worker (segundos)',
   'prefs.orchestrationTimeoutHint':
     'Vale quando o planner não informa um orçamento. 0 deixa o worker rodar sem limite.',
+  'prefs.orchestrationJobTokenLimit': 'Limite de tokens por job',
+  'prefs.orchestrationJobTokenHint':
+    'Tokens contados: entrada fora da cache, criação de cache e saída. 0 significa sem limite. Um papel pode definir o seu.',
+  'prefs.orchestrationDayTokenLimit': 'Limite de tokens por dia',
+  'prefs.orchestrationDayTokenHint':
+    'Todos os workers juntos, no dia local. 0 significa sem limite. No limite, jobs e mensagens novos são recusados; o que já está na fila espera.',
+  'prefs.orchestrationTokenLimit': 'Tokens',
+  'prefs.orchestrationTokenLimitFor': 'Limite de tokens de {name}',
   'prefs.orchestrationWorkerPlugins': 'Plugins do Codex desligados nos workers',
   'prefs.orchestrationWorkerPluginsHint':
     'Um id de plugin por linha ou vírgula, como ecc@ecc. Os workers Codex começam sem os hooks e o contexto deles; seus próprios hooks e servidores MCP continuam.',
@@ -2854,6 +2862,10 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.emptyBody':
     'Peça a um agente para delegar, e cada worker que a Alethe iniciar aparece aqui enquanto roda.',
   'orchestrator.tokensTitle': 'Tokens que este worker consumiu',
+  'orchestrator.dayTokens': 'dia {spent} / {limit}',
+  'orchestrator.dayTokensTitle': 'Os workers usaram {spent} de {limit} tokens hoje',
+  'orchestrator.outcomeTimeout': 'Parado no limite de tempo',
+  'orchestrator.outcomeTokenLimit': 'Parado no limite de tokens',
   'orchestrator.costTitle': 'Custo da sessão informado por este worker',
   'orchestrator.noPrice': 'sem preço',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens nesta sessão do planner',

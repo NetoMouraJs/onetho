@@ -624,6 +624,67 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_grok_follow_up_held_by_the_token_limit_starts_after_a_raise() {
+        let settings = |limit: u64| {
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "jobTokenLimit": limit,
+                "roles": [{ "name": "review", "agent": "grok", "readOnly": true }]
+            }))
+            .unwrap()
+        };
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.apply_settings(settings(100));
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Review"], "role": "review", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+        let send = |text: &str| {
+            call(
+                &core,
+                None,
+                "oc_send",
+                json!({ "jobId": "job-01", "message": text }),
+            )
+        };
+        send("Follow up").unwrap();
+
+        let first = shell(&core, "job-01");
+        let result = json!({
+            "type": "result",
+            "sessionId": "grok-session",
+            "text": "reviewed",
+            "usage": { "input_tokens": 90, "cache_read_input_tokens": 5000, "output_tokens": 20 }
+        });
+        fs::write(first.result_path(), format!("{result}\n")).unwrap();
+        core.shell_exited(
+            &format!("{SHELL_PREFIX}job-01-{}", first.serial),
+            first.serial,
+            Some(0),
+        );
+
+        let job = core.snapshot()["jobs"][0].clone();
+        assert_eq!(job["status"], "done", "{job}");
+        assert_eq!(job["tokenSpend"], 110, "{job}");
+        assert!(
+            job["summary"].as_str().unwrap().contains("is waiting"),
+            "{job}"
+        );
+        assert!(send("More").unwrap_err().contains("110 of 100"));
+
+        core.apply_settings(settings(1_000));
+        let second = shell(&core, "job-01");
+        assert_ne!(second.serial, first.serial);
+        assert_eq!(second.previous_session.as_deref(), Some("grok-session"));
+    }
+
     struct SilentRooms;
 
     impl WorkerRooms for SilentRooms {

@@ -703,6 +703,8 @@ export type OrchestrationRole = {
   readOnly: boolean
   /** null uses the default budget; 0 lets the worker run without a limit. */
   timeoutSeconds: number | null
+  /** Absent or null uses the general job token limit; 0 lets the worker run without one. */
+  tokenLimit?: number | null
   /**
    * Another role to run instead while this one's provider is past 80% of its quota. A read-only
    * role only falls back to a read-only one.
@@ -750,6 +752,10 @@ export type OrchestrationSettings = {
   maxConcurrent: number
   /** Budget per worker when a call names none; 0 means no limit. */
   defaultTimeoutSeconds: number
+  /** Tokens one job may spend. 0 means no limit. */
+  jobTokenLimit: number
+  /** Tokens every worker may spend in one local day. 0 means no limit. */
+  dayTokenLimit: number
   /** Codex plugin ids (`name@marketplace`) turned off in worker threads. */
   workerDisabledPlugins: string[]
   /** Kind/effort/quota rules that pick a role when the planner leaves the choice to Alethe. */
@@ -1146,6 +1152,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
     roles: [],
     maxConcurrent: 4,
     defaultTimeoutSeconds: 900,
+    jobTokenLimit: 0,
+    dayTokenLimit: 0,
     workerDisabledPlugins: [],
     routing: DEFAULT_ROUTING_SETTINGS,
     skill: {

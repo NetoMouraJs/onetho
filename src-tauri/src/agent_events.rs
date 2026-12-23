@@ -2874,6 +2874,99 @@ mod tests {
         );
     }
 
+    /// Runs a real Claude or Codex worker (`ONETHO_LIVE_AGENT`), which spends its quota.
+    #[test]
+    #[ignore]
+    fn live_token_limit_warns_stops_and_refuses() {
+        use crate::orchestrator_core::{call_tool, Core, Launcher};
+        use std::time::{Duration, Instant};
+
+        let agent = std::env::var("ONETHO_LIVE_AGENT").expect("ONETHO_LIVE_AGENT");
+        let program = crate::cli_resolver::find_windows_cli_launcher(&agent).expect("agent");
+        let core = Core::default();
+        core.set_launcher(match agent.as_str() {
+            "claude" => Launcher::claude_headless(program),
+            _ => Launcher::codex_app_server(program),
+        });
+        let limit = |job: u64, day: u64| {
+            let settings = serde_json::json!({ "roles": [], "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 240, "jobTokenLimit": job, "dayTokenLimit": day });
+            core.apply_settings(serde_json::from_value(settings).unwrap());
+        };
+        let dir = std::env::temp_dir().join(format!("onetho-live-{}", nanoid::nanoid!(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 1..=8 {
+            std::fs::write(dir.join(format!("part{n}.txt")), format!("part {n}\n")).unwrap();
+        }
+        let call = |tool: &str, arguments: serde_json::Value| {
+            call_tool(&core, tool, arguments.as_object().unwrap(), None)
+        };
+        let job = || core.snapshot()["jobs"][0].clone();
+        let ended = |what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(240);
+            while ["running", "queued"].contains(&job()["status"].as_str().unwrap()) {
+                assert!(Instant::now() < deadline, "timed out: {what}: {}", job());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let end = job();
+            println!(
+                "{agent} {what}: {} {} spent {} cost {} last {}",
+                end["status"], end["outcome"], end["tokenSpend"], end["costUsd"], end["tokens"]
+            );
+            end
+        };
+
+        limit(100_000_000, 0);
+        let mut task = serde_json::json!({ "agent": agent, "cwd": dir.to_string_lossy(),
+            "tasks": ["Answer with the single word one."] });
+        if agent != "claude" {
+            task["readOnly"] = serde_json::json!(true);
+        }
+        call("oc_delegate", task).unwrap();
+        let spent = ended("first turn")["tokenSpend"].as_u64().unwrap();
+        assert!(spent > 0);
+
+        // The limit lands so that the next turn crosses 80% but not the limit.
+        limit(spent * 5 / 4 + 1, 0);
+        let send = |text: &str| {
+            call(
+                "oc_send",
+                serde_json::json!({ "jobId": "job-01", "message": text }),
+            )
+        };
+        send("Answer with the single word two.").unwrap();
+        ended("second turn");
+        let check = call("oc_check", serde_json::json!({})).unwrap();
+        let kinds: Vec<_> = check["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|delivery| delivery["type"].to_string())
+            .collect();
+        println!("{agent} deliveries: {kinds:?}");
+
+        limit(1, 0);
+        println!("{agent} refused: {}", send("More.").unwrap_err());
+        limit(0, 1);
+        println!("{agent} day: {}", send("More.").unwrap_err());
+
+        limit(100_000_000, 0);
+        send(
+            "Read part1.txt to part8.txt in order, one file per step, never two at once. Then \
+            answer with the text of part8.txt.",
+        )
+        .unwrap();
+        limit(1, 0);
+        let stopped = ended("stopped turn");
+        println!("{agent} report: {}", stopped["summary"]);
+        core.cancel_jobs(&["job-01".into()]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(kinds
+            .iter()
+            .any(|kind| kind.contains("worker_token_warning")));
+        assert_eq!(stopped["outcome"], "token_limit");
+    }
+
     #[test]
     fn session_start_runs_curl_directly_because_claude_skips_http_there() {
         let settings = claude_hooks_settings(ENDPOINT, "tok_en-1", "pty-1", false, false);

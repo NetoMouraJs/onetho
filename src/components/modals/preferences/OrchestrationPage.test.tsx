@@ -339,4 +339,34 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     expect(orchestration().roles[2]).toMatchObject({ name: 'reviewer', orchestrator: 'claude' })
     expect(orchestration().roles[0].fallback).toBe('reviewer')
   })
+
+  it('saves a token limit only on leaving the field, never a half-typed number', () => {
+    withRoles([reviewer])
+    render(<OrchestrationPage />)
+
+    const job = screen.getByRole('spinbutton', { name: /^Token limit per job/ })
+    for (const typed of ['1', '10', '1000000']) {
+      fireEvent.change(job, { target: { value: typed } })
+      expect(orchestration().jobTokenLimit).toBe(0)
+    }
+    fireEvent.blur(job)
+    expect(orchestration().jobTokenLimit).toBe(1_000_000)
+
+    const day = screen.getByRole('spinbutton', { name: /^Token limit per day/ })
+    fireEvent.change(day, { target: { value: '5000000' } })
+    fireEvent.keyDown(day, { key: 'Enter' })
+    expect(orchestration().dayTokenLimit).toBe(5_000_000)
+
+    // Emptied, the general limits keep their value and the role goes back to the general one.
+    fireEvent.change(job, { target: { value: '' } })
+    fireEvent.blur(job)
+    expect(orchestration().jobTokenLimit).toBe(1_000_000)
+    const role = screen.getByRole('spinbutton', { name: 'Token limit for reviewer' })
+    fireEvent.change(role, { target: { value: '2000000' } })
+    fireEvent.blur(role)
+    expect(orchestration().roles[0].tokenLimit).toBe(2_000_000)
+    fireEvent.change(role, { target: { value: '' } })
+    fireEvent.blur(role)
+    expect(orchestration().roles[0].tokenLimit ?? null).toBeNull()
+  })
 })

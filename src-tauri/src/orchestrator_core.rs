@@ -56,6 +56,13 @@ enum OneProcessCompletion {
 #[path = "orchestrator_activity.rs"]
 mod activity;
 
+#[path = "orchestrator_tokens.rs"]
+mod tokens;
+use tokens::{
+    counted_tokens, limit_of, local_day, millis_until_next_local_day, model_usage_counts, reached,
+    reached_warning, CostCounter, JobTokenCounter,
+};
+
 #[path = "orchestrator_playbooks.rs"]
 mod playbooks;
 
@@ -181,6 +188,9 @@ pub struct Role {
     /// None uses the default budget; 0 lets the worker run without a limit.
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
+    /// None uses the general job token limit; 0 lets the worker run without a token limit.
+    #[serde(default)]
+    pub token_limit: Option<u64>,
     /// The role to run instead while this one's provider is running out of quota (#268).
     #[serde(default)]
     pub fallback: Option<String>,
@@ -419,6 +429,12 @@ pub struct OrchestrationSettings {
     pub max_concurrent: usize,
     /// 0 lets a worker run without a limit.
     pub default_timeout_seconds: u64,
+    /// Tokens one job may spend. 0 or absent means no limit.
+    #[serde(default)]
+    pub job_token_limit: u64,
+    /// Tokens every worker may spend in one local day. 0 or absent means no limit.
+    #[serde(default)]
+    pub day_token_limit: u64,
     /// Codex plugin ids turned off in worker threads (#266).
     #[serde(default)]
     pub worker_disabled_plugins: Vec<String>,
@@ -765,6 +781,89 @@ fn trimmed_job(mut job: Value) -> Value {
     job
 }
 
+impl Inner {
+    fn roll_day(&mut self) {
+        let today = local_day();
+        if self.day_key != today {
+            self.day_key = today;
+            self.day_spent = 0;
+        }
+    }
+
+    fn job_limit(&self, job: &Job) -> Option<u64> {
+        self.limit_for(job.role.as_deref(), job.profile.as_ref())
+    }
+
+    fn limit_for(&self, role_name: Option<&str>, profile: Option<&RoleRef>) -> Option<u64> {
+        if let Some(role_name) = role_name {
+            let orchestrator = profile.and_then(|profile| profile.orchestrator.as_deref());
+            let role = role_for(&self.roles, role_name, orchestrator);
+            if let Some(limit) = role.and_then(|role| role.token_limit) {
+                return limit_of(limit);
+            }
+        }
+        limit_of(self.job_token_limit)
+    }
+
+    fn day_blocked(&mut self) -> bool {
+        self.roll_day();
+        limit_of(self.day_token_limit).is_some_and(|limit| reached(self.day_spent, limit))
+    }
+
+    /// Adds a spend rise to the day and the job warning. Returns whether a running turn must stop.
+    fn record_rise(&mut self, job_id: &str, rise: u64) -> bool {
+        if rise == 0 {
+            return false;
+        }
+        self.roll_day();
+        self.day_spent = self.day_spent.saturating_add(rise);
+        let Some((role, profile)) = self
+            .jobs
+            .get(job_id)
+            .map(|job| (job.role.clone(), job.profile.clone()))
+        else {
+            return false;
+        };
+        let Some(limit) = self.limit_for(role.as_deref(), profile.as_ref()) else {
+            return false;
+        };
+        let (spent, warned, running) = {
+            let job = self.jobs.get(job_id).expect("job");
+            (
+                job.token_counter.spent(),
+                job.token_warned,
+                job.status == STATUS_RUNNING || job.status == STATUS_BLOCKED,
+            )
+        };
+        let near = reached_warning(spent, limit);
+        if warned && !near {
+            // The limit went up since the warning.
+            if let Some(job) = self.jobs.get_mut(job_id) {
+                job.token_warned = false;
+            }
+        }
+        if !warned && near && !reached(spent, limit) {
+            if let Some(job) = self.jobs.get_mut(job_id) {
+                job.token_warned = true;
+            }
+            self.push_delivery(
+                DELIVERY_TOKEN_WARNING,
+                job_id,
+                None,
+                format!(
+                    "job {job_id} has used {spent} of {limit} tokens (80%). The worker continues."
+                ),
+            );
+        }
+        running && reached(spent, limit)
+    }
+
+    fn job_over_limit(&self, job: &Job) -> bool {
+        self.job_limit(job)
+            .is_some_and(|limit| reached(job.token_counter.spent(), limit))
+    }
+}
+
 /// Replace visible "Alethe" with the fork brand; leaves alethe_* tool names untouched.
 fn brand_agent_text(text: impl AsRef<str>) -> String {
     text.as_ref().replace("Alethe", crate::brand::NAME)
@@ -854,6 +953,44 @@ fn claude_token_count(usage: &Value) -> Value {
         "cachedInputTokens": cached,
         "cacheCreationInputTokens": cache_creation,
     })
+}
+
+impl Core {
+    fn codex_rise(job: &mut Job, usage: &Value) -> u64 {
+        let total = usage
+            .get("total")
+            .map(|total| counted_tokens("codex", total))
+            .unwrap_or(0);
+        if job.token_baseline_pending {
+            job.token_baseline_pending = false;
+            let last = usage
+                .get("last")
+                .map(|last| counted_tokens("codex", last))
+                .unwrap_or(0);
+            return job.token_counter.observe_attached(total, last);
+        }
+        job.token_counter.observe_total(total)
+    }
+
+    fn claude_partial(job: &mut Job, message: &Value) -> u64 {
+        let body = message.get("message").unwrap_or(message);
+        let Some(id) = body
+            .get("id")
+            .or_else(|| message.get("id"))
+            .and_then(Value::as_str)
+        else {
+            return 0;
+        };
+        if !job.claude_seen.insert(id.to_string()) {
+            return 0;
+        }
+        let Some(usage) = body.get("usage").or_else(|| message.get("usage")) else {
+            return 0;
+        };
+        let counted = counted_tokens("claude", &claude_token_count(usage));
+        job.claude_partial = job.claude_partial.saturating_add(counted);
+        job.token_counter.observe_partial(job.claude_partial)
+    }
 }
 
 fn add_token_counts(total: &Value, turn: &Value) -> Value {
@@ -956,6 +1093,19 @@ struct Job {
     plan: Vec<String>,
     diff: Option<String>,
     tokens: Option<Value>,
+    /// Tokens the limits count. Separate from `tokens`, which the board still displays.
+    token_counter: JobTokenCounter,
+    cost_counter: CostCounter,
+    /// The 80% warning is sent once.
+    token_warned: bool,
+    /// A message is waiting because a token limit kept the next turn from starting. Live only.
+    held_by_limit: bool,
+    /// The next Codex total belongs to an attached thread and includes its past.
+    token_baseline_pending: bool,
+    /// Claude message ids already counted in the turn that is running.
+    claude_seen: HashSet<String>,
+    /// Counted tokens of those messages.
+    claude_partial: u64,
     cost_usd: Option<f64>,
     /// Live only, like `diff` — never persisted.
     quota: Option<Value>,
@@ -1118,6 +1268,7 @@ impl Job {
             "role": self.role,
             "plan": self.plan,
             "tokens": self.tokens,
+            "tokenSpend": self.token_counter.spent(),
             "costUsd": self.cost_usd,
             "quota": self.quota,
             "routing": self.routing,
@@ -1168,6 +1319,10 @@ impl Job {
             "outcome": self.outcome,
             "plan": self.plan,
             "tokens": self.tokens,
+            "tokenCounter": self.token_counter.to_value(),
+            "costCounter": self.cost_counter.to_value(),
+            "tokenWarned": self.token_warned,
+            "tokenBaselinePending": self.token_baseline_pending,
             "costUsd": self.cost_usd,
             "worktree": self.worktree,
             "approvalPolicy": self.approval_policy,
@@ -1188,7 +1343,20 @@ impl Job {
             "endedAt": self.ended_at,
             "roomId": self.room_id,
             "roomUnacked": self.room_unacked,
+            "waiting": self.saved_inbox(),
         })
+    }
+
+    /// Messages a settled worker still has to get. A limit can hold them overnight, so they outlive
+    /// the app. After it reopens they go with the next message; nothing starts by itself.
+    fn saved_inbox(&self) -> Vec<Value> {
+        if !self.settled() || self.status == STATUS_CANCELLED {
+            return Vec::new();
+        }
+        self.inbox
+            .iter()
+            .map(|item| json!({ "text": item.text, "roomMessageId": item.room_message_id }))
+            .collect()
     }
 
     fn from_record(value: &Value) -> Option<Self> {
@@ -1205,7 +1373,7 @@ impl Job {
             STATUS_RUNNING | STATUS_QUEUED | STATUS_BLOCKED => STATUS_INTERRUPTED.to_string(),
             _ => status,
         };
-        Some(Self {
+        let mut job = Self {
             id: text("id")?,
             planner_id: text("plannerId"),
             agent: text("agent").unwrap_or_else(|| "codex".to_string()),
@@ -1239,6 +1407,44 @@ impl Job {
                 .get("tokens")
                 .cloned()
                 .filter(|entry| !entry.is_null()),
+            token_counter: value
+                .get("tokenCounter")
+                .and_then(JobTokenCounter::from_value)
+                .unwrap_or_else(|| {
+                    let agent = text("agent").unwrap_or_else(|| "codex".to_string());
+                    let total = value.get("tokens").and_then(|tokens| tokens.get("total"));
+                    let attached =
+                        value.get("status").and_then(Value::as_str) == Some(STATUS_ATTACHED);
+                    if attached {
+                        JobTokenCounter::default()
+                    } else {
+                        JobTokenCounter::seed(
+                            total
+                                .map(|total| counted_tokens(&agent, total))
+                                .unwrap_or(0),
+                        )
+                    }
+                }),
+            cost_counter: value
+                .get("costCounter")
+                .and_then(CostCounter::from_value)
+                .unwrap_or_else(|| {
+                    CostCounter::seed(value.get("costUsd").and_then(Value::as_f64).unwrap_or(0.0))
+                }),
+            token_warned: value
+                .get("tokenWarned")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            held_by_limit: false,
+            token_baseline_pending: value
+                .get("tokenBaselinePending")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    value.get("tokenCounter").is_none()
+                        && value.get("status").and_then(Value::as_str) == Some(STATUS_ATTACHED)
+                }),
+            claude_seen: HashSet::new(),
+            claude_partial: 0,
             cost_usd: value.get("costUsd").and_then(Value::as_f64),
             quota: None,
             outcome: text("outcome"),
@@ -1271,7 +1477,24 @@ impl Job {
             pending: None,
             child: None,
             stdin: None,
-            inbox: VecDeque::new(),
+            inbox: value
+                .get("waiting")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            Some(InboxItem {
+                                text: item.get("text")?.as_str()?.to_string(),
+                                room_message_id: item
+                                    .get("roomMessageId")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             room_id: text("roomId"),
             room_unacked: value
                 .get("roomUnacked")
@@ -1299,7 +1522,12 @@ impl Job {
             question: None,
             budget_used: Duration::ZERO,
             budget_mark: None,
-        })
+        };
+        // A Claude turn cut before its result goes on counting from what it had already spent.
+        if job.agent == "claude" {
+            job.claude_partial = job.token_counter.open_turn();
+        }
+        Some(job)
     }
 
     fn pause_budget(&mut self) {
@@ -1447,6 +1675,15 @@ struct Inner {
     max_concurrent: usize,
     /// The budget a worker gets when the call names none; None lets it run without a limit.
     default_timeout_ms: Option<u64>,
+    /// 0 means no job token limit.
+    job_token_limit: u64,
+    /// 0 means no day token limit.
+    day_token_limit: u64,
+    /// Local calendar day the day counter belongs to.
+    day_key: String,
+    day_spent: u64,
+    /// When the spend of running turns was last written to disk.
+    spend_saved_at: Option<Instant>,
     roles: Vec<Role>,
     /// Codex plugins turned off in worker threads.
     worker_disabled_plugins: Vec<String>,
@@ -1467,6 +1704,15 @@ struct Inner {
 
 const DELIVERY_DONE: &str = "worker_done";
 const DELIVERY_BLOCKED: &str = "worker_blocked";
+/// A job crossed 80% of its token limit. `oc_check` returns it; `worker-wait` does not wake for it.
+const DELIVERY_TOKEN_WARNING: &str = "worker_token_warning";
+const OUTCOME_TOKEN_LIMIT: &str = "token_limit";
+const DAY_WAIT_STEP: Duration = Duration::from_secs(60 * 60);
+const SPEND_SAVE_INTERVAL: Duration = Duration::from_secs(30);
+const MESSAGE_WAITING: &str =
+    "A message sent to it is waiting and starts when the limit allows it. If Onetho restarts first, it goes with the next message.";
+const NO_MORE_MESSAGES: &str =
+    "This worker reached its token limit and will not receive more messages.";
 /// Outcome of a `DELIVERY_BLOCKED` that is a question; an approval carries `blocked`.
 const OUTCOME_QUESTION: &str = "question";
 
@@ -1484,7 +1730,15 @@ impl Inner {
             .order
             .iter()
             .filter_map(|id| self.jobs.get(id))
-            .map(|job| job.snapshot_for(self.rooms_linked))
+            .map(|job| {
+                let mut snapshot = job.snapshot_for(self.rooms_linked);
+                if let Some(limit) = self.job_limit(job) {
+                    snapshot["tokenLimit"] = json!(limit);
+                } else if let Some(object) = snapshot.as_object_mut() {
+                    object.remove("tokenSpend");
+                }
+                snapshot
+            })
             .collect();
         let planners: Vec<Value> = self
             .planners
@@ -1499,15 +1753,25 @@ impl Inner {
                 })
             })
             .collect();
-        json!({
+        let mut snapshot = json!({
             "jobs": jobs,
             "planners": planners,
             "shells": self.shells.iter().map(Shell::snapshot).collect::<Vec<_>>(),
             "running": self.running(),
             "queued": self.queued(),
             "concurrencyLimit": self.max_concurrent,
-            "roles": self.roles
-        })
+            "roles": self.roles,
+        });
+        if let Some(limit) = limit_of(self.day_token_limit) {
+            let spent = if self.day_key == local_day() {
+                self.day_spent
+            } else {
+                0
+            };
+            snapshot["dayTokenSpend"] = json!(spent);
+            snapshot["dayTokenLimit"] = json!(limit);
+        }
+        snapshot
     }
 
     // Derived from the jobs, so no path that forgets to give a slot back can leak one.
@@ -1534,6 +1798,9 @@ impl Inner {
         let mut jobs = Vec::new();
         for delivery in &self.deliveries {
             if delivery.sent || delivery.planner_id.as_deref() != Some(planner) {
+                continue;
+            }
+            if delivery.kind == DELIVERY_TOKEN_WARNING {
                 continue;
             }
             if !seen.insert(delivery.job_id.clone()) {
@@ -1663,6 +1930,9 @@ pub struct Core {
     /// The last model list Codex gave, and when; see `list_codex_models`.
     codex_models: Arc<Mutex<Option<(Instant, Value)>>>,
     activity: Arc<activity::Hub>,
+    /// One background wait while the day limit holds queued work.
+    day_wait: Arc<AtomicBool>,
+    day_wake: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Default for Core {
@@ -1690,6 +1960,8 @@ impl Default for Core {
             worker_rooms: Arc::default(),
             room_order: Arc::default(),
             worker_hook: Arc::default(),
+            day_wait: Arc::new(AtomicBool::new(false)),
+            day_wake: Arc::new((Mutex::new(false), Condvar::new())),
         }
     }
 }
@@ -2368,7 +2640,13 @@ fn next_from_inbox(
 }
 
 /// Whether `deliver_message` would turn a send down as things stand.
-fn send_is_refused(inner: &Inner, job_id: &str) -> bool {
+fn send_is_refused(inner: &mut Inner, job_id: &str) -> bool {
+    let Some(job) = inner.jobs.get(job_id) else {
+        return true;
+    };
+    if inner.job_over_limit(job) || (job.settled() && inner.day_blocked()) {
+        return true;
+    }
     let Some(job) = inner.jobs.get(job_id) else {
         return true;
     };
@@ -2619,6 +2897,15 @@ impl Core {
             inner.shell_counter = inner.shell_counter.max(trailing_number(&shell.id));
             inner.shells.push(shell);
         }
+        if let Some(day) = value.get("dayTokens") {
+            inner.day_key = day
+                .get("day")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            inner.day_spent = day.get("spent").and_then(Value::as_u64).unwrap_or(0);
+        }
+        inner.roll_day();
         self.notify(&inner);
     }
 
@@ -2653,6 +2940,7 @@ impl Core {
                     .collect::<Vec<_>>(),
                 "shells": inner.shells.iter().map(Shell::record).collect::<Vec<_>>(),
                 "settings": { "maxConcurrent": inner.max_concurrent },
+                "dayTokens": { "day": inner.day_key, "spent": inner.day_spent },
             })
         };
         let Ok(bytes) = serde_json::to_vec_pretty(&payload) else {
@@ -2958,6 +3246,9 @@ impl Core {
     /// Starts the next turn for messages put back after the last one ended, since nothing else
     /// would. A worker that is still busy, or that failed, keeps them waiting.
     fn start_what_waits(&self, job_id: &str) {
+        if self.hold_what_waits(job_id) {
+            return;
+        }
         let message = match guard(&self.inner).jobs.get_mut(job_id) {
             Some(job) if job.status == STATUS_DONE => job.inbox.pop_back(),
             _ => None,
@@ -2969,7 +3260,35 @@ impl Core {
             if let Some(job) = guard(&self.inner).jobs.get_mut(job_id) {
                 job.inbox.push_back(message);
             }
+            self.hold_what_waits(job_id);
         }
+    }
+
+    /// Marks messages that came back after the turn ended when only a limit keeps them from
+    /// starting, so they start once it allows them. Returns whether it did.
+    fn hold_what_waits(&self, job_id: &str) -> bool {
+        {
+            let mut inner = guard(&self.inner);
+            let day_full = inner.day_blocked();
+            let Some(job) = inner.jobs.get(job_id) else {
+                return false;
+            };
+            let limited = day_full || inner.job_over_limit(job);
+            let stopped_by_limit =
+                job.status == STATUS_FAILED && job.outcome.as_deref() == Some(OUTCOME_TOKEN_LIMIT);
+            let hold = !job.inbox.is_empty()
+                && (stopped_by_limit || (job.status == STATUS_DONE && limited));
+            if !hold {
+                return false;
+            }
+            if let Some(job) = inner.jobs.get_mut(job_id) {
+                job.held_by_limit = true;
+            }
+            self.notify(&inner);
+        }
+        self.persist();
+        self.resume_limited_work();
+        true
     }
 
     fn arm_worker_hook(&self, job_id: &str, extra_args: &[String]) -> Option<ArmedHook> {
@@ -3266,7 +3585,7 @@ impl Core {
             return self.answer_or_deliver(job_id, question, message.into());
         };
         // A send that will be refused is not stored. An open question is answered, not refused.
-        if question.is_none() && send_is_refused(&guard(&self.inner), job_id) {
+        if question.is_none() && send_is_refused(&mut guard(&self.inner), job_id) {
             return self.deliver_message(job_id, message.into());
         }
         let _order = guard(&self.room_order);
@@ -3309,6 +3628,16 @@ impl Core {
 
     fn deliver_message(&self, job_id: &str, message: InboxItem) -> Result<Value, String> {
         let mut inner = guard(&self.inner);
+        let job = inner
+            .jobs
+            .get(job_id)
+            .ok_or_else(|| format!("unknown job {job_id}"))?;
+        if inner.job_over_limit(job) {
+            return Err(Self::job_limit_error(&inner, job));
+        }
+        if job.settled() && inner.day_blocked() {
+            return Err(Self::day_limit_error(&inner));
+        }
         let job = inner
             .jobs
             .get(job_id)
@@ -3991,6 +4320,8 @@ impl Core {
                 0 => None,
                 seconds => Some(seconds.saturating_mul(1000)),
             };
+            inner.job_token_limit = settings.job_token_limit;
+            inner.day_token_limit = settings.day_token_limit;
             inner.roles = settings.roles;
             inner.worker_disabled_plugins = settings.worker_disabled_plugins;
             inner.routing = settings.routing;
@@ -3998,7 +4329,8 @@ impl Core {
         }
         self.persist();
         // A higher limit lets queued work start now instead of after the next worker finishes.
-        self.drain_queue();
+        self.wake_day_wait();
+        self.resume_limited_work();
     }
 
     /// The models the installed Codex offers. Each ask starts a short-lived `app-server`, and
@@ -4372,11 +4704,12 @@ impl Core {
                     );
                     runtime.on_message(&core, &owned_id, &stdin, &spec, &message);
                 }
-                // A process torn down before a revive closes late; it must not end the new run.
+                // A process torn down before a revive closes late; it must not end the new run, nor
+                // a job that is queued for one.
                 let current = guard(&core.inner).jobs.get(&owned_id).is_some_and(|job| {
                     job.child
                         .as_ref()
-                        .is_none_or(|live| Arc::ptr_eq(live, &own_child))
+                        .is_some_and(|live| Arc::ptr_eq(live, &own_child))
                 });
                 if !current {
                     return;
@@ -4390,6 +4723,229 @@ impl Core {
                 );
             });
         }
+    }
+
+    fn day_limit_error(inner: &Inner) -> String {
+        format!(
+            "day token limit reached: {} of {}. Only the user can raise it in Preferences.",
+            inner.day_spent, inner.day_token_limit
+        )
+    }
+
+    fn job_limit_error(inner: &Inner, job: &Job) -> String {
+        let limit = inner.job_limit(job).unwrap_or(0);
+        format!(
+            "job {} has used {} of {} tokens. Only the user can raise the limit in Preferences.",
+            job.id,
+            job.token_counter.spent(),
+            limit
+        )
+    }
+
+    fn refuse_if_day_blocked(&self) -> Result<(), String> {
+        let mut inner = guard(&self.inner);
+        if inner.day_blocked() {
+            return Err(Self::day_limit_error(&inner));
+        }
+        Ok(())
+    }
+
+    fn wake_day_wait(&self) {
+        let (lock, wake) = &*self.day_wake;
+        *guard(lock) = true;
+        wake.notify_all();
+    }
+
+    /// One waiter: it sleeps until the next local day or until Preferences change, then starts
+    /// whatever the limits now allow.
+    fn arm_day_wait(&self) {
+        if self.day_wait.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let core = self.clone();
+        thread::spawn(move || {
+            loop {
+                // Capped: a suspended computer or a changed clock would make one long wait late.
+                let wait = Duration::from_millis(millis_until_next_local_day()).min(DAY_WAIT_STEP);
+                let (lock, wake) = &*core.day_wake;
+                let mut flagged = guard(lock);
+                if !*flagged {
+                    let waited = wake
+                        .wait_timeout(flagged, wait)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    flagged = waited.0;
+                }
+                *flagged = false;
+                drop(flagged);
+                core.resume_limited_work();
+                let still_held = {
+                    let mut inner = guard(&core.inner);
+                    inner.day_blocked()
+                };
+                if !still_held {
+                    core.day_wait.store(false, Ordering::SeqCst);
+                    let raced = {
+                        let mut inner = guard(&core.inner);
+                        inner.day_blocked()
+                    };
+                    if raced && !core.day_wait.swap(true, Ordering::SeqCst) {
+                        continue;
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Starts queued jobs and the follow-ups a limit held back, once it allows them again.
+    fn resume_limited_work(&self) {
+        {
+            let mut inner = guard(&self.inner);
+            if !inner.day_blocked() {
+                let ready: Vec<String> = inner
+                    .order
+                    .iter()
+                    .filter(|id| {
+                        inner.jobs.get(*id).is_some_and(|job| {
+                            job.held_by_limit && job.settled() && !inner.job_over_limit(job)
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                for job_id in ready {
+                    if let Some(job) = inner.jobs.get_mut(&job_id) {
+                        // The queue starts it again on its thread, as for any worker whose process
+                        // is gone, so the concurrency limit holds here too.
+                        job.teardown();
+                        job.held_by_limit = false;
+                        job.status = STATUS_QUEUED.to_string();
+                        job.outcome = None;
+                        job.superseded_by = None;
+                    }
+                    inner.enqueue(&job_id);
+                }
+                self.notify(&inner);
+            }
+        }
+        self.drain_queue();
+    }
+
+    /// Moves the day counter to yesterday so a test can see queued work start again.
+    #[cfg(test)]
+    pub fn pretend_next_day(&self) {
+        {
+            let mut inner = guard(&self.inner);
+            inner.day_key = "1970-01-01".into();
+        }
+        self.resume_limited_work();
+    }
+
+    /// Records a spend rise and returns whether the running turn must stop.
+    fn note_spend(&self, job_id: &str, rise: u64) -> bool {
+        if rise == 0 {
+            return false;
+        }
+        let stop;
+        let day_full;
+        let save;
+        {
+            let mut inner = guard(&self.inner);
+            let was_full = inner.day_blocked();
+            stop = inner.record_rise(job_id, rise);
+            day_full = inner.day_blocked();
+            // Not on every report, but often enough that closing the app in the middle of a long
+            // turn does not give the day its tokens back.
+            save = (day_full && !was_full)
+                || inner
+                    .spend_saved_at
+                    .is_none_or(|saved| saved.elapsed() >= SPEND_SAVE_INTERVAL);
+            if save {
+                inner.spend_saved_at = Some(Instant::now());
+            }
+            self.notify(&inner);
+        }
+        self.signal.notify_all();
+        if save {
+            self.persist();
+        }
+        if day_full {
+            self.arm_day_wait();
+        }
+        stop
+    }
+
+    fn stop_for_tokens(&self, job_id: &str) {
+        let (turn, stopped) = {
+            let inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get(job_id) else {
+                return;
+            };
+            if job.settled() {
+                return;
+            }
+            let limit = inner.job_limit(job).unwrap_or_default();
+            let spent = job.token_counter.spent();
+            (
+                job.turn,
+                format!("worker passed its token limit ({spent} of {limit}) and was stopped"),
+            )
+        };
+        // Only Codex and Claude report tokens during a turn, so there is no shell run to match.
+        self.stop_running_turn(job_id, turn, OUTCOME_TOKEN_LIMIT, stopped, None);
+    }
+
+    /// Interrupt a running turn, keep what it wrote, and finish it. The stdin write happens off
+    /// the orchestrator lock.
+    fn stop_running_turn(
+        &self,
+        job_id: &str,
+        turn: u64,
+        outcome: &str,
+        stopped: String,
+        shell_completion: Option<OneProcessCompletion>,
+    ) {
+        let (interrupt, written) = {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get(job_id) else {
+                return;
+            };
+            if job.settled() || job.turn != turn {
+                return;
+            }
+            let runtime = WorkerRuntime::for_agent(&job.agent);
+            let reply = job.reply.trim();
+            let report = job.report.trim();
+            let written = if reply.is_empty() {
+                report.to_string()
+            } else if report.is_empty() || reply.contains(report) {
+                tail(reply, REPLY_LIMIT)
+            } else {
+                tail(&format!("{report}\n\n{reply}"), REPLY_LIMIT)
+            };
+            let interrupt = runtime
+                .ok()
+                .and_then(|runtime| runtime.stage_interrupt(&mut inner, job_id, false));
+            (interrupt, written)
+        };
+        if let Some((stdin, request)) = interrupt {
+            // A worker whose stdin is full must not delay teardown.
+            thread::spawn(move || {
+                let _ = send_rpc(&stdin, &request);
+            });
+        }
+        self.finish_turn_with_completion(
+            job_id,
+            STATUS_FAILED,
+            Some(outcome.into()),
+            if written.is_empty() {
+                stopped
+            } else {
+                format!("{stopped}. What it had written by then:\n\n{written}")
+            },
+            true,
+            true,
+            shell_completion,
+        );
     }
 
     /// A worker that never finishes its turn would otherwise hold a slot forever, so the budget
@@ -4456,52 +5012,11 @@ impl Core {
                         .0;
                 }
             }
-            let (interrupt, written) = {
-                let mut inner = guard(&core.inner);
-                let Some(job) = inner.jobs.get(&job_id) else {
-                    return;
-                };
-                if job.settled() || job.turn != turn {
-                    return;
-                }
-                let runtime = WorkerRuntime::for_agent(&job.agent);
-                let reply = job.reply.trim();
-                let report = job.report.trim();
-                let written = if reply.is_empty() {
-                    report.to_string()
-                } else if report.is_empty() || reply.contains(report) {
-                    tail(reply, REPLY_LIMIT)
-                } else {
-                    tail(&format!("{report}\n\n{reply}"), REPLY_LIMIT)
-                };
-                let interrupt = runtime
-                    .ok()
-                    .and_then(|runtime| runtime.stage_interrupt(&mut inner, &job_id, false));
-                (interrupt, written)
-            };
-            if let Some((stdin, request)) = interrupt {
-                // A worker whose stdin is full must not delay teardown.
-                thread::spawn(move || {
-                    let _ = send_rpc(&stdin, &request);
-                });
-            }
             let stopped = format!(
                 "worker passed its {}s budget and was stopped",
                 timeout_ms / 1000
             );
-            core.finish_turn_with_completion(
-                &job_id,
-                STATUS_FAILED,
-                Some("timeout".into()),
-                if written.is_empty() {
-                    stopped
-                } else {
-                    format!("{stopped}. What it had written by then:\n\n{written}")
-                },
-                true,
-                true,
-                shell_completion,
-            );
+            core.stop_running_turn(&job_id, turn, "timeout", stopped, shell_completion);
         });
     }
 
@@ -5087,6 +5602,13 @@ impl Core {
                 plan: Vec::new(),
                 diff: None,
                 tokens: None,
+                token_counter: JobTokenCounter::default(),
+                cost_counter: CostCounter::default(),
+                token_warned: false,
+                held_by_limit: false,
+                token_baseline_pending: true,
+                claude_seen: HashSet::new(),
+                claude_partial: 0,
                 cost_usd: None,
                 quota: None,
                 outcome: Some("attached".into()),
@@ -5144,7 +5666,9 @@ impl Core {
                 .iter()
                 .filter(|id| {
                     inner.jobs.get(*id).is_some_and(|job| {
+                        // Clearing the history must not take a message that waits for the limit.
                         job.settled()
+                            && !job.held_by_limit
                             && job.status != STATUS_ATTACHED
                             && visible_to(planner, job.planner_id.as_deref())
                     })
@@ -5174,6 +5698,10 @@ impl Core {
     pub fn cancel_jobs(&self, job_ids: &[String]) -> Vec<String> {
         let mut cancelled = Vec::new();
         for job_id in job_ids.iter().cloned() {
+            let settled = guard(&self.inner)
+                .jobs
+                .get(&job_id)
+                .is_some_and(Job::settled);
             let staged = {
                 let mut inner = guard(&self.inner);
                 inner
@@ -5192,6 +5720,18 @@ impl Core {
                 "cancelled by the lead".into(),
                 true,
             );
+            // `finish` leaves a settled worker as it is, but its waiting messages are cancelled too.
+            // They are confirmed, or a restart would bring them back from the room.
+            if settled {
+                if let Some(job) = guard(&self.inner).jobs.get_mut(&job_id) {
+                    job.held_by_limit = false;
+                    job.returned = 0;
+                    let dropped = job.inbox.drain(..).filter_map(|item| item.room_message_id);
+                    job.room_unacked.extend(dropped);
+                }
+                self.persist();
+                self.confirm_room_messages(&job_id);
+            }
             cancelled.push(job_id);
         }
         cancelled
@@ -5376,7 +5916,20 @@ impl Core {
                     .map(ToOwned::to_owned);
             }
             "thread/tokenUsage/updated" => {
-                job.tokens = params.get("tokenUsage").cloned();
+                let usage = params.get("tokenUsage").cloned();
+                job.tokens = usage.clone();
+                let rise = usage
+                    .as_ref()
+                    .map(|usage| Self::codex_rise(job, usage))
+                    .unwrap_or(0);
+                drop(inner);
+                if self.note_spend(job_id, rise) {
+                    self.stop_for_tokens(job_id);
+                } else {
+                    let inner = guard(&self.inner);
+                    self.notify(&inner);
+                }
+                return;
             }
             "turn/completed" | "turn/failed" => {
                 let (status, outcome) = codex_turn_outcome(method, &params);
@@ -5449,6 +6002,14 @@ impl Core {
                 _ => {}
             },
             "assistant" => {
+                let rise = {
+                    let mut inner = guard(&self.inner);
+                    inner
+                        .jobs
+                        .get_mut(job_id)
+                        .map(|job| Self::claude_partial(job, message))
+                        .unwrap_or(0)
+                };
                 let text = message
                     .get("message")
                     .and_then(|m| m.get("content"))
@@ -5464,14 +6025,17 @@ impl Core {
                             .join("")
                     })
                     .unwrap_or_default();
-                if text.is_empty() {
-                    return;
+                // The stop keeps what the worker wrote, including the message that crossed the limit.
+                if !text.is_empty() {
+                    let mut inner = guard(&self.inner);
+                    if let Some(job) = inner.jobs.get_mut(job_id) {
+                        push_reply(&mut job.reply, &text);
+                    }
+                    self.notify(&inner);
                 }
-                let mut inner = guard(&self.inner);
-                if let Some(job) = inner.jobs.get_mut(job_id) {
-                    push_reply(&mut job.reply, &text);
+                if self.note_spend(job_id, rise) {
+                    self.stop_for_tokens(job_id);
                 }
-                self.notify(&inner);
             }
             "result" => {
                 let is_error = message
@@ -5486,11 +6050,29 @@ impl Core {
                     .to_string();
                 let usage = message.get("usage");
                 let turn_cost = message.get("total_cost_usd").and_then(Value::as_f64);
-                let cwd = {
+                let model_usage = message.get("modelUsage").cloned();
+                let (cwd, rise) = {
                     let mut inner = guard(&self.inner);
                     let cwd = inner.jobs.get(job_id).map(|job| job.cwd.clone());
+                    let mut rise = 0;
                     if let Some(job) = inner.jobs.get_mut(job_id) {
-                        if let Some(usage) = usage {
+                        job.claude_seen.clear();
+                        job.claude_partial = 0;
+                        if let Some(total) = model_usage.as_ref().and_then(model_usage_counts) {
+                            let last = usage
+                                .map(claude_token_count)
+                                .or_else(|| {
+                                    job.tokens
+                                        .as_ref()
+                                        .and_then(|tokens| tokens.get("last"))
+                                        .cloned()
+                                })
+                                .unwrap_or_else(|| total.clone());
+                            rise = job
+                                .token_counter
+                                .observe_total(counted_tokens("claude", &total));
+                            job.tokens = Some(json!({ "total": total, "last": last }));
+                        } else if let Some(usage) = usage {
                             let last = claude_token_count(usage);
                             let total = job
                                 .tokens
@@ -5498,16 +6080,21 @@ impl Core {
                                 .and_then(|tokens| tokens.get("total"))
                                 .map(|current| add_token_counts(current, &last))
                                 .unwrap_or_else(|| last.clone());
+                            rise = job
+                                .token_counter
+                                .observe_closed_turn(counted_tokens("claude", &last));
                             job.tokens = Some(json!({ "total": total, "last": last }));
                         }
                         if let Some(cost) =
                             turn_cost.filter(|cost| cost.is_finite() && *cost >= 0.0)
                         {
-                            job.cost_usd = Some(job.cost_usd.unwrap_or_default() + cost);
+                            job.cost_counter.observe_total(cost);
+                            job.cost_usd = Some(job.cost_counter.value());
                         }
                     }
-                    cwd
+                    (cwd, rise)
                 };
+                let _ = self.note_spend(job_id, rise);
                 if let Some(cwd) = cwd {
                     if let Ok(diff) = git(&PathBuf::from(&cwd), &["diff", "HEAD"]) {
                         if !diff.trim().is_empty() {
@@ -5604,6 +6191,10 @@ impl Core {
         let staged;
         let mut cursor_shell = None;
         let mut grok_shell = None;
+        let mut shell_token_rise = 0_u64;
+        let mut text = text;
+        let mut outcome = outcome;
+        let day_full;
         {
             let mut inner = guard(&self.inner);
             let serial_matches = |completion: &OneProcessCompletion| match completion {
@@ -5639,7 +6230,11 @@ impl Core {
                             .as_ref()
                             .and_then(|tokens| tokens.get("total"))
                             .map_or_else(|| last.clone(), |total| add_token_counts(total, last));
+                        let rise = job
+                            .token_counter
+                            .observe_turn(counted_tokens("cursor", last));
                         job.tokens = Some(json!({ "last": last, "total": total }));
+                        shell_token_rise = rise;
                     }
                     job.reply = text.clone();
                 }
@@ -5653,7 +6248,9 @@ impl Core {
                             .as_ref()
                             .and_then(|tokens| tokens.get("total"))
                             .map_or_else(|| last.clone(), |total| add_token_counts(total, last));
+                        let rise = job.token_counter.observe_turn(counted_tokens("grok", last));
                         job.tokens = Some(json!({ "last": last, "total": total }));
+                        shell_token_rise = rise;
                     }
                     job.reply = text.clone();
                 }
@@ -5681,9 +6278,55 @@ impl Core {
             if terminal {
                 job.teardown();
             }
+            // Spend of this turn is already on the job. Count it before deciding whether the next
+            // turn may start.
+            if shell_token_rise > 0 {
+                inner.record_rise(job_id, shell_token_rise);
+            }
+            let over_job = inner
+                .jobs
+                .get(job_id)
+                .is_some_and(|job| inner.job_over_limit(job));
+            day_full = inner.day_blocked();
+            // A correction (`announce` false) continues the turn it interrupted, so only the job's
+            // own limit stops it.
+            let hold_follow_up = over_job || (announce && day_full);
+            let Some(job) = inner.jobs.get_mut(job_id) else {
+                return;
+            };
+            // Only what would have started by itself, or was stopped by the limit, starts again.
+            let carries_on = if matches!(job.agent.as_str(), "cursor" | "grok") {
+                status == STATUS_DONE
+            } else {
+                !terminal || outcome.as_deref() == Some(OUTCOME_TOKEN_LIMIT)
+            };
+            job.held_by_limit = hold_follow_up && !job.inbox.is_empty() && carries_on;
+            // A correction that cannot start would leave the planner waiting for news.
+            let stopped_correction = !announce && job.held_by_limit;
+            if stopped_correction {
+                text = tail(job.reply.trim(), REPLY_LIMIT);
+                outcome = Some(OUTCOME_TOKEN_LIMIT.into());
+                job.outcome = outcome.clone();
+            }
+            let mut notes = Vec::new();
+            if over_job && (stopped_correction || outcome.as_deref() != Some(OUTCOME_TOKEN_LIMIT)) {
+                notes.push(NO_MORE_MESSAGES);
+            }
+            if job.held_by_limit {
+                notes.push(MESSAGE_WAITING);
+            }
+            if !notes.is_empty() {
+                let body = text.trim();
+                let gap = if body.is_empty() { "" } else { "\n\n" };
+                text = format!("{body}{gap}{}", notes.join(" "));
+                job.report.clone_from(&text);
+            }
+            let announce_end = announce || stopped_correction;
             // A Cursor/Grok turn is one process: a follow-up that waited for it starts the next one.
-            let continue_shell =
-                completion.is_some() && status == STATUS_DONE && !job.inbox.is_empty();
+            let continue_shell = completion.is_some()
+                && status == STATUS_DONE
+                && !job.inbox.is_empty()
+                && !hold_follow_up;
             if continue_shell {
                 job.status = STATUS_QUEUED.to_string();
             } else if matches!(job.agent.as_str(), "cursor" | "grok") && status != STATUS_DONE {
@@ -5705,13 +6348,13 @@ impl Core {
             inner.deliveries.retain(|delivery| {
                 !(delivery.kind == DELIVERY_BLOCKED && delivery.job_id == job_id)
             });
-            if announce {
+            if announce_end {
                 inner.push_delivery(DELIVERY_DONE, job_id, outcome, text);
             }
 
             // Anything sent while this worker was busy waited here rather than interrupting it or
             // being refused. It goes out now, on the slot the worker just gave back.
-            staged = (!terminal)
+            staged = (!terminal && !hold_follow_up)
                 .then(|| next_from_inbox(&mut inner, job_id))
                 .flatten();
             if staged.is_some() {
@@ -5765,6 +6408,9 @@ impl Core {
             }
             self.room_messages_delivered(job_id, &room_ids);
         }
+        if day_full {
+            self.arm_day_wait();
+        }
         self.persist();
         if owes_room {
             self.confirm_room_messages(job_id);
@@ -5777,12 +6423,30 @@ impl Core {
         loop {
             let next = {
                 let mut inner = guard(&self.inner);
+                if inner.day_blocked() {
+                    let waiting =
+                        !inner.queue.is_empty() || inner.jobs.values().any(|job| job.held_by_limit);
+                    drop(inner);
+                    if waiting {
+                        self.arm_day_wait();
+                    }
+                    break;
+                }
                 let mut next = None;
+                let mut held = Vec::new();
                 while inner.running() < inner.max_concurrent {
                     let Some(id) = inner.queue.pop_front() else {
                         break;
                     };
                     // Taken under the same lock as the pop, so two drains cannot both see room.
+                    let over = inner
+                        .jobs
+                        .get(&id)
+                        .is_some_and(|job| inner.job_over_limit(job));
+                    if over {
+                        held.push(id);
+                        continue;
+                    }
                     if let Some(job) = inner
                         .jobs
                         .get_mut(&id)
@@ -5792,6 +6456,9 @@ impl Core {
                         next = Some(id);
                         break;
                     }
+                }
+                for id in held.into_iter().rev() {
+                    inner.queue.push_front(id);
                 }
                 next
             };
@@ -6531,7 +7198,7 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "oc_delegate",
-            "description": "Hand independent units of work to Codex, Claude, Cursor or Grok workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with oc_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see oc_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe. When the response includes wait, run the one for your shell in the background if none is already running, end the turn, and call oc_check when it exits; oc_check with wait still works.",
+            "description": "Hand independent units of work to Codex, Claude, Cursor or Grok workers that Alethe runs as separate processes. These are NOT your own subagents: they are a different agent on its own token budget, so their reading and writing costs you nothing but the task text. Prefer this over launching subagents of your own for the same work. They also outlive the turn, can be corrected mid-run with oc_steer, and can each take an isolated git worktree. Returns job ids immediately; the workers run in parallel. Delegate when the work splits into units that each need their own reading and judgement, and there are at least two of them: one unit per area of the codebase, per service, per feature. Send every unit in ONE call so they run at the same time, and make each task self contained. Always say what the work is in kind, and set effortClass when you can tell how much thinking it needs. Name neither role nor model and Alethe picks the role from the person's routing rules - kind, effortClass and the live quotas decide; a role or model you name always wins over the rules. To run a worker phase of one of the person's playbooks (see oc_playbooks), pass playbook and phase instead: the phase, its rules, your facts and the live quotas then pick agent, model, effort, readOnly and isolate, and the response says why. Do NOT delegate work that is uniform across its inputs, that one command or script does in a single pass, or that is quicker to finish than to describe. When the response includes wait, run the one for your shell in the background if none is already running, end the turn, and call oc_check when it exits; oc_check with wait still works. A token limit per job or per day, set in Preferences, stops a worker or refuses new work once it is reached; only the person can raise it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -6659,7 +7326,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_status",
-            "description": "Your workers and shells without blocking: status, elapsed time, the last plan steps and token usage, with long texts trimmed. Lists the ones still active plus your most recent settled ones; omitted, omittedPlanners and omittedShells say how many were left out. Use oc_check for what a worker reported.",
+            "description": "Your workers and shells without blocking: status, elapsed time, the last plan steps and token usage, with long texts trimmed. Lists the ones still active plus your most recent settled ones; omitted, omittedPlanners and omittedShells say how many were left out. Use oc_check for what a worker reported. With a token limit set, each job shows its counted spend and limit, and so does the day.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -6672,7 +7339,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_steer",
-            "description": "Correct a worker while its turn is still running, without killing it or losing its context. Use this instead of cancelling when the worker is heading the wrong way.",
+            "description": "Correct a worker while its turn is still running, without killing it or losing its context. Use this instead of cancelling when the worker is heading the wrong way. A job that has reached its token limit refuses this until the person raises the limit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -6684,7 +7351,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_send",
-            "description": "Give a worker more work on its existing thread, keeping everything it already learned. If it is still busy the message waits and starts as its next turn, or with worker rooms on reaches it during the current one, so you never have to interrupt it or poll for it to be free. Use oc_steer instead when the turn it is running now is going the wrong way. When the worker is blocked on a question, this message is the answer and reaches it in the same turn.",
+            "description": "Give a worker more work on its existing thread, keeping everything it already learned. If it is still busy the message waits and starts as its next turn, or with worker rooms on reaches it during the current one, so you never have to interrupt it or poll for it to be free. Use oc_steer instead when the turn it is running now is going the wrong way. When the worker is blocked on a question, this message is the answer and reaches it in the same turn. A job or day that has reached its token limit refuses a message that would start a turn; a message already waiting stays until the limit rises or the day changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -6947,6 +7614,7 @@ pub fn restart_job(core: &Core, job_id: &str) -> Result<Value, String> {
             job.playbook.clone(),
         )
     };
+    core.refuse_if_day_blocked()?;
     if active {
         let mut cancel = Map::new();
         cancel.insert("jobIds".into(), json!([job_id]));
@@ -6972,6 +7640,14 @@ pub fn call_tool(
     // Older planners can still call their cached tool names after an upgrade.
     let alias = name.strip_prefix("alethe_").map(|suffix| format!("oc_{suffix}"));
     let name = alias.as_deref().unwrap_or(name);
+    if let Some(field) = ["jobTokenLimit", "dayTokenLimit", "tokenLimit"]
+        .into_iter()
+        .find(|field| arguments.contains_key(*field))
+    {
+        return Err(format!(
+            "{field} is set in Preferences; a tool call cannot pass it"
+        ));
+    }
     let mut value = dispatch_tool(core, name, arguments, planner)?;
     let (Some(block), Some(map)) = (core.fitness_block(), value.as_object_mut()) else {
         return Ok(value);
@@ -7047,6 +7723,7 @@ fn dispatch_tool(
 ) -> Result<Value, String> {
     match name {
         "oc_delegate" => {
+            core.refuse_if_day_blocked()?;
             let from_playbook = resolve_playbook(core, arguments, planner)?;
             let arguments = from_playbook
                 .as_ref()
@@ -7372,6 +8049,13 @@ fn dispatch_tool(
                             plan: Vec::new(),
                             diff: None,
                             tokens: None,
+                            token_counter: JobTokenCounter::default(),
+                            cost_counter: CostCounter::default(),
+                            token_warned: false,
+                            held_by_limit: false,
+                            token_baseline_pending: false,
+                            claude_seen: HashSet::new(),
+                            claude_partial: 0,
                             cost_usd: None,
                             quota: None,
                             outcome: None,
@@ -7616,11 +8300,29 @@ fn dispatch_tool(
             }
             let mut inner = guard(&core.inner);
             let rooms_linked = inner.rooms_linked;
+            let (over, idle, agent) = {
+                let job = inner
+                    .jobs
+                    .get(&job_id)
+                    .ok_or_else(|| format!("unknown job {job_id}"))?;
+                (
+                    inner.job_over_limit(job),
+                    job.status != STATUS_RUNNING && job.status != STATUS_BLOCKED,
+                    job.agent.clone(),
+                )
+            };
+            if over {
+                let job = inner.jobs.get(&job_id).expect("job");
+                return Err(Core::job_limit_error(&inner, job));
+            }
+            if idle && inner.day_blocked() {
+                return Err(Core::day_limit_error(&inner));
+            }
             let job = inner
                 .jobs
                 .get(&job_id)
                 .ok_or_else(|| format!("unknown job {job_id}"))?;
-            if job.agent == "grok" {
+            if agent == "grok" {
                 if !rooms_linked {
                     return Err(unsupported_capability("steer", "grok", None));
                 }
@@ -7836,6 +8538,13 @@ mod restart_tests {
             plan: Vec::new(),
             diff: None,
             tokens: None,
+            token_counter: JobTokenCounter::default(),
+            cost_counter: CostCounter::default(),
+            token_warned: false,
+            held_by_limit: false,
+            token_baseline_pending: false,
+            claude_seen: HashSet::new(),
+            claude_partial: 0,
             cost_usd: None,
             quota: None,
             outcome: Some("failed".into()),
@@ -10026,6 +10735,300 @@ mod lifecycle_tests {
             .unwrap()
             .is_none());
         assert_eq!(waiting_texts(&core), ["main only"]);
+    }
+
+    fn limited(spent: u64, status: &str) -> Job {
+        Job {
+            token_counter: JobTokenCounter::seed(spent),
+            thread_id: Some("main".into()),
+            ..job("job-01", "p", status)
+        }
+    }
+
+    fn waiting_message() -> VecDeque<InboxItem> {
+        VecDeque::from([InboxItem {
+            text: "do this instead".into(),
+            room_message_id: None,
+        }])
+    }
+
+    fn kinds(core: &Core) -> Vec<String> {
+        guard(&core.inner)
+            .deliveries
+            .iter()
+            .map(|delivery| delivery.kind.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_correction_held_by_the_job_limit_is_reported_and_starts_after_a_raise() {
+        let core = core_with(vec![Job {
+            inbox: waiting_message(),
+            reply: "half way".into(),
+            ..limited(120, STATUS_RUNNING)
+        }]);
+        guard(&core.inner).job_token_limit = 100;
+        core.finish_turn(
+            "job-01",
+            STATUS_INTERRUPTED,
+            None,
+            String::new(),
+            false,
+            false,
+        );
+        {
+            let inner = guard(&core.inner);
+            let job = &inner.jobs["job-01"];
+            assert!(job.held_by_limit);
+            assert_eq!(job.inbox.len(), 1);
+            assert_eq!(job.outcome.as_deref(), Some(OUTCOME_TOKEN_LIMIT));
+            assert!(job.report.contains("half way") && job.report.contains(MESSAGE_WAITING));
+        }
+        assert_eq!(kinds(&core), [DELIVERY_DONE]);
+
+        // Full, so the restarted worker stays in the queue instead of launching a program.
+        guard(&core.inner).max_concurrent = 0;
+        core.resume_limited_work();
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_INTERRUPTED);
+        guard(&core.inner).job_token_limit = 1_000;
+        core.resume_limited_work();
+        let inner = guard(&core.inner);
+        assert_eq!(inner.jobs["job-01"].status, STATUS_QUEUED);
+        assert_eq!(inner.jobs["job-01"].inbox.len(), 1);
+    }
+
+    #[test]
+    fn a_cancelled_worker_does_not_come_back_when_the_limit_rises() {
+        let core = core_with(vec![
+            Job {
+                inbox: waiting_message(),
+                held_by_limit: true,
+                ..limited(120, STATUS_DONE)
+            },
+            // Settled with a message left over, but no limit held it.
+            Job {
+                id: "job-02".into(),
+                inbox: waiting_message(),
+                ..limited(0, STATUS_CANCELLED)
+            },
+        ]);
+        guard(&core.inner).max_concurrent = 0;
+        core.cancel_jobs(&["job-01".into()]);
+        core.resume_limited_work();
+        let inner = guard(&core.inner);
+        assert_eq!(inner.jobs["job-01"].status, STATUS_DONE);
+        assert_eq!(inner.jobs["job-02"].status, STATUS_CANCELLED);
+    }
+
+    #[test]
+    fn a_role_row_for_one_orchestrator_sets_the_limit_in_any_order() {
+        let row = |orchestrator: Value, limit: Value| {
+            serde_json::from_value::<Role>(json!({
+                "name": "reviewer", "agent": "codex", "readOnly": true,
+                "orchestrator": orchestrator, "tokenLimit": limit
+            }))
+            .unwrap()
+        };
+        let general = row(Value::Null, json!(0));
+        let own = row(json!("claude"), json!(100));
+        let core = core_with(Vec::new());
+        let mut inner = guard(&core.inner);
+        inner.job_token_limit = 7;
+        for roles in [vec![general.clone(), own.clone()], vec![own, general]] {
+            inner.roles = roles;
+            let limit = |inner: &Inner, orchestrator: Option<&str>| {
+                let profile = RoleRef {
+                    name: "reviewer".into(),
+                    orchestrator: orchestrator.map(ToOwned::to_owned),
+                };
+                inner.limit_for(Some("reviewer"), Some(&profile))
+            };
+            assert_eq!(limit(&inner, Some("claude")), Some(100));
+            assert_eq!(limit(&inner, None), None, "its own 0 means no limit");
+        }
+        assert_eq!(inner.limit_for(None, None), Some(7));
+    }
+
+    #[test]
+    fn clearing_the_history_keeps_a_worker_with_a_held_message() {
+        let core = core_with(vec![
+            Job {
+                inbox: waiting_message(),
+                held_by_limit: true,
+                ..limited(120, STATUS_DONE)
+            },
+            Job {
+                id: "job-02".into(),
+                ..limited(0, STATUS_DONE)
+            },
+        ]);
+        assert_eq!(core.clear_settled_jobs(None), ["job-02"]);
+        assert_eq!(guard(&core.inner).jobs["job-01"].inbox.len(), 1);
+    }
+
+    #[test]
+    fn a_held_message_and_the_day_spend_survive_reopening_the_app() {
+        let dir = std::env::temp_dir().join(format!("onetho-tokens-{}", nanoid::nanoid!(8)));
+        let store = dir.join("orchestrator.json");
+        let mut inbox = waiting_message();
+        inbox[0].room_message_id = Some("msg-1".into());
+        let core = core_with(vec![
+            Job {
+                inbox,
+                held_by_limit: true,
+                ..limited(120, STATUS_DONE)
+            },
+            Job {
+                id: "job-02".into(),
+                agent: "claude".into(),
+                ..limited(0, STATUS_RUNNING)
+            },
+        ]);
+        core.set_store(store.clone());
+        guard(&core.inner).day_token_limit = 100;
+        // The first rise is saved, the second is too soon, and the one that fills the day is saved.
+        for (sum, saved) in [(40, 40), (50, 40), (110, 110)] {
+            let rise = {
+                let mut inner = guard(&core.inner);
+                let job = inner.jobs.get_mut("job-02").unwrap();
+                job.token_counter.observe_partial(sum)
+            };
+            core.note_spend("job-02", rise);
+            let written: Value = serde_json::from_slice(&std::fs::read(&store).unwrap()).unwrap();
+            assert_eq!(written["dayTokens"]["spent"], json!(saved));
+        }
+
+        let reopened = core_with(Vec::new());
+        reopened.set_store(store);
+        reopened.restore();
+        reopened.resume_limited_work();
+        {
+            let mut inner = guard(&reopened.inner);
+            assert_eq!(inner.day_spent, 110);
+            let held = &inner.jobs["job-01"];
+            assert_eq!(held.status, STATUS_DONE, "nothing starts by itself");
+            assert_eq!(held.inbox[0].text, "do this instead");
+            assert_eq!(held.inbox[0].room_message_id.as_deref(), Some("msg-1"));
+            // The cut Claude turn had 110; 40 more in the next one make 150, not a new start.
+            let cut = inner.jobs.get_mut("job-02").unwrap();
+            assert_eq!(cut.claude_partial, 110);
+            assert_eq!(
+                cut.token_counter.observe_partial(cut.claude_partial + 40),
+                40
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_message_codex_refuses_after_the_day_filled_waits_for_the_next_day() {
+        let (mut child, stdin) = holding_stdin();
+        let (core, rooms, id) = steering_codex(&stdin);
+        {
+            let mut inner = guard(&core.inner);
+            inner.roll_day();
+            inner.day_token_limit = 10;
+            inner.day_spent = 10;
+        }
+        core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
+        assert!(!guard(&core.inner).jobs["job-01"].held_by_limit);
+        let refused = json!({ "id": id, "error": { "message": "no turn" } });
+        core.on_codex_message("job-01", &stdin, "", &refused);
+        assert!(guard(&core.inner).jobs["job-01"].held_by_limit);
+        assert_eq!(waiting_texts(&core), ["steer me"]);
+        assert!(guard(&rooms.acked).is_empty());
+        assert!(core.day_wait.load(Ordering::SeqCst), "it wakes by itself");
+
+        guard(&core.inner).max_concurrent = 0;
+        core.pretend_next_day();
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_QUEUED);
+        assert_eq!(waiting_texts(&core), ["steer me"]);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn cancelling_a_settled_worker_drops_the_message_it_held() {
+        let core = core_with(vec![Job {
+            agent: "grok".into(),
+            inbox: waiting_message(),
+            held_by_limit: true,
+            ..limited(120, STATUS_DONE)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        core.cancel_jobs(&["job-01".into()]);
+        assert!(guard(&core.inner).jobs["job-01"].inbox.is_empty());
+        core.send_message("job-01", "a new one".into())
+            .expect("sent");
+        assert_eq!(waiting_texts(&core), ["a new one"]);
+    }
+
+    #[test]
+    fn work_held_by_both_limits_still_waits_for_the_next_day() {
+        let core = core_with(vec![Job {
+            inbox: waiting_message(),
+            held_by_limit: true,
+            ..limited(120, STATUS_DONE)
+        }]);
+        {
+            let mut inner = guard(&core.inner);
+            inner.roll_day();
+            inner.day_token_limit = 100;
+            inner.day_spent = 120;
+        }
+        core.resume_limited_work();
+        assert!(core.day_wait.load(Ordering::SeqCst));
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_DONE);
+    }
+
+    #[test]
+    fn a_turn_that_failed_keeps_its_follow_up_for_the_next_day() {
+        for (terminal, held) in [(false, true), (true, false)] {
+            let core = core_with(vec![Job {
+                agent: "claude".into(),
+                inbox: waiting_message(),
+                ..limited(20, STATUS_RUNNING)
+            }]);
+            {
+                let mut inner = guard(&core.inner);
+                inner.roll_day();
+                inner.day_token_limit = 10;
+                inner.day_spent = 20;
+            }
+            core.finish(
+                "job-01",
+                STATUS_FAILED,
+                Some("failed".into()),
+                String::new(),
+                terminal,
+            );
+            assert_eq!(guard(&core.inner).jobs["job-01"].held_by_limit, held);
+        }
+    }
+
+    #[test]
+    fn the_token_warning_is_not_sent_with_the_stop_and_comes_back_after_a_raise() {
+        let core = core_with(vec![limited(0, STATUS_RUNNING)]);
+        let spend = |rise: u64| {
+            let mut inner = guard(&core.inner);
+            let job = inner.jobs.get_mut("job-01").unwrap();
+            let total = job.token_counter.spent() + rise;
+            job.token_counter.observe_total(total);
+            inner.record_rise("job-01", rise)
+        };
+        guard(&core.inner).job_token_limit = 100;
+        assert!(spend(100));
+        assert!(kinds(&core).is_empty());
+
+        guard(&core.inner).job_token_limit = 200;
+        assert!(!spend(60));
+        assert!(!spend(1));
+        assert_eq!(kinds(&core), [DELIVERY_TOKEN_WARNING]);
+
+        guard(&core.inner).job_token_limit = 1_000;
+        assert!(!spend(1));
+        assert!(!spend(700));
+        assert_eq!(kinds(&core), [DELIVERY_TOKEN_WARNING; 2]);
     }
 
     #[test]

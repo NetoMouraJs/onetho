@@ -112,6 +112,8 @@ describe('preference normalization', () => {
       roles: [],
       maxConcurrent: 4,
       defaultTimeoutSeconds: 900,
+      jobTokenLimit: 0,
+      dayTokenLimit: 0,
       workerDisabledPlugins: [],
       routing: DEFAULT_PREFERENCES.orchestration.routing,
       skill: DEFAULT_PREFERENCES.orchestration.skill,
@@ -331,6 +333,8 @@ describe('preference normalization', () => {
     expect(preferences.orchestration).toEqual({
       maxConcurrent: 16,
       defaultTimeoutSeconds: 900,
+      jobTokenLimit: 0,
+      dayTokenLimit: 0,
       // A stored role without MCP access set is kept with it off.
       roles: [reviewer, writer, { ...writer, name: 'thinker', effort: 'high' }].map((role) => ({
         ...role,

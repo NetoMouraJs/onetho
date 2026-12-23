@@ -160,6 +160,30 @@ describe('normalizeOrchestrationSettings', () => {
   it('adds default routing settings to settings stored before routing existed', () => {
     const result = normalizeOrchestrationSettings({ roles: [], maxConcurrent: 4 })
     expect(result.routing).toEqual(DEFAULT_ROUTING_SETTINGS)
+    expect(result.jobTokenLimit).toBe(0)
+    expect(result.dayTokenLimit).toBe(0)
+  })
+
+  it('keeps a role token limit and treats a missing one as the general limit', () => {
+    const result = normalizeOrchestrationSettings({
+      roles: [
+        {
+          name: 'reviewer',
+          agent: 'codex',
+          model: null,
+          effort: null,
+          readOnly: true,
+          timeoutSeconds: null,
+          tokenLimit: 50,
+        },
+      ],
+      maxConcurrent: 4,
+      jobTokenLimit: 100,
+      dayTokenLimit: 200,
+    })
+    expect(result.jobTokenLimit).toBe(100)
+    expect(result.dayTokenLimit).toBe(200)
+    expect(result.roles[0]?.tokenLimit).toBe(50)
   })
 
   it('normalizes routing stored alongside the roles', () => {
