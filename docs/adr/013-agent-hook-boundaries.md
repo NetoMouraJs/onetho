@@ -19,7 +19,8 @@ and Exit, stop further settings writes and replace the content of only those tra
 `{}`, retrying failures at the later exit event. Claude Code stores `--settings <path>` with a
 session and repeats it on resume, so the path must outlive the app
 ([#159](https://github.com/NetoMouraJs/onetho/issues/159)). On start, remove settings files that
-hold exactly `{}` and were emptied more than 30 days ago. Keep main's permission release, voice hooks and Codex configuration.
+hold exactly `{}`, were emptied more than 30 days ago and carry the port this app now listens on:
+no other running app writes those. Keep main's permission release, voice hooks and Codex configuration.
 
 ## Alternatives rejected
 
@@ -44,10 +45,11 @@ persisted workspace data or remove Codex's install-scoped forwarding scripts.
 
 ## Source references
 
-- Route validation: [hook_route](../../src-tauri/src/agent_events.rs#L1077).
-- Request boundary: [accept_hook_request](../../src-tauri/src/agent_events.rs#L1091).
-- Redacted diagnostics: [hook_log_line](../../src-tauri/src/agent_events.rs#L214).
-- Settings ownership: [HookSettingsFiles](../../src-tauri/src/agent_events.rs#L480).
-- Settings writer: [agent_hooks_settings_path](../../src-tauri/src/agent_events.rs#L528).
-- Exit cleanup: [cleanup_settings_files](../../src-tauri/src/agent_events.rs#L517) and
-  [run event handling](../../src-tauri/src/lib.rs#L759).
+- Route validation: [hook_route](../../src-tauri/src/agent_events.rs#L1708).
+- Request boundary: [accept_hook_request](../../src-tauri/src/agent_events.rs#L1744).
+- Redacted diagnostics: [hook_log_line](../../src-tauri/src/agent_events.rs#L231).
+- Settings ownership: [HookSettingsFiles](../../src-tauri/src/agent_events.rs#L528).
+- Settings writer: [agent_hooks_settings_path](../../src-tauri/src/agent_events.rs#L626).
+- Exit cleanup: [cleanup_settings_files](../../src-tauri/src/agent_events.rs#L606) and
+  [run event handling](../../src-tauri/src/lib.rs#L784).
+- Start cleanup: [prune_emptied_settings_files](../../src-tauri/src/agent_events.rs#L616).

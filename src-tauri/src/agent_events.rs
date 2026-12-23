@@ -546,7 +546,9 @@ impl HookSettingsFiles {
         self.closing = true;
         self.paths.retain(|path| {
             write_private_file(path, EMPTY_HOOK_SETTINGS).is_err()
-                && path.parent().is_some_and(Path::exists)
+                && !path
+                    .parent()
+                    .is_some_and(|dir| matches!(dir.try_exists(), Ok(false)))
         });
         if self.paths.is_empty() {
             return Ok(());
@@ -557,18 +559,21 @@ impl HookSettingsFiles {
         ))
     }
 
-    /// Removes files emptied long ago. One with content may belong to another running app. Takes
-    /// `self` so a terminal starting now cannot write a file between the check and the removal.
-    fn prune_emptied(&self, dir: &Path, now: std::time::SystemTime) {
+    /// Removes files emptied long ago, only for the port this app listens on: no other running app
+    /// writes those. Takes `self` so a terminal starting now cannot write a file between the check
+    /// and the removal.
+    fn prune_emptied(&self, dir: &Path, port: u16, now: std::time::SystemTime) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
+        let ours = format!("{HOOK_SETTINGS_PREFIX}{port}-");
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if !name.starts_with(HOOK_SETTINGS_PREFIX) || !name.ends_with(".json") {
+            let written_here = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&ours)?.strip_suffix(".json"))
+                .is_some_and(|rest| rest.starts_with("full-") || rest.starts_with("session-"));
+            if !written_here {
                 continue;
             }
             let path = entry.path();
@@ -608,12 +613,12 @@ pub fn cleanup_settings_files() {
     }
 }
 
-fn prune_emptied_settings_files() {
+fn prune_emptied_settings_files(port: u16) {
     let Ok(dir) = hook_settings_dir() else {
         return;
     };
     if let Ok(files) = hook_settings_files().lock() {
-        files.prune_emptied(&dir, std::time::SystemTime::now());
+        files.prune_emptied(&dir, port, std::time::SystemTime::now());
     }
 }
 
@@ -831,22 +836,31 @@ mod settings_cleanup_tests {
     fn start_removes_only_settings_emptied_long_ago() {
         let directory = scratch();
         let emptied = directory.join("alethe-agent-hooks-9123-full-a.json");
-        let in_use = directory.join("alethe-agent-hooks-9124-full-b.json");
-        let other = directory.join("someone-else.json");
+        let in_use = directory.join("alethe-agent-hooks-9123-session-b.json");
+        let kept_files = [
+            "alethe-agent-hooks-9124-full-a.json",
+            "alethe-agent-hooks-9123-backup.json",
+            "alethe-agent-hooks-backup.json",
+            "someone-else.json",
+        ]
+        .map(|name| directory.join(name));
         let folder = directory.join("alethe-agent-hooks-9123-full-c.json");
         std::fs::write(&emptied, b"{}").unwrap();
         std::fs::write(&in_use, b"{\"hooks\":{}}").unwrap();
-        std::fs::write(&other, b"{}").unwrap();
+        for path in &kept_files {
+            std::fs::write(path, b"{}").unwrap();
+        }
         std::fs::create_dir(&folder).unwrap();
         let files = HookSettingsFiles::default();
         let kept = SystemTime::now() + EMPTY_HOOK_SETTINGS_KEEP;
 
-        files.prune_emptied(&directory, kept - Duration::from_secs(60 * 60));
+        files.prune_emptied(&directory, 9123, kept - Duration::from_secs(60 * 60));
         assert!(emptied.exists());
 
-        files.prune_emptied(&directory, kept + Duration::from_secs(60 * 60));
+        files.prune_emptied(&directory, 9123, kept + Duration::from_secs(60 * 60));
         assert!(!emptied.exists());
-        assert!(in_use.exists() && other.exists() && folder.exists());
+        assert!(in_use.exists() && folder.exists());
+        assert!(kept_files.iter().all(|path| path.exists()));
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1970,7 +1984,6 @@ pub fn start_listener(app: AppHandle) {
     // Terminals inherit these; a planner id from the terminal that launched Alethe must not reach workers.
     std::env::set_var(INSTANCE_ENV, install_tag());
     std::env::remove_var(PLANNER_ENV);
-    std::thread::spawn(prune_emptied_settings_files);
     std::thread::spawn(move || {
         let mut last_error: Option<String> = None;
         let mut bound: Option<(tiny_http::Server, u16)> = None;
@@ -2001,6 +2014,7 @@ pub fn start_listener(app: AppHandle) {
             state.core().set_worker_hooks(Some(port), None, None);
         }
         eprintln!("[agent_events] listening on {}", listener_addr(port));
+        std::thread::spawn(move || prune_emptied_settings_files(port));
 
         let sweeper = app.clone();
         std::thread::spawn(move || loop {
