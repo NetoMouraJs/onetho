@@ -154,11 +154,14 @@ describe('isValidRole for Cursor and Grok', () => {
     expect(isValidRole({ ...base, agent: 'grok', readOnly: false, effort: 'xhigh' })).toBe(true)
   })
 
-  it('offers the Grok efforts and excludes xhigh for Grok 4.5', () => {
+  it('offers only Grok model efforts and excludes xhigh for Grok 4.5 variants', () => {
     expect(grokEfforts(null)).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(grokEfforts('grok-4.7')).toEqual(['low', 'medium', 'high', 'xhigh'])
+    expect(grokEfforts('grok-4.7-high-fast')).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(grokEfforts('grok-4.6')).toEqual(['low', 'medium', 'high', 'xhigh'])
     expect(grokEfforts('grok-4.5')).toEqual(['low', 'medium', 'high'])
+    expect(grokEfforts('grok-4.5-fast')).toEqual(['low', 'medium', 'high'])
+    expect(grokEfforts('composer-2.5')).toEqual([])
   })
 
   it('accepts an allowMcp boolean and rejects a non-boolean', () => {
@@ -176,6 +179,21 @@ describe('isValidRole for Cursor and Grok', () => {
 })
 
 describe('normalizeOrchestrationSettings', () => {
+  it('keeps a Grok role with effort and drops a Cursor role with effort', () => {
+    const grok = {
+      name: 'reviewer',
+      agent: 'grok',
+      model: 'grok-4.7',
+      effort: 'xhigh',
+      readOnly: true,
+      timeoutSeconds: null,
+    }
+    const result = normalizeOrchestrationSettings({
+      roles: [grok, { ...grok, name: 'cursor-reviewer', agent: 'cursor' }],
+    })
+    expect(result.roles).toEqual([{ ...grok, allowMcp: false }])
+  })
+
   it('adds default routing settings to settings stored before routing existed', () => {
     const result = normalizeOrchestrationSettings({ roles: [], maxConcurrent: 4 })
     expect(result.routing).toEqual(DEFAULT_ROUTING_SETTINGS)

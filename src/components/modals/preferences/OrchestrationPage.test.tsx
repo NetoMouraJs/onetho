@@ -23,6 +23,7 @@ vi.mock('../../../lib/tauri/agents', () => ({
       ? [
           { id: 'grok-test', label: 'Grok Test Model' },
           { id: 'grok-4.5', label: 'Grok 4.5' },
+          { id: 'composer-2.5', label: 'Composer 2.5' },
         ]
       : [{ id: 'cursor-test', label: 'Cursor Test Model' }],
   ),
@@ -304,6 +305,33 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     ])
     fireEvent.click(screen.getByRole('option', { name: 'high' }))
     expect(orchestration().roles[0].effort).toBe('high')
+  })
+
+  it('clears Grok effort and disables the dropdown when switching to another model family', async () => {
+    withRoles([{ ...reviewer, agent: 'grok', model: 'grok-test', effort: 'xhigh' }])
+    render(<OrchestrationPage />)
+    await act(async () => {})
+
+    const effort = screen.getByRole('button', { name: 'Effort for reviewer' })
+    expect(effort).not.toBeDisabled()
+    choose('Model for reviewer', 'Composer 2.5')
+    expect(orchestration().roles[0]).toMatchObject({ model: 'composer-2.5', effort: null })
+    expect(effort).toBeDisabled()
+  })
+
+  it('allows clearing a saved effort when the Grok model offers no efforts', () => {
+    withRoles([{ ...reviewer, agent: 'grok', model: 'composer-2.5', effort: 'xhigh' }])
+    render(<OrchestrationPage />)
+
+    const effort = screen.getByRole('button', { name: 'Effort for reviewer' })
+    expect(effort).not.toBeDisabled()
+    fireEvent.click(effort)
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      "Model's default",
+    ])
+    fireEvent.click(screen.getByRole('option', { name: "Model's default" }))
+    expect(orchestration().roles[0].effort).toBeNull()
+    expect(effort).toBeDisabled()
   })
 
   it('offers the efforts Claude Code takes for a Claude role', () => {

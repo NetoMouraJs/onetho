@@ -552,6 +552,7 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
               const cursor = role.agent === 'cursor'
               const grok = role.agent === 'grok'
               const claude = role.agent === 'claude'
+              const efforts = effortsOf(role.agent, role.model)
               const readOnlyToggle = codex || cursor || grok
               const draft =
                 nameDraft && nameDraft.index === index && nameDraft.base === role.name
@@ -619,10 +620,10 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                     <Dropdown
                       value={role.effort ?? ''}
                       ariaLabel={t('prefs.orchestrationEffortFor', { name: label })}
-                      disabled={cursor}
+                      disabled={cursor || (grok && efforts.length === 0 && !role.effort)}
                       options={[
                         { value: '', label: t('prefs.orchestrationModelDefault') },
-                        ...effortsOf(role.agent, role.model).map((effort) => ({
+                        ...efforts.map((effort) => ({
                           value: effort,
                           label: effort,
                         })),
