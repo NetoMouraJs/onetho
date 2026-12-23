@@ -908,6 +908,8 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationModelsLoading': '正在读取 Codex 提供的模型…',
   'prefs.orchestrationModelsFailed': '无法列出 Codex 模型（{error}）。你仍然可以输入模型名称。',
   'prefs.orchestrationCustomModel': '使用“{value}”',
+  'prefs.orchestrationClaudeModelLatest': '{name}（最新）',
+  'prefs.orchestrationClaudeModelExtra': '{name}（最新，可能消耗额外额度）',
   'prefs.orchestrationCodexOnly': '仅限 Codex 工作者',
   'prefs.orchestrationCursorReadOnly':
     '默认开启：Ask 模式禁止写入和 Shell。关闭后才是显式可写的 Cursor 工作者（--force；默认绝不用 --yolo）。',
