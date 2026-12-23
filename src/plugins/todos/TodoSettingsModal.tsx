@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 
 import controls from '../../components/modals/controls.module.css'
 import { Modal } from '../../components/modals/Modal'
-import { pickDirectory } from '../../lib/dialog'
+import { confirmAction, pickDirectory } from '../../lib/dialog'
 import { useT } from '../../lib/i18n'
 import { ensureTodoTemplate } from '../../lib/tauri'
 import { useProjectsStore } from '../../stores/projectsStore'
@@ -71,8 +71,8 @@ export function TodoSettingsModal() {
     }
   }
 
-  const resetDefault = () => {
-    if (!window.confirm(t('todo.resetDefaultConfirm'))) return
+  const resetDefault = async () => {
+    if (!(await confirmAction(t('todo.resetDefaultConfirm')))) return
     resetTodosToDefault()
     closeModal()
   }
