@@ -978,6 +978,14 @@ export const en = {
   'prefs.orchestrationDefaultTimeout': 'Default budget per worker (seconds)',
   'prefs.orchestrationTimeoutHint':
     'Used when a planner names no budget. 0 lets a worker run without a limit.',
+  'prefs.orchestrationJobTokenLimit': 'Token limit per job',
+  'prefs.orchestrationJobTokenHint':
+    'Counted tokens: input outside the cache, cache creation and output. 0 means no limit. A role can set its own.',
+  'prefs.orchestrationDayTokenLimit': 'Token limit per day',
+  'prefs.orchestrationDayTokenHint':
+    'All workers together, on the local day. 0 means no limit. At the limit, new jobs and messages are refused; work already queued waits.',
+  'prefs.orchestrationTokenLimit': 'Tokens',
+  'prefs.orchestrationTokenLimitFor': 'Token limit for {name}',
   'prefs.orchestrationWorkerPlugins': 'Codex plugins off in workers',
   'prefs.orchestrationWorkerPluginsHint':
     'One plugin id per line or comma, such as ecc@ecc. Codex workers start without their hooks and context; your own hooks and MCP servers stay.',
@@ -2809,6 +2817,10 @@ export const en = {
   'orchestrator.emptyBody':
     'Ask an agent to delegate, and every worker Alethe starts shows up here as it runs.',
   'orchestrator.tokensTitle': 'Tokens this worker has used',
+  'orchestrator.dayTokens': 'day {spent} / {limit}',
+  'orchestrator.dayTokensTitle': 'Workers have used {spent} of {limit} tokens today',
+  'orchestrator.outcomeTimeout': 'Stopped at the time limit',
+  'orchestrator.outcomeTokenLimit': 'Stopped at the token limit',
   'orchestrator.costTitle': 'Session cost reported by this worker',
   'orchestrator.noPrice': 'no price',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens in this planner session',

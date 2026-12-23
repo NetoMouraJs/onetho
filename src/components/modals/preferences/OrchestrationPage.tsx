@@ -11,9 +11,10 @@ import {
   isOrchestrationName,
   MAX_CONCURRENT_LIMITS,
   MAX_TIMEOUT_SECONDS,
+  MAX_TOKEN_LIMIT,
   pluginIds,
 } from '../../../lib/orchestrationSettings'
-import { discoverProviderModels, type DiscoveredModel } from '../../../lib/tauri/agents'
+import { type DiscoveredModel, discoverProviderModels } from '../../../lib/tauri/agents'
 import { type CodexModelOption, orchestratorCodexModels } from '../../../lib/tauri/orchestrator'
 import { isLightTheme, useAppliedTheme } from '../../../lib/themes'
 import type {
@@ -67,6 +68,51 @@ function secondsFrom(raw: string): number | null | undefined {
   if (raw.trim() === '') return null
   const value = Number(raw)
   return Number.isInteger(value) && value >= 0 && value <= MAX_TIMEOUT_SECONDS ? value : undefined
+}
+
+/** A whole token limit from an input, or null when it is left empty. */
+function tokensFrom(raw: string): number | null | undefined {
+  if (raw.trim() === '') return null
+  const value = Number(raw)
+  return Number.isInteger(value) && value >= 0 && value <= MAX_TOKEN_LIMIT ? value : undefined
+}
+
+/** Saves on leaving the field: a limit applies at once, so half a number would stop workers. */
+function TokenLimitInput({
+  value,
+  onCommit,
+  placeholder,
+  label,
+}: {
+  value: number | null
+  onCommit: (tokens: number | null) => void
+  placeholder?: string
+  label?: string
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const commit = () => {
+    if (draft === null) return
+    const tokens = tokensFrom(draft)
+    setDraft(null)
+    if (tokens !== undefined && tokens !== value) onCommit(tokens)
+  }
+  return (
+    <input
+      className={controls.input}
+      type="number"
+      min={0}
+      max={MAX_TOKEN_LIMIT}
+      step={1}
+      placeholder={placeholder}
+      aria-label={label}
+      value={draft ?? value ?? ''}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') commit()
+      }}
+    />
+  )
 }
 
 export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () => void } = {}) {
@@ -423,6 +469,22 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
             />
             <span className={controls.hint}>{t('prefs.orchestrationTimeoutHint')}</span>
           </label>
+          <label className={controls.field}>
+            <span className={controls.label}>{t('prefs.orchestrationJobTokenLimit')}</span>
+            <TokenLimitInput
+              value={settings.jobTokenLimit}
+              onCommit={(tokens) => tokens !== null && save({ jobTokenLimit: tokens })}
+            />
+            <span className={controls.hint}>{t('prefs.orchestrationJobTokenHint')}</span>
+          </label>
+          <label className={controls.field}>
+            <span className={controls.label}>{t('prefs.orchestrationDayTokenLimit')}</span>
+            <TokenLimitInput
+              value={settings.dayTokenLimit}
+              onCommit={(tokens) => tokens !== null && save({ dayTokenLimit: tokens })}
+            />
+            <span className={controls.hint}>{t('prefs.orchestrationDayTokenHint')}</span>
+          </label>
           <label className={`${controls.field} ${styles.pluginList}`}>
             <span className={controls.label}>{t('prefs.orchestrationWorkerPlugins')}</span>
             <textarea
@@ -467,6 +529,7 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
               <span>{t('prefs.orchestrationEffort')}</span>
               <span>{t('prefs.orchestrationReadOnly')}</span>
               <span>{t('prefs.orchestrationBudget')}</span>
+              <span>{t('prefs.orchestrationTokenLimit')}</span>
               <span>{t('prefs.orchestrationFallback')}</span>
               <span />
             </div>
@@ -594,6 +657,12 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                         const seconds = secondsFrom(event.target.value)
                         if (seconds !== undefined) saveRole(index, { timeoutSeconds: seconds })
                       }}
+                    />
+                    <TokenLimitInput
+                      placeholder={t('prefs.orchestrationBudgetDefault')}
+                      value={role.tokenLimit ?? null}
+                      label={t('prefs.orchestrationTokenLimitFor', { name: label })}
+                      onCommit={(tokens) => saveRole(index, { tokenLimit: tokens })}
                     />
                     <Dropdown
                       value={role.fallback ?? ''}

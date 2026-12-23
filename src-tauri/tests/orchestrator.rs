@@ -22,7 +22,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use orchestrator_core::{
-    handle_mcp_body, Core, Launcher, OrchestrationSettings, Planner, RuleSet, ShellHost,
+    handle_mcp_body, restart_job, Core, Launcher, OrchestrationSettings, Planner, RuleSet,
+    ShellHost,
 };
 
 fn rpc(core: &Core, id: u32, method: &str, params: Value) -> Value {
@@ -4322,4 +4323,556 @@ fn the_app_hub_shell_is_reused_and_a_planner_neither_adopts_nor_stops_it() {
     assert_eq!(core.snapshot()["shells"][0]["status"], "running");
     assert_eq!(open_calls(&host), 2);
     assert_eq!(stop_calls(&host), 2);
+}
+
+fn token_settings(job: u64, day: u64) -> OrchestrationSettings {
+    settings(json!({
+        "roles": [],
+        "maxConcurrent": 4,
+        "defaultTimeoutSeconds": 0,
+        "jobTokenLimit": job,
+        "dayTokenLimit": day
+    }))
+}
+
+fn claude_usage(input: u64, output: u64) -> String {
+    format!(
+        r#"{{"type":"assistant","message":{{"id":"msg-{input}-{output}","content":[{{"type":"text","text":"wrote this"}}],"usage":{{"input_tokens":{input},"output_tokens":{output}}}}}}}"#
+    )
+}
+
+// Accumulated totals are stored, so a restore does not add them again.
+#[test]
+fn restored_token_spend_is_not_counted_twice() {
+    let dir = workspace("token-restore");
+    let core = Core::default();
+    let store = dir.join("orchestrator.json");
+    core.set_store(store.clone());
+    core.apply_settings(token_settings(10_000, 0));
+    let transcript = format!(
+        "{}\n{}\n{}\n",
+        r#"{"type":"system","subtype":"init","session_id":"token-session"}"#,
+        claude_usage(10, 5),
+        r#"{"type":"result","is_error":false,"result":"done","usage":{"input_tokens":10,"output_tokens":5},"modelUsage":{"sonnet":{"inputTokens":10,"outputTokens":5,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}"#,
+    );
+    core.set_launcher(fake_claude_launcher(&dir, &transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["count"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    assert_eq!(job_field(&core, "job-01", "tokenSpend"), 15);
+
+    let restored = Core::default();
+    restored.set_store(store);
+    restored.restore();
+    restored.apply_settings(token_settings(10_000, 0));
+    assert_eq!(job_field(&restored, "job-01", "tokenSpend"), 15);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An attached Codex thread reports the past in its first total. Only that notice's last counts.
+#[test]
+fn an_attached_codex_session_does_not_bring_its_old_spend() {
+    let dir = workspace("token-attached");
+    let core = Core::default();
+    core.apply_settings(token_settings(10_000, 0));
+    core.attach_codex_session("sess-attached", &dir.to_string_lossy(), Some("old"), None)
+        .expect("attach");
+    let transcript = concat!(
+        r#"{"id":1,"result":{}}"#,
+        "\n",
+        r#"{"id":2,"result":{"thread":{"id":"sess-attached"}}}"#,
+        "\n",
+        r#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"inputTokens":1000,"cachedInputTokens":0,"outputTokens":0},"last":{"inputTokens":30,"cachedInputTokens":0,"outputTokens":10}}}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_codex_holding_launcher(&dir, transcript));
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "continue" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while job_field(&core, "job-01", "tokenSpend") != 40 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "attached spend: {}",
+            core.snapshot()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Two Claude turns whose session cost is 0.01 and then 0.03 leave the job at 0.03.
+#[test]
+fn claude_session_cost_follows_the_accumulated_total() {
+    let dir = workspace("token-cost");
+    let core = Core::default();
+    let first = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"cost-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"one","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        "\n",
+    );
+    let second = concat!(
+        r#"{"type":"result","is_error":false,"result":"two","total_cost_usd":0.03,"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_two_part_launcher(&dir, first, 2, second));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["cost"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    assert_eq!(job_field(&core, "job-01", "costUsd"), 0.01);
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "again" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while job_field(&core, "job-01", "costUsd") != 0.03 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cost: {}",
+            core.snapshot()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A subagent message counts, and the same message id counts once.
+#[test]
+fn a_claude_subagent_message_counts_once() {
+    let dir = workspace("token-subagent");
+    let core = Core::default();
+    core.apply_settings(token_settings(10_000, 0));
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"sub-session"}"#,
+        "\n",
+        r#"{"type":"assistant","parent_tool_use_id":"tool-1","message":{"id":"msg-sub","content":[],"usage":{"input_tokens":8,"output_tokens":2}}}"#,
+        "\n",
+        r#"{"type":"assistant","parent_tool_use_id":"tool-1","message":{"id":"msg-sub","content":[{"type":"text","text":"again"}],"usage":{"input_tokens":8,"output_tokens":2}}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_holding_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["sub"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while job_field(&core, "job-01", "tokenSpend") != 10 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "subagent spend: {}",
+            core.snapshot()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(job_field(&core, "job-01", "tokenSpend"), 10);
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The 80% warning is delivered once, and the worker keeps going.
+#[test]
+fn a_token_warning_is_delivered_once() {
+    let dir = workspace("token-warning");
+    let core = Core::default();
+    core.apply_settings(token_settings(100, 0));
+    let transcript = format!(
+        "{}\n{}\n{}\n",
+        r#"{"type":"system","subtype":"init","session_id":"warn-session"}"#,
+        claude_usage(70, 10),
+        claude_usage(5, 1).replace("msg-5-1", "msg-second"),
+    );
+    core.set_launcher(fake_claude_holding_launcher(&dir, &transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["warn"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    let checked = call(
+        &core,
+        "oc_check",
+        json!({ "wait": true, "timeoutMs": 8000 }),
+    );
+    let warnings = checked["deliveries"]
+        .as_array()
+        .expect("deliveries")
+        .iter()
+        .filter(|delivery| delivery["type"] == "worker_token_warning")
+        .count();
+    assert_eq!(warnings, 1, "{checked}");
+    assert_eq!(job_field(&core, "job-01", "status"), "running");
+    let again = call(
+        &core,
+        "oc_check",
+        json!({ "ack": checked["ack"], "wait": false }),
+    );
+    let again_warnings = again["deliveries"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .filter(|delivery| delivery["type"] == "worker_token_warning")
+        .count();
+    assert_eq!(again_warnings, 0, "{again}");
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Crossing the limit mid-turn stops the worker and keeps what it wrote.
+#[test]
+fn a_mid_turn_token_limit_stops_the_worker_with_its_text() {
+    let dir = workspace("token-stop");
+    let core = Core::default();
+    core.apply_settings(token_settings(20, 0));
+    let transcript = format!(
+        "{}\n{}\n",
+        r#"{"type":"system","subtype":"init","session_id":"stop-session"}"#,
+        claude_usage(15, 10),
+    );
+    core.set_launcher(fake_claude_holding_launcher(&dir, &transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["stop"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "failed",
+        Duration::from_secs(8)
+    ));
+    assert_eq!(job_field(&core, "job-01", "outcome"), "token_limit");
+    assert!(
+        job_field(&core, "job-01", "summary")
+            .as_str()
+            .unwrap_or_default()
+            .contains("wrote this"),
+        "{}",
+        core.snapshot()
+    );
+    let refused = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "more" }),
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Preferences"),
+        "{refused}"
+    );
+    core.apply_settings(token_settings(10_000, 0));
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "more" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A turn that ends by itself above the limit keeps its outcome and says it gets no more messages.
+#[test]
+fn a_turn_that_ends_above_the_token_limit_keeps_its_outcome() {
+    let dir = workspace("token-ended");
+    let core = Core::default();
+    core.apply_settings(token_settings(10, 0));
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"ended-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"finished","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["end"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    assert_eq!(job_field(&core, "job-01", "outcome"), "succeeded");
+    assert!(
+        job_field(&core, "job-01", "summary")
+            .as_str()
+            .unwrap_or_default()
+            .contains("will not receive more messages"),
+        "{}",
+        core.snapshot()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The day counter survives clearing history and reopening, and blocks new jobs until it rises.
+#[test]
+fn the_day_limit_survives_clearing_and_reopening() {
+    let dir = workspace("token-day");
+    let core = Core::default();
+    let store = dir.join("orchestrator.json");
+    core.set_store(store.clone());
+    core.apply_settings(token_settings(0, 10));
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"day-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"spent","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["spend"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    let refused = call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["again"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("day token limit"),
+        "{refused}"
+    );
+    let restart = restart_job(&core, "job-01");
+    assert!(
+        restart
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("day token limit")),
+        "{restart:?}"
+    );
+    core.clear_settled_jobs(None);
+    assert_eq!(core.snapshot()["dayTokenSpend"], 16);
+    let restored = Core::default();
+    restored.set_store(store);
+    restored.restore();
+    restored.apply_settings(token_settings(0, 10));
+    assert_eq!(restored.snapshot()["dayTokenSpend"], 16);
+    let still = call(
+        &restored,
+        "oc_delegate",
+        json!({ "tasks": ["again"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(
+        still["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("day token limit"),
+        "{still}"
+    );
+    restored.apply_settings(token_settings(0, 10_000));
+    let allowed = call(
+        &restored,
+        "oc_delegate",
+        json!({ "tasks": ["again"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(allowed.get("error").is_none(), "{allowed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A follow-up that waited stays queued at the day limit and starts when the day changes.
+#[test]
+fn a_queued_follow_up_starts_when_the_day_changes() {
+    let dir = workspace("token-day-queue");
+    let core = Core::default();
+    core.apply_settings(token_settings(0, 10));
+    let first = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"queue-session"}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg-live","content":[{"type":"text","text":"working"}],"usage":{"input_tokens":2,"output_tokens":1}}}"#,
+        "\n",
+    );
+    let then = concat!(
+        r#"{"type":"result","is_error":false,"result":"spent","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_two_part_launcher(&dir, first, 3, then));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["queue"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "running",
+        Duration::from_secs(5)
+    ));
+    thread::sleep(Duration::from_millis(400));
+    let queued = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "later" }),
+    );
+    assert_eq!(queued["queued"], json!("job-01"), "{queued}");
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(8)
+    ));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(job_field(&core, "job-01", "status"), "done");
+    core.pretend_next_day();
+    assert!(
+        wait_for_status(&core, "job-01", "running", Duration::from_secs(5)),
+        "{}",
+        core.snapshot()
+    );
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A raise closes the old process of a worker that waited. With no free slot the worker is queued, and
+// that process closing must not settle it.
+#[test]
+fn a_resumed_worker_waits_for_a_slot_while_its_old_process_closes() {
+    let dir = workspace("token-resume-slot");
+    let core = Core::default();
+    let limit = |job: u64| {
+        settings(json!({
+            "roles": [],
+            "maxConcurrent": 1,
+            "defaultTimeoutSeconds": 0,
+            "jobTokenLimit": job
+        }))
+    };
+    core.apply_settings(limit(10));
+    let first = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"slot-session"}"#,
+        "\n",
+    );
+    let then = concat!(
+        r#"{"type":"result","is_error":false,"result":"spent","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_two_part_launcher(&dir, first, 4, then));
+    let delegate = |task: &str| {
+        call(
+            &core,
+            "oc_delegate",
+            json!({ "tasks": [task], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+        )
+    };
+    let reaches = |job: &str, status: &str| {
+        assert!(
+            wait_for_status(&core, job, status, Duration::from_secs(12)),
+            "{job} never got {status}: {}",
+            core.snapshot()
+        );
+    };
+    delegate("first");
+    reaches("job-01", "running");
+    thread::sleep(Duration::from_millis(400));
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "later" }),
+    );
+    assert_eq!(sent["queued"], json!("job-01"), "{sent}");
+    reaches("job-01", "done");
+    delegate("second");
+    reaches("job-02", "running");
+
+    core.apply_settings(limit(1_000));
+    for _ in 0..15 {
+        assert_eq!(job_field(&core, "job-01", "status"), "queued");
+        thread::sleep(Duration::from_millis(100));
+    }
+    reaches("job-02", "done");
+    reaches("job-01", "running");
+    let _ = call(
+        &core,
+        "oc_cancel",
+        json!({ "jobIds": ["job-01", "job-02"] }),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// With no limit, status stays as it was. With a limit, spend and limit are visible and a tool cannot set them.
+#[test]
+fn token_limits_show_in_status_only_when_set_and_tools_cannot_change_them() {
+    let dir = workspace("token-status");
+    let core = Core::default();
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"status-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":3,"output_tokens":2}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["status"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    let bare = call(&core, "oc_status", json!({}));
+    assert!(bare["jobs"][0].get("tokenSpend").is_none(), "{bare}");
+    assert!(bare.get("dayTokenSpend").is_none(), "{bare}");
+
+    core.apply_settings(token_settings(100, 200));
+    let shown = call(&core, "oc_status", json!({}));
+    assert_eq!(shown["jobs"][0]["tokenLimit"], 100, "{shown}");
+    assert_eq!(shown["dayTokenLimit"], 200, "{shown}");
+    let refused = call(
+        &core,
+        "oc_delegate",
+        json!({
+            "tasks": ["nope"],
+            "cwd": dir.to_string_lossy(),
+            "agent": "claude",
+            "jobTokenLimit": 1
+        }),
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Preferences"),
+        "{refused}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

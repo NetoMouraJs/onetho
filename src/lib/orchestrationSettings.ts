@@ -30,6 +30,9 @@ export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 /** A week. Past what any worker budget needs, and far below what the orchestrator can hold. */
 export const MAX_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
 
+/** A token limit the preferences can store. 0 means no limit. */
+export const MAX_TOKEN_LIMIT = 1_000_000_000_000
+
 /**
  * A role, model or effort name the orchestrator accepts: not empty, no whitespace, and not starting
  * with `-`, because a Claude model ends up on a command line.
@@ -43,6 +46,9 @@ const optionalName = (value: unknown): value is string | null =>
 
 const wholeSeconds = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_TIMEOUT_SECONDS
+
+const wholeTokens = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_TOKEN_LIMIT
 
 /** A row's orchestrator: absent or null serves any planner. */
 const ORCHESTRATORS: readonly unknown[] = [undefined, null, 'claude', 'codex']
@@ -234,6 +240,7 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
     effort,
     readOnly,
     timeoutSeconds,
+    tokenLimit,
     orchestrator,
     extraArgs,
     env,
@@ -246,6 +253,7 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
   }
   if (!optionalName(model) || !optionalName(effort) || typeof readOnly !== 'boolean') return false
   if (timeoutSeconds !== null && !wholeSeconds(timeoutSeconds)) return false
+  if (tokenLimit !== undefined && tokenLimit !== null && !wholeTokens(tokenLimit)) return false
   if (!ORCHESTRATORS.includes(orchestrator)) return false
   if (extraArgs !== undefined && !isStringList(extraArgs)) return false
   if (env !== undefined && !isStringRecord(env)) return false
@@ -286,14 +294,24 @@ export function normalizeOrchestrationSettings(raw: unknown): OrchestrationSetti
   const defaultTimeoutSeconds = wholeSeconds(source.defaultTimeoutSeconds)
     ? source.defaultTimeoutSeconds
     : DEFAULTS.defaultTimeoutSeconds
+  const jobTokenLimit = wholeTokens(source.jobTokenLimit)
+    ? source.jobTokenLimit
+    : DEFAULTS.jobTokenLimit
+  const dayTokenLimit = wholeTokens(source.dayTokenLimit)
+    ? source.dayTokenLimit
+    : DEFAULTS.dayTokenLimit
   return {
-    roles: roles.map(({ fallback, orchestrator, allowMcp, ...rest }) => {
+    roles: roles.map(({ fallback, orchestrator, allowMcp, tokenLimit, ...rest }) => {
       const withMcp = { ...rest, allowMcp: allowMcp === true }
-      const role = orchestrator ? { ...withMcp, orchestrator } : withMcp
+      const withTokens =
+        tokenLimit === undefined || tokenLimit === null ? withMcp : { ...withMcp, tokenLimit }
+      const role = orchestrator ? { ...withTokens, orchestrator } : withTokens
       return fallback && canFallBackToName(role, fallback, roles) ? { ...role, fallback } : role
     }),
     maxConcurrent,
     defaultTimeoutSeconds,
+    jobTokenLimit,
+    dayTokenLimit,
     workerDisabledPlugins: pluginIds(
       Array.isArray(source.workerDisabledPlugins) ? source.workerDisabledPlugins : [],
     ),

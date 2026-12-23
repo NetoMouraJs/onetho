@@ -10,6 +10,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Preferences can set a token limit per job and per local day, off by default.
+  A role can set its own job limit. At 80% the planner is warned once; at the
+  limit the worker stops with `token_limit`, and a send to that job is refused
+  until the limit is raised. The day limit refuses new jobs and new turns, and
+  work already waiting starts when the day changes or the limit is raised
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
 - Role settings and the project model list offer the Claude aliases `opus`,
   `sonnet`, `haiku` and `fable`. Each alias follows the current release of that
   family
@@ -49,6 +55,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- A Claude worker that runs several turns now keeps the session cost the CLI
+  reports, instead of adding each turn's accumulated cost again
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
 - The Grok model list asks the same program the Grok worker starts, including
   `agent-host` when that is the installed launcher. The Cursor model list stays
   empty, without running the launcher, when Cursor was redirected to Grok
