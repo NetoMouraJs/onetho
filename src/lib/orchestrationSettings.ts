@@ -1,4 +1,5 @@
 import {
+  CLAUDE_MODEL_ALIASES,
   DEFAULT_PREFERENCES,
   DEFAULT_ROUTING_SETTINGS,
   type DelegateKind,
@@ -10,6 +11,8 @@ import {
   type RoutingRule,
   type RoutingSettings,
 } from './types'
+
+export { CLAUDE_MODEL_ALIASES }
 
 const DEFAULTS = DEFAULT_PREFERENCES.orchestration
 

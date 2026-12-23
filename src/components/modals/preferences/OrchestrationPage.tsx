@@ -6,6 +6,7 @@ import { useT } from '../../../lib/i18n'
 import {
   canFallBackToName,
   CLAUDE_EFFORTS,
+  CLAUDE_MODEL_ALIASES,
   CODEX_EFFORTS,
   isOrchestrationName,
   MAX_CONCURRENT_LIMITS,
@@ -204,7 +205,18 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
           ? cursorModels.map((option) => ({ value: option.id, label: option.label }))
           : role.agent === 'grok'
             ? grokModels.map((option) => ({ value: option.id, label: option.label }))
-            : []
+            : role.agent === 'claude'
+              ? CLAUDE_MODEL_ALIASES.map((alias) => {
+                  const name = alias.charAt(0).toUpperCase() + alias.slice(1)
+                  return {
+                    value: alias,
+                    label:
+                      alias === 'fable'
+                        ? t('prefs.orchestrationClaudeModelExtra', { name })
+                        : t('prefs.orchestrationClaudeModelLatest', { name }),
+                  }
+                })
+              : []
     const current =
       role.model && !listed.some((option) => option.value === role.model)
         ? [{ value: role.model, label: role.model }]

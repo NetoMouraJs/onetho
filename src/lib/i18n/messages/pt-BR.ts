@@ -1041,6 +1041,8 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationModelsFailed':
     'Não foi possível listar os modelos do Codex ({error}). Você ainda pode digitar o nome de um modelo.',
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
+  'prefs.orchestrationClaudeModelLatest': '{name} (mais recente)',
+  'prefs.orchestrationClaudeModelExtra': '{name} (mais recente, pode usar créditos extra)',
   'prefs.orchestrationCodexOnly': 'Só para workers Codex',
   'prefs.orchestrationCursorReadOnly':
     'Ligado por padrão: o modo Ask bloqueia gravações e shell. Desligue para um worker Cursor gravável explícito (--force; nunca --yolo por padrão).',
