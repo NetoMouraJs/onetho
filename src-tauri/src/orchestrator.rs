@@ -4,8 +4,7 @@
 //! lives next to the UI instead of in a sidecar.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
@@ -33,13 +32,17 @@ const MAX_PLAYBOOKS_BYTES: usize = 1 << 20;
 #[derive(Default)]
 pub struct OrchestratorState {
     core: Core,
-    prepared: AtomicBool,
-    restored: AtomicBool,
+    prepared: OnceLock<()>,
+    restored: OnceLock<()>,
 }
 
 impl OrchestratorState {
     pub fn core(&self) -> &Core {
         &self.core
+    }
+
+    fn prepare_once(&self, prepare: impl FnOnce()) {
+        self.prepared.get_or_init(prepare);
     }
 }
 
@@ -51,10 +54,11 @@ fn grok_home() -> Option<PathBuf> {
 }
 
 // Cheap enough for app start, unlike resolving the launchers: settings applied at load need it.
-fn restore(app: &AppHandle, state: &OrchestratorState) {
-    if state.restored.swap(true, Ordering::SeqCst) {
-        return;
-    }
+pub(crate) fn restore(app: &AppHandle, state: &OrchestratorState) {
+    state.restored.get_or_init(|| restore_state(app, state));
+}
+
+fn restore_state(app: &AppHandle, state: &OrchestratorState) {
     let core = state.core.clone();
     // History outlives the app: what each worker was asked and reported is kept, and Codex keeps
     // the thread itself, so a worker can be started again with its context intact.
@@ -158,9 +162,10 @@ pub(crate) fn prepare_shells(app: &AppHandle, state: &OrchestratorState) {
 
 fn prepare(app: &AppHandle, state: &OrchestratorState) {
     restore(app, state);
-    if state.prepared.swap(true, Ordering::SeqCst) {
-        return;
-    }
+    state.prepare_once(|| prepare_state(app, state));
+}
+
+fn prepare_state(app: &AppHandle, state: &OrchestratorState) {
     let core = state.core.clone();
     if let Some(program) = cli_resolver::find_windows_cli_launcher("codex") {
         let mut launcher = Launcher::codex_app_server(PathBuf::from(program));
@@ -384,13 +389,16 @@ fn write_skill_policy(settings: &OrchestrationSettings) -> Result<(), String> {
     {
         return Err("invalid_orchestrator_skill_policy".to_string());
     }
-    let path = skill_policy_path()?;
+    write_skill_policy_at(settings, &skill_policy_path()?)
+}
+
+fn write_skill_policy_at(settings: &OrchestrationSettings, path: &Path) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "orchestrator_skill_policy_parent_missing".to_string())?;
     std::fs::create_dir_all(parent).map_err(|error| format!("mkdir_failed:{error}"))?;
 
-    let saved = std::fs::read(&path)
+    let saved = std::fs::read(path)
         .ok()
         .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
         .unwrap_or(Value::Null);
@@ -406,11 +414,18 @@ pub fn orchestrator_apply_settings(
     state: tauri::State<'_, OrchestratorState>,
     settings: OrchestrationSettings,
 ) -> Result<(), String> {
-    write_skill_policy(&settings)?;
     // Restored first, so the stored limit never overwrites the one being applied.
     restore(&app, &state);
-    state.core.apply_settings(settings);
-    Ok(())
+    apply_settings_and_write_policy(&state.core, settings, write_skill_policy)
+}
+
+fn apply_settings_and_write_policy(
+    core: &Core,
+    settings: OrchestrationSettings,
+    write_policy: impl FnOnce(&OrchestrationSettings) -> Result<(), String>,
+) -> Result<(), String> {
+    core.apply_settings(settings.clone());
+    write_policy(&settings)
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -766,6 +781,40 @@ mod tests {
     };
     use serde_json::{json, Value};
 
+    #[test]
+    fn concurrent_preparation_waits_for_the_first_preparation_to_finish() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let state = super::OrchestratorState::default();
+        let limit = Duration::from_secs(5);
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (attempted, attempted_rx) = mpsc::channel();
+        let (done, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let state = &state;
+            scope.spawn(move || {
+                state.prepare_once(|| {
+                    entered.send(()).unwrap();
+                    release_rx.recv_timeout(limit).unwrap();
+                });
+            });
+            entered_rx.recv_timeout(limit).unwrap();
+            scope.spawn(move || {
+                attempted.send(()).unwrap();
+                state.prepare_once(|| panic!("preparation ran twice"));
+                done.send(()).unwrap();
+            });
+            attempted_rx.recv_timeout(limit).unwrap();
+            let early = done_rx.recv_timeout(Duration::from_millis(200));
+            release.send(()).unwrap();
+            assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+            done_rx.recv_timeout(limit).unwrap();
+        });
+        assert!(state.prepared.get().is_some());
+    }
+
     // One detached board window per orchestration pane, with a label the capability matches (#247).
     #[test]
     fn a_board_window_label_is_safe_and_matches_its_capability() {
@@ -853,6 +902,31 @@ mod tests {
             "invalid_orchestrator_skill_policy"
         );
     }
+    #[test]
+    fn preferences_reach_the_core_even_when_writing_the_skill_policy_fails() {
+        let core = super::Core::default();
+        let settings: OrchestrationSettings = serde_json::from_value(json!({
+            "maxConcurrent": 3,
+            "defaultTimeoutSeconds": 900,
+            "dayTokenLimit": 1234,
+            "roles": [{ "name": "reviewer", "agent": "codex" }]
+        }))
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("skill-policy-{}", nanoid::nanoid!(12)));
+        std::fs::create_dir(&path).unwrap();
+        let result = super::apply_settings_and_write_policy(&core, settings, |settings| {
+            assert!(core.settings_applied());
+            super::write_skill_policy_at(settings, &path)
+        });
+        std::fs::remove_dir(&path).unwrap();
+        assert!(result.unwrap_err().starts_with("write_failed:"));
+        let snapshot = core.snapshot();
+        assert_eq!(snapshot["concurrencyLimit"], 3);
+        assert_eq!(snapshot["dayTokenLimit"], 1234);
+        assert_eq!(snapshot["roles"][0]["name"], "reviewer");
+        assert!(core.settings_applied());
+    }
+
     fn scratch_playbooks() -> std::path::PathBuf {
         std::env::temp_dir()
             .join(format!("alethe-playbooks-{}", nanoid::nanoid!(8)))
