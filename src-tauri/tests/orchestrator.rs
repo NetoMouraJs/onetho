@@ -4325,6 +4325,15 @@ fn the_app_hub_shell_is_reused_and_a_planner_neither_adopts_nor_stops_it() {
     assert_eq!(stop_calls(&host), 2);
 }
 
+/// A worker only takes messages once its session is known.
+fn wait_for_session(core: &Core, job_id: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    while !job_field(core, job_id, "threadId").is_string() {
+        assert!(std::time::Instant::now() < deadline, "{}", core.snapshot());
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn token_settings(job: u64, day: u64) -> OrchestrationSettings {
     settings(json!({
         "roles": [],
@@ -4735,7 +4744,7 @@ fn a_queued_follow_up_starts_when_the_day_changes() {
         "running",
         Duration::from_secs(5)
     ));
-    thread::sleep(Duration::from_millis(400));
+    wait_for_session(&core, "job-01");
     let queued = call(
         &core,
         "oc_send",
@@ -4800,7 +4809,7 @@ fn a_resumed_worker_waits_for_a_slot_while_its_old_process_closes() {
     };
     delegate("first");
     reaches("job-01", "running");
-    thread::sleep(Duration::from_millis(400));
+    wait_for_session(&core, "job-01");
     let sent = call(
         &core,
         "oc_send",
