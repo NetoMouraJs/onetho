@@ -8,6 +8,12 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+#[path = "bridge_install.rs"]
+mod bridge_install;
+
+#[path = "bridge_proof.rs"]
+mod bridge_proof;
+
 const HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 9123;
 const MAX_PORT: u16 = 9143;
@@ -1694,7 +1700,9 @@ pub async fn codex_hooks_config_write(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HookRoute {
+    BridgeProof,
     Mcp,
+    Planner,
     Spawn,
     Codex,
     OpenCodeStatus,
@@ -1710,7 +1718,9 @@ fn hook_route(method: &tiny_http::Method, url: &str) -> Result<HookRoute, u16> {
         return Err(405);
     }
     match url {
+        bridge_proof::ROUTE => Ok(HookRoute::BridgeProof),
         "/mcp" => Ok(HookRoute::Mcp),
+        "/planner" => Ok(HookRoute::Planner),
         "/spawn" => Ok(HookRoute::Spawn),
         "/codex" => Ok(HookRoute::Codex),
         "/opencode-status" => Ok(HookRoute::OpenCodeStatus),
@@ -1749,6 +1759,10 @@ fn accept_hook_request(request: tiny_http::Request) -> Option<(tiny_http::Reques
             return None;
         }
     };
+    if route == HookRoute::BridgeProof {
+        bridge_proof::answer(request, init_token());
+        return None;
+    }
     // The general token opens neither worker route. A job token or a wait token opens only its own.
     let allowed = match route {
         HookRoute::WorkerInbox | HookRoute::WorkerAsk => job_token(&request).is_some(),
@@ -1768,6 +1782,56 @@ fn hook_field<'a>(payload: &'a serde_json::Value, snake: &str, camel: &str) -> O
         .and_then(serde_json::Value::as_str)
         .or_else(|| payload.get(camel).and_then(serde_json::Value::as_str))
         .filter(|value| !value.is_empty())
+}
+
+fn answer_planner(
+    core: &crate::orchestrator_core::Core,
+    request: tiny_http::Request,
+    body: &str,
+    restore: impl FnOnce(),
+) {
+    if !core.settings_applied() {
+        let _ = request.respond(tiny_http::Response::empty(503));
+        return;
+    }
+    let accepted = serde_json::from_str::<crate::orchestrator_core::Planner>(body)
+        .ok()
+        .is_some_and(|planner| {
+            restore();
+            core.register_external_planner(planner).is_ok()
+        });
+    let status = if accepted { 200 } else { 400 };
+    let _ = request.respond(tiny_http::Response::empty(status));
+}
+
+fn answer_mcp(
+    core: &crate::orchestrator_core::Core,
+    request: tiny_http::Request,
+    body: &str,
+    planner: Option<&str>,
+    handle: impl FnOnce() -> Option<String>,
+) {
+    if planner.is_some_and(|id| id.starts_with("session-"))
+        && !core.settings_applied()
+        && serde_json::from_str::<serde_json::Value>(body)
+            .is_ok_and(|message| message["method"] == "tools/call")
+    {
+        let _ = request.respond(tiny_http::Response::empty(503));
+        return;
+    }
+    match handle() {
+        Some(payload) => {
+            let header = tiny_http::Header::from_bytes(
+                "Content-Type",
+                "application/json; charset=utf-8",
+            )
+            .expect("static header");
+            let _ = request.respond(tiny_http::Response::from_string(payload).with_header(header));
+        }
+        None => {
+            let _ = request.respond(tiny_http::Response::empty(202));
+        }
+    }
 }
 
 const WAIT_HEARTBEAT: Duration = Duration::from_secs(15);
@@ -1980,10 +2044,80 @@ fn answer_worker_inbox(
     }
 }
 
+fn publish_bridge_endpoint(local_data: &Path, tag: &str, port: u16, token: &str) -> Result<(), String> {
+    let dir = local_data.join("onetho-shared").join("bridge");
+    #[cfg(unix)]
+    ensure_private_dir(&dir)?;
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let body = serde_json::json!({ "port": port, "token": token });
+    write_private_file(&dir.join(format!("{tag}.json")), body.to_string().as_bytes())
+}
+
+fn bridge_tag_for_paths(executable: Option<&Path>, appimage: Option<&Path>) -> String {
+    use sha2::{Digest, Sha256};
+    let path = appimage
+        .filter(|path| !path.as_os_str().is_empty())
+        .or(executable)
+        .map(|path| path.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "alethe".to_string());
+    let digest = Sha256::digest(path.as_bytes());
+    digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn bridge_tag() -> &'static str {
+    static TAG: OnceLock<String> = OnceLock::new();
+    TAG.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        #[cfg(not(target_os = "linux"))]
+        let appimage: Option<PathBuf> = None;
+        bridge_tag_for_paths(std::env::current_exe().ok().as_deref(), appimage.as_deref())
+    })
+}
+
+fn retry_bridge_publication(
+    mut publish: impl FnMut() -> Result<(), String>,
+    mut wait: impl FnMut(),
+) -> Result<(), String> {
+    const ATTEMPTS: usize = 5;
+    for _ in 1..ATTEMPTS {
+        if publish().is_ok() {
+            return Ok(());
+        }
+        wait();
+    }
+    publish()
+}
+
+/// Stable executable and arguments for an external Claude planner MCP configuration.
+pub fn external_bridge_command(app: &AppHandle) -> Result<(PathBuf, Vec<String>), String> {
+    let dir = app.path().local_data_dir().map_err(|error| error.to_string())?;
+    let tag = bridge_tag();
+    Ok((
+        bridge_install::copy_path(&dir, tag),
+        vec!["--connect".into(), tag.into()],
+    ))
+}
+
+fn refresh_external_bridge(app: &AppHandle) -> Result<(), String> {
+    let source = std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .with_file_name(bridge_install::SOURCE_NAME);
+    let (destination, _) = external_bridge_command(app)?;
+    bridge_install::refresh(&source, &destination).map_err(|error| error.to_string())
+}
+
 pub fn start_listener(app: AppHandle) {
     // Terminals inherit these; a planner id from the terminal that launched Alethe must not reach workers.
     std::env::set_var(INSTANCE_ENV, install_tag());
     std::env::remove_var(PLANNER_ENV);
+    let bridge_app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(error) = refresh_external_bridge(&bridge_app) {
+            eprintln!("[agent_events] failed to refresh the external planner bridge: {error}");
+        }
+    });
     std::thread::spawn(move || {
         let mut last_error: Option<String> = None;
         let mut bound: Option<(tiny_http::Server, u16)> = None;
@@ -2013,6 +2147,19 @@ pub fn start_listener(app: AppHandle) {
         if let Some(state) = app.try_state::<crate::orchestrator::OrchestratorState>() {
             state.core().set_worker_hooks(Some(port), None, None);
         }
+        let bridge_app = app.clone();
+        std::thread::spawn(move || {
+            let result = retry_bridge_publication(
+                || {
+                    let dir = bridge_app.path().local_data_dir().map_err(|error| error.to_string())?;
+                    publish_bridge_endpoint(&dir, bridge_tag(), port, init_token())
+                },
+                || std::thread::sleep(Duration::from_millis(200)),
+            );
+            if result.is_err() {
+                eprintln!("[agent_events] failed to publish the external planner bridge endpoint");
+            }
+        });
         eprintln!("[agent_events] listening on {}", listener_addr(port));
         std::thread::spawn(move || prune_emptied_settings_files(port));
 
@@ -2078,26 +2225,25 @@ pub fn start_listener(app: AppHandle) {
                 let app = app.clone();
                 std::thread::spawn(move || {
                     let state = app.state::<crate::orchestrator::OrchestratorState>();
-                    match crate::orchestrator::handle_mcp_body(
-                        Some(&app),
-                        &state,
-                        &body,
-                        planner.as_deref(),
-                    ) {
-                        Some(payload) => {
-                            let header = tiny_http::Header::from_bytes(
-                                "Content-Type",
-                                "application/json; charset=utf-8",
-                            )
-                            .expect("static header");
-                            let _ = request.respond(
-                                tiny_http::Response::from_string(payload).with_header(header),
-                            );
-                        }
-                        None => {
-                            let _ = request.respond(tiny_http::Response::empty(202));
-                        }
-                    }
+                    answer_mcp(state.core(), request, &body, planner.as_deref(), || {
+                        crate::orchestrator::handle_mcp_body(
+                            Some(&app),
+                            &state,
+                            &body,
+                            planner.as_deref(),
+                        )
+                    });
+                });
+                continue;
+            }
+
+            if route == HookRoute::Planner {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let state = app.state::<crate::orchestrator::OrchestratorState>();
+                    answer_planner(state.core(), request, &body, || {
+                        crate::orchestrator::restore(&app, &state);
+                    });
                 });
                 continue;
             }
@@ -2311,8 +2457,9 @@ mod tests {
 
     const ENDPOINT: &str = "http://127.0.0.1:9123";
 
-    const ROUTES: [(&str, super::HookRoute); 6] = [
+    const ROUTES: [(&str, super::HookRoute); 7] = [
         ("/mcp", super::HookRoute::Mcp),
+        ("/planner", super::HookRoute::Planner),
         ("/spawn", super::HookRoute::Spawn),
         ("/codex", super::HookRoute::Codex),
         ("/opencode-status", super::HookRoute::OpenCodeStatus),
@@ -2325,6 +2472,10 @@ mod tests {
         for (url, route) in ROUTES {
             assert_eq!(super::hook_route(&tiny_http::Method::Post, url), Ok(route));
         }
+        assert_eq!(
+            super::hook_route(&tiny_http::Method::Post, super::bridge_proof::ROUTE),
+            Ok(super::HookRoute::BridgeProof)
+        );
     }
 
     #[test]
@@ -2343,6 +2494,10 @@ mod tests {
             for (url, _) in ROUTES {
                 assert_eq!(super::hook_route(&method, url), Err(405), "{method} {url}");
             }
+            assert_eq!(
+                super::hook_route(&method, super::bridge_proof::ROUTE),
+                Err(405)
+            );
         }
     }
 
@@ -2412,6 +2567,56 @@ mod tests {
         }
         assert_eq!(http_status("POST", "/hook", None), 401);
         assert_eq!(http_status("POST", "/mcp", Some("wrong-token")), 401);
+        assert_eq!(http_status("POST", "/planner", None), 401);
+    }
+
+    #[test]
+    fn bridge_proof_route_only_accepts_a_fixed_challenge_without_credentials() {
+        let token = super::init_token();
+        let challenge = "abcdefghijklmnopqrstuvwxyz1234-_";
+        let other = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234-_";
+        let exchange_proof = |headers: &str, body: &str| {
+            let response = exchange(
+                &format!(
+                    "POST {} HTTP/1.1\r\nHost: localhost\r\n{headers}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    super::bridge_proof::ROUTE,
+                    body.len()
+                ),
+                |request| assert!(super::accept_hook_request(request).is_none()),
+            );
+            assert!(!response.contains(token));
+            let (head, body) = response.split_once("\r\n\r\n").unwrap();
+            (
+                head.split_whitespace().nth(1).unwrap().to_owned(),
+                body.to_owned(),
+            )
+        };
+        let first = exchange_proof(&format!("X-Onetho-Challenge: {challenge}\r\n"), "");
+        let second = exchange_proof(&format!("X-Onetho-Challenge: {other}\r\n"), "");
+        assert_eq!(
+            first,
+            ("200".into(), super::bridge_proof::proof(token, challenge))
+        );
+        assert_eq!(
+            second,
+            ("200".into(), super::bridge_proof::proof(token, other))
+        );
+        assert_ne!(first.1, second.1);
+        for invalid in [
+            "",
+            "short",
+            "abcdefghijklmnopqrstuvwxyz1234-_x",
+            "abcdefghijklmnopqrstuvwxyz1234!_",
+        ] {
+            assert_eq!(
+                exchange_proof(&format!("X-Onetho-Challenge: {invalid}\r\n"), "").0,
+                "400"
+            );
+        }
+        assert_eq!(exchange_proof("", "").0, "400");
+        let header = format!("X-Onetho-Challenge: {challenge}\r\n");
+        assert_eq!(exchange_proof(&format!("{header}{header}"), "").0, "400");
+        assert_eq!(exchange_proof(&header, "unexpected").0, "400");
     }
 
     fn exchange(request: &str, answer: impl FnOnce(tiny_http::Request)) -> String {
@@ -2442,6 +2647,229 @@ mod tests {
             .expect("HTTP status")
             .parse()
             .unwrap()
+    }
+
+    fn apply_test_preferences(core: &crate::orchestrator_core::Core) {
+        core.apply_settings(
+            serde_json::from_value(serde_json::json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 60,
+                "dayTokenLimit": 1000
+            }))
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn planner_route_refuses_terminal_ids_and_invalid_external_planners() {
+        use crate::orchestrator_core::{Core, Planner};
+        let core = Core::default();
+        core.register_planner(Planner {
+            id: "terminal".into(),
+            label: "Terminal".into(),
+            agent: "claude".into(),
+            cwd: Some("terminal-cwd".into()),
+        });
+        let restores = std::cell::Cell::new(0);
+        let request_status = |id: &str, agent: &str| {
+            let body = serde_json::json!({ "id": id, "label": "External", "agent": agent, "cwd": "project" }).to_string();
+            let response = exchange(
+                &format!("POST /planner HTTP/1.1\r\nHost: localhost\r\nX-Alethe-Token: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", super::init_token(), body.len()),
+                |request| {
+                    let (mut request, route) = super::accept_hook_request(request).unwrap();
+                    assert_eq!(route, super::HookRoute::Planner);
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    super::answer_planner(&core, request, &body, || {
+                        restores.set(restores.get() + 1);
+                    });
+                },
+            );
+            status_of(&response)
+        };
+        assert_eq!(request_status("session-valid", "claude"), 503);
+        assert_eq!(restores.get(), 0);
+        assert_eq!(core.snapshot()["planners"].as_array().unwrap().len(), 1);
+        apply_test_preferences(&core);
+        for id in ["terminal", "session-", "session-invalid_", "session-ä"] {
+            assert_eq!(request_status(id, "claude"), 400);
+        }
+        assert_eq!(request_status(&format!("session-{}", "a".repeat(65)), "claude"), 400);
+        assert_eq!(request_status("session-valid", "codex"), 400);
+        assert_eq!(request_status("session-valid", "claude"), 200);
+        let snapshot = core.snapshot();
+        let terminal = snapshot["planners"].as_array().unwrap().iter()
+            .find(|planner| planner["id"] == "terminal").unwrap();
+        assert_eq!(terminal["label"], "Terminal");
+        assert_eq!(terminal["cwd"], "terminal-cwd");
+    }
+
+    #[test]
+    fn external_mcp_tool_calls_wait_for_preferences_but_terminal_calls_do_not() {
+        use crate::orchestrator_core::{handle_mcp_body, Core};
+        let core = Core::default();
+        let handled = std::cell::Cell::new(0);
+        let request_status = |planner: &str, method: &str| {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": method,
+                "params": { "name": "oc_status", "arguments": {} }
+            }).to_string();
+            let response = exchange(
+                &format!(
+                    "POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Alethe-Token: {}\r\nX-Alethe-Planner: {planner}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    super::init_token(), body.len()
+                ),
+                |request| {
+                    let (mut request, route) = super::accept_hook_request(request).unwrap();
+                    assert_eq!(route, super::HookRoute::Mcp);
+                    let mut body = String::new();
+                    request.as_reader().read_to_string(&mut body).unwrap();
+                    let planner = request.headers().iter()
+                        .find(|header| header.field.equiv("X-Alethe-Planner"))
+                        .unwrap().value.as_str().to_owned();
+                    super::answer_mcp(&core, request, &body, Some(&planner), || {
+                        handled.set(handled.get() + 1);
+                        handle_mcp_body(&core, &body, Some(&planner))
+                    });
+                },
+            );
+            if status_of(&response) == 200 {
+                assert!(response.contains("\"result\""));
+            }
+            status_of(&response)
+        };
+        assert_eq!(request_status("session-valid", "tools/call"), 503);
+        assert_eq!(handled.get(), 0);
+        assert_eq!(request_status("terminal", "tools/call"), 200);
+        assert_eq!(request_status("session-valid", "tools/list"), 200);
+        assert_eq!(handled.get(), 2);
+
+        apply_test_preferences(&core);
+        assert_eq!(request_status("session-valid", "tools/call"), 200);
+        assert_eq!(handled.get(), 3);
+    }
+
+    #[test]
+    fn planner_registration_restores_history_before_persisting() {
+        use crate::orchestrator_core::{call_tool, Core, Planner};
+        let root = std::env::temp_dir().join(format!("planner-restore-{}", nanoid::nanoid!(12)));
+        std::fs::create_dir(&root).unwrap();
+        let store = root.join("orchestrator.json");
+        let previous = Core::default();
+        previous.set_store(store.clone());
+        previous
+            .register_external_planner(Planner {
+                id: "session-old".into(),
+                label: "Previous planner".into(),
+                agent: "claude".into(),
+                cwd: Some(root.to_string_lossy().into_owned()),
+            })
+            .unwrap();
+        let arguments = serde_json::Map::from_iter([(
+            "tasks".into(),
+            serde_json::json!(["previous work"]),
+        )]);
+        call_tool(&previous, "oc_delegate", &arguments, Some("session-old")).unwrap();
+        let old_jobs = previous.snapshot()["jobs"].as_array().unwrap().len();
+        assert_eq!(old_jobs, 1);
+
+        let core = Core::default();
+        apply_test_preferences(&core);
+        let body = serde_json::json!({
+            "id": "session-new", "label": "New planner", "agent": "claude", "cwd": root
+        }).to_string();
+        let response = exchange(
+            &format!("POST /planner HTTP/1.1\r\nHost: localhost\r\nX-Alethe-Token: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", super::init_token(), body.len()),
+            |request| {
+                let (mut request, route) = super::accept_hook_request(request).unwrap();
+                assert_eq!(route, super::HookRoute::Planner);
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                super::answer_planner(&core, request, &body, || {
+                    core.set_store(store.clone());
+                    core.restore();
+                });
+            },
+        );
+        assert_eq!(status_of(&response), 200);
+        let persisted = Core::default();
+        persisted.set_store(store);
+        persisted.restore();
+        let snapshot = persisted.snapshot();
+        assert_eq!(snapshot["jobs"].as_array().unwrap().len(), old_jobs);
+        assert_eq!(snapshot["jobs"][0]["plannerId"], "session-old");
+        let planners = snapshot["planners"].as_array().unwrap();
+        assert!(planners.iter().any(|planner| planner["id"] == "session-old"));
+        assert!(planners.iter().any(|planner| planner["id"] == "session-new"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bridge_tag_is_stable_across_appimage_mounts() {
+        use std::path::Path;
+        let image = Path::new("/home/user/Onetho.AppImage");
+        let first = Path::new("/tmp/.mount_one/usr/bin/alethe");
+        let second = Path::new("/tmp/.mount_two/usr/bin/alethe");
+        let tag = |exe, appimage| super::bridge_tag_for_paths(Some(exe), appimage);
+
+        assert_eq!(tag(first, Some(image)), tag(second, Some(image)));
+        assert_ne!(tag(first, None), tag(second, None));
+        assert_eq!(tag(first, Some(image)), tag(image, None));
+        let current = std::env::current_exe().unwrap();
+        assert_eq!(tag(&current, None), super::install_tag());
+    }
+
+    #[test]
+    fn bridge_endpoint_publication_retries_then_gives_up() {
+        let root = std::env::temp_dir().join(format!("bridge-retry-{}", nanoid::nanoid!(12)));
+        std::fs::create_dir(&root).unwrap();
+        let blocked = root.join("onetho-shared");
+        std::fs::write(&blocked, "obstruction").unwrap();
+        let attempts = std::cell::Cell::new(0);
+        let waits = std::cell::Cell::new(0);
+        let publish = || {
+            attempts.set(attempts.get() + 1);
+            super::publish_bridge_endpoint(&root, "12345678", 9123, "fixture")
+        };
+        assert!(super::retry_bridge_publication(publish, || {
+            waits.set(waits.get() + 1);
+        }).is_err());
+        assert_eq!(attempts.get(), 5);
+        assert_eq!(waits.get(), 4);
+        assert!(blocked.is_file());
+
+        attempts.set(0);
+        waits.set(0);
+        super::retry_bridge_publication(publish, || {
+            waits.set(waits.get() + 1);
+            std::fs::remove_file(&blocked).unwrap();
+        }).unwrap();
+        assert_eq!(attempts.get(), 2);
+        assert_eq!(waits.get(), 1);
+        assert!(blocked.join("bridge/12345678.json").is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bridge_endpoint_is_private_and_replaced_per_install() {
+        let root = std::env::temp_dir().join(format!("bridge-endpoint-{}", nanoid::nanoid!(12)));
+        super::publish_bridge_endpoint(&root, "11111111", 9123, "first").unwrap();
+        super::publish_bridge_endpoint(&root, "22222222", 9124, "second").unwrap();
+        super::publish_bridge_endpoint(&root, "11111111", 9125, "new").unwrap();
+        let dir = root.join("onetho-shared").join("bridge");
+        let read = |tag: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(dir.join(format!("{tag}.json"))).unwrap()).unwrap()
+        };
+        assert_eq!(read("11111111"), serde_json::json!({ "port": 9125, "token": "new" }));
+        assert_eq!(read("22222222"), serde_json::json!({ "port": 9124, "token": "second" }));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(dir.join("11111111.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

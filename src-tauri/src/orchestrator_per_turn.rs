@@ -290,6 +290,7 @@ impl PerTurnRun {
             .chain(opening.env.iter())
             .cloned()
             .collect();
+        env.push((super::WORKER_ENV.into(), "1".into()));
 
         if self.manifest.permission_prep == PermissionPrep::CursorCliConfig {
             let config_dir = config_dir.ok_or("Cursor permission configuration directory missing")?;
@@ -1169,7 +1170,7 @@ mod tests {
             fs::write(
                 &script,
                 "$text = @($env:AI_MEMORY_HOOK_INJECT, $env:AI_MEMORY_AUTO_HANDOFF, \
-                 $env:AI_MEMORY_SESSION_ROLE, $env:AI_MEMORY_SESSION_LABEL, $env:SHARED, \
+                $env:AI_MEMORY_SESSION_ROLE, $env:AI_MEMORY_SESSION_LABEL, $env:SHARED, $env:ONETHO_WORKER, \
                  ($args -join ' ')) -join '|'\r\n\
                  @{ type = 'result'; subtype = 'success'; sessionId = 'echo'; session_id = 'echo'; \
                  text = $text; result = $text } | ConvertTo-Json -Compress\r\n\
@@ -1182,7 +1183,7 @@ mod tests {
         {
             let script = dir.join("echo-cli");
             let body = r#"#!/bin/sh
-text="$AI_MEMORY_HOOK_INJECT|$AI_MEMORY_AUTO_HANDOFF|$AI_MEMORY_SESSION_ROLE|$AI_MEMORY_SESSION_LABEL|$SHARED|$*"
+text="$AI_MEMORY_HOOK_INJECT|$AI_MEMORY_AUTO_HANDOFF|$AI_MEMORY_SESSION_ROLE|$AI_MEMORY_SESSION_LABEL|$SHARED|$ONETHO_WORKER|$*"
 printf '{"type":"result","subtype":"success","sessionId":"echo","session_id":"echo","text":"%s","result":"%s"}\n' "$text" "$text"
 "#;
             // Written by another process: a script this one still held open for writing, through a
@@ -1247,7 +1248,7 @@ printf '{"type":"result","subtype":"success","sessionId":"echo","session_id":"ec
                     .unwrap_or_else(|error| panic!("{}: {error}; {stderr}", manifest.agent))
                     .reply;
                 assert!(
-                    reply.starts_with("none|off|reviewer|job-01|role|"),
+                    reply.starts_with("none|off|reviewer|job-01|role|1|"),
                     "{}: {reply}",
                     manifest.agent
                 );

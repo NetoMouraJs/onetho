@@ -216,7 +216,8 @@ pub struct Role {
 }
 
 /// Environment variables Alethe sets on workers itself; a role cannot replace them (#72).
-const RESERVED_WORKER_ENV: [&str; 3] = [PLANNER_ENV, "CURSOR_CONFIG_DIR", "PATH"];
+const WORKER_ENV: &str = "ONETHO_WORKER";
+const RESERVED_WORKER_ENV: [&str; 4] = [PLANNER_ENV, "CURSOR_CONFIG_DIR", "PATH", WORKER_ENV];
 
 /// Why a role's customization cannot run, if it cannot (#72 / #74): an argument that collides with
 /// a flag the runtime sets, an environment variable Alethe sets itself, or MCP access the runtime
@@ -1009,12 +1010,20 @@ fn add_token_counts(total: &Value, turn: &Value) -> Value {
 
 /// The agent session that called the tools. Alethe writes one MCP config per terminal, so the
 /// request carries the terminal's own id and the app can say which session a run belongs to.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Planner {
     pub id: String,
     pub label: String,
     pub agent: String,
     pub cwd: Option<String>,
+}
+
+pub fn valid_external_planner_id(id: &str) -> bool {
+    id.strip_prefix("session-").is_some_and(|session| {
+        !session.is_empty()
+            && session.len() <= 64
+            && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
 }
 
 /// How the worker is waiting for the answer.
@@ -1928,6 +1937,7 @@ pub struct Core {
     rule_sets: Arc<Mutex<Vec<RuleSet>>>,
     /// Distinguishes "the app never spoke" from "the person removed them all".
     rules_injected: Arc<AtomicBool>,
+    settings_applied: Arc<AtomicBool>,
     /// How long a worker waits for an answer to its question. Tests shorten it.
     question_wait: Arc<Mutex<Duration>>,
     /// The last model list Codex gave, and when; see `list_codex_models`.
@@ -1957,6 +1967,7 @@ impl Default for Core {
             cursor_config_root: cursor::config_root(),
             rule_sets: Arc::new(Mutex::new(Vec::new())),
             rules_injected: Arc::new(AtomicBool::new(false)),
+            settings_applied: Arc::new(AtomicBool::new(false)),
             question_wait: Arc::new(Mutex::new(QUESTION_WAIT)),
             codex_models: Arc::new(Mutex::new(None)),
             activity: Arc::default(),
@@ -2794,6 +2805,9 @@ fn release_oldest_parked(inner: &mut Inner) {
 impl Core {
     /// Called once per agent terminal, so a run can name the session that asked for it.
     pub fn register_planner(&self, mut planner: Planner) {
+        if planner.id.starts_with("session-") {
+            return;
+        }
         {
             let mut inner = guard(&self.inner);
             planner.cwd = planner
@@ -2810,6 +2824,27 @@ impl Core {
             self.notify(&inner);
         }
         self.persist();
+    }
+
+    pub fn register_external_planner(&self, planner: Planner) -> Result<(), &'static str> {
+        if !valid_external_planner_id(&planner.id)
+            || planner.agent != "claude"
+            || planner.label.trim().is_empty()
+            || planner.cwd.as_ref().is_none_or(|cwd| cwd.trim().is_empty())
+        {
+            return Err("invalid external planner");
+        }
+        {
+            let mut inner = guard(&self.inner);
+            inner.planner_seen.insert(planner.id.clone(), now_ms());
+            if inner.planners.get(&planner.id) == Some(&planner) {
+                return Ok(());
+            }
+            inner.planners.insert(planner.id.clone(), planner);
+            self.notify(&inner);
+        }
+        self.persist();
+        Ok(())
     }
 
     fn touch_planner(&self, planner_id: &str) {
@@ -4334,6 +4369,12 @@ impl Core {
         // A higher limit lets queued work start now instead of after the next worker finishes.
         self.wake_day_wait();
         self.resume_limited_work();
+        self.settings_applied.store(true, Ordering::Release);
+    }
+
+    /// Whether Preferences have reached this core during the current app run.
+    pub fn settings_applied(&self) -> bool {
+        self.settings_applied.load(Ordering::Acquire)
     }
 
     /// The models the installed Codex offers. Each ask starts a short-lived `app-server`, and
@@ -6559,6 +6600,7 @@ fn worker_command(
     {
         command.env(key, value);
     }
+    command.env(WORKER_ENV, "1");
     command
 }
 
@@ -6846,6 +6888,8 @@ mod tests {
             "path",
             "CURSOR_CONFIG_DIR",
             "AI_MEMORY_SESSION_ROLE",
+            "ONETHO_WORKER",
+            "onetho_worker",
             "A=B",
             "",
         ] {
@@ -6954,7 +6998,47 @@ mod tests {
             assert!(command.get_envs().any(|(key, value)| {
                 key == "CLAUDE_CONFIG_DIR" && value.is_some_and(|value| value == "C:/other")
             }));
+            assert!(command.get_envs().any(|(key, value)| {
+                key == WORKER_ENV && value.is_some_and(|value| value == "1")
+            }));
         }
+    }
+
+    #[test]
+    fn a_direct_worker_process_has_the_worker_mark_on_new_and_resumed_sessions() {
+        let dir = std::env::temp_dir().join(format!("worker-mark-{}", nanoid::nanoid!(12)));
+        std::fs::create_dir(&dir).unwrap();
+        #[cfg(windows)]
+        let (program, args) = {
+            let script = dir.join("echo-mark.ps1");
+            std::fs::write(&script, "Write-Output $env:ONETHO_WORKER").unwrap();
+            (PathBuf::from("powershell.exe"), vec![
+                "-NoProfile".into(), "-NonInteractive".into(), "-File".into(),
+                script.to_string_lossy().into_owned(),
+            ])
+        };
+        #[cfg(not(windows))]
+        let (program, args) = (PathBuf::from("sh"), vec![
+            "-c".into(), r#"printf '%s' "$ONETHO_WORKER""#.into(),
+        ]);
+        for runtime in [WorkerRuntime::Codex, WorkerRuntime::Claude] {
+            let launcher = Launcher {
+                kind: "fixture".into(), program: program.clone(), args: args.clone(),
+                env: vec![(WORKER_ENV.into(), "0".into())],
+            };
+            for resume_thread in [None, Some("existing-session")] {
+                let opening = WorkerOpening {
+                    cwd: dir.to_str().unwrap(), prompt: "p", resume_thread,
+                    approval_policy: "never", sandbox: "workspace-write", web_search: false,
+                    model: None, effort: None, extra_args: &[], env: &[], allow_mcp: true,
+                    memory_args: &[], memory_env: &[],
+                };
+                let output = worker_command(&launcher, runtime, &opening).output().unwrap();
+                assert!(output.status.success());
+                assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -7157,6 +7241,26 @@ fn tools_for(core: &Core) -> Value {
         if let Some(array) = list.as_array_mut() {
             array.extend(shell_tools());
         }
+    }
+    brand_json_strings(list)
+}
+
+/// Guidance for a bridge that cannot query the desktop's current worker configuration.
+#[allow(dead_code)]
+pub fn bridge_instructions() -> String {
+    brand_agent_text(format!(
+        "You are an external planner for Onetho.\n\
+         {PLANNER_WORKERS}- Use oc_status once Onetho opens to inspect the orchestration state.\n\
+         {PLANNER_SHELLS}{PLANNER_PLAYBOOKS}{PLANNER_WORKING}"
+    ))
+}
+
+/// Tool catalogue for the desktop bridge while the HTTP listener is unavailable.
+#[allow(dead_code)]
+pub fn bridge_tools() -> Value {
+    let mut list = tools();
+    if let Some(array) = list.as_array_mut() {
+        array.extend(shell_tools());
     }
     brand_json_strings(list)
 }
@@ -12085,6 +12189,86 @@ mod wait_tests {
             label: id.into(),
             agent: agent.into(),
             cwd: Some("C:/project".into()),
+        }
+    }
+
+    #[test]
+    fn planner_namespaces_remain_disjoint_after_restore() {
+        let path = std::env::temp_dir().join(format!("planner-namespaces-{}.json", nanoid::nanoid!(12)));
+        let core = Core::default();
+        core.set_store(path.clone());
+        let terminal = planner("terminal", "claude");
+        let external = planner("session-external", "claude");
+
+        core.register_planner(external.clone());
+        assert!(guard(&core.inner).planners.is_empty());
+        assert!(core.register_external_planner(terminal.clone()).is_err());
+        core.register_planner(terminal.clone());
+        core.register_external_planner(external.clone()).unwrap();
+
+        let assert_namespaces = |core: &Core| {
+            core.register_planner(Planner { label: "bad terminal".into(), ..external.clone() });
+            assert!(core.register_external_planner(Planner {
+                label: "bad external".into(), ..terminal.clone()
+            }).is_err());
+            let inner = guard(&core.inner);
+            assert_eq!(inner.planners.len(), 2);
+            assert!(inner.planners.get(&terminal.id) == Some(&terminal));
+            assert!(inner.planners.get(&external.id) == Some(&external));
+        };
+        assert_namespaces(&core);
+
+        let restored = Core::default();
+        restored.set_store(path.clone());
+        restored.restore();
+        assert!(!restored.settings_applied());
+        assert_namespaces(&restored);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn external_planner_registration_touches_without_writing_or_notifying() {
+        let core = Core::default();
+        let path = std::env::temp_dir().join(format!("external-planner-{}.json", nanoid::nanoid!(12)));
+        core.set_store(path.clone());
+        let (sender, receiver) = mpsc::channel();
+        *guard(&core.dispatch) = Some(sender);
+        let external = planner("session-abc123", "claude");
+        core.register_external_planner(external.clone()).unwrap();
+        assert!(receiver.try_recv().is_ok());
+        std::fs::write(&path, "unchanged").unwrap();
+        guard(&core.inner).planner_seen.insert(external.id.clone(), 0);
+        core.register_external_planner(external.clone()).unwrap();
+        assert!(guard(&core.inner).planner_seen[&external.id] > 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "unchanged");
+        assert!(receiver.try_recv().is_err());
+        let changed = Planner { label: "changed".into(), ..external };
+        core.register_external_planner(changed).unwrap();
+        assert!(receiver.try_recv().is_ok());
+        assert_ne!(std::fs::read_to_string(&path).unwrap(), "unchanged");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn external_planners_in_the_same_directory_get_only_their_own_jobs_and_wait() {
+        let core = Core::default();
+        core.set_worker_hooks(Some(9123), Some(PathBuf::from("alethe")), None);
+        for id in ["session-a", "session-b"] {
+            let mut external = planner(id, "claude");
+            external.cwd = Some(std::env::temp_dir().to_string_lossy().into_owned());
+            core.register_external_planner(external).unwrap();
+            let arguments = Map::from_iter([("tasks".into(), json!(["work"]))]);
+            let reply = call_tool(&core, "oc_delegate", &arguments, Some(id)).unwrap();
+            assert!(reply["wait"]["bash"].as_str().unwrap().contains("worker-wait"));
+            let token = guard(&core.inner).wait_tokens[id].clone();
+            assert_eq!(core.planner_for_wait(&token).as_deref(), Some(id));
+        }
+        for id in ["session-a", "session-b"] {
+            let status = call_tool(&core, "oc_status", &Map::new(), Some(id)).unwrap();
+            let jobs = status["jobs"].as_array().unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0]["plannerId"], id);
+            assert_eq!(status["planners"][0]["id"], id);
         }
     }
 

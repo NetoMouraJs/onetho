@@ -49,6 +49,10 @@ describe('role extras', () => {
       })
     }
     expect(roleProfileProblem(role({ env: { path: 'x' } }))).toEqual({ kind: 'env', value: 'path' })
+    expect(roleProfileProblem(role({ env: { onetho_worker: '0' } }))).toEqual({
+      kind: 'env',
+      value: 'onetho_worker',
+    })
     expect(roleProfileProblem(role({ env: { AI_MEMORY_X: '1' } }))?.kind).toBe('env')
     expect(roleProfileProblem(role({ extraArgs: ['-c', 'x=1'], env: { CODEX_HOME: 'y' } }))).toBe(
       null,
