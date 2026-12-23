@@ -74,6 +74,7 @@ export const en = {
   'onboarding.featuresShowMore': 'Show {count} more modules',
   'onboarding.featuresNoMatch': 'No module with that name.',
   'onboarding.openAiMemorySettings': 'Open AI Memory settings',
+  'onboarding.openOpenAgentLinkSettings': 'Configure OpenAgentLink',
   'onboarding.featuresEnabledOf': '{enabled} of {total} enabled · change later in Preferences',
   'onboarding.goToApp': 'Go to the app',
   'onboarding.footerNote': 'The setup is local and can be changed later in Preferences.',
@@ -551,6 +552,57 @@ export const en = {
   'prefs.categoryAppearance': 'Appearance',
   'prefs.categoryAiMemory': 'AI Memory',
   'prefs.categoryAiMemoryDesc': 'Check the memory service status and control it.',
+  'prefs.categoryOpenAgentLink': 'OpenAgentLink',
+  'prefs.categoryOpenAgentLinkDesc': 'Check the Hub status and save the profile configuration.',
+  'prefs.openAgentLink.title': 'Setup',
+  'prefs.openAgentLink.description':
+    'See whether OpenAgentLink is ready and save the launcher, Hub folder, topology, and terminal roles.',
+  'prefs.openAgentLink.disabled':
+    'OpenAgentLink is disabled. Enable the feature to let agents use it.',
+  'prefs.openAgentLink.enableInFeatures': 'Enable in Features',
+  'prefs.openAgentLink.checking': 'Checking…',
+  'prefs.openAgentLink.recheck': 'Check again',
+  'prefs.openAgentLink.version': 'Installed version {version}',
+  'prefs.openAgentLink.roles': 'Hub roles: {roles}',
+  'prefs.openAgentLink.topology': 'Topology',
+  'prefs.openAgentLink.topologyLocal': 'Local',
+  'prefs.openAgentLink.topologyLan': 'Network',
+  'prefs.openAgentLink.topologyOff': 'Off',
+  'prefs.openAgentLink.launcher': 'Launcher',
+  'prefs.openAgentLink.stateRoot': 'Hub data folder',
+  'prefs.openAgentLink.codexRole': 'Codex role',
+  'prefs.openAgentLink.grokRole': 'Grok role',
+  'prefs.openAgentLink.roleNone': 'None',
+  'prefs.openAgentLink.roleMaster': 'Master',
+  'prefs.openAgentLink.roleSlave': 'Slave',
+  'prefs.openAgentLink.save': 'Save',
+  'prefs.openAgentLink.invalidFile':
+    'The saved configuration cannot be read. Saving replaces it and keeps a copy in openagentlink.json.bak.',
+  'prefs.openAgentLink.state.unsupported': 'OpenAgentLink is only supported on Windows.',
+  'prefs.openAgentLink.state.notConfigured': 'Not configured',
+  'prefs.openAgentLink.state.off': 'Off',
+  'prefs.openAgentLink.state.invalidConfig': 'Invalid configuration',
+  'prefs.openAgentLink.state.launcherMissing': 'Launcher not found',
+  'prefs.openAgentLink.state.contractMismatch': 'Contract mismatch',
+  'prefs.openAgentLink.state.checkFailed': 'Could not check the launcher',
+  'prefs.openAgentLink.state.hubStopped': 'Hub stopped',
+  'prefs.openAgentLink.state.hubStale': 'Hub closed unexpectedly',
+  'prefs.openAgentLink.state.ready': 'Ready',
+  'prefs.openAgentLink.hubTitle': 'Hub',
+  'prefs.openAgentLink.hubStart': 'Start Hub',
+  'prefs.openAgentLink.hubStop': 'Stop Hub',
+  'prefs.openAgentLink.hubOpenTerminal': 'Open terminal',
+  'prefs.openAgentLink.hubAutoStart': 'Start with Onetho',
+  'prefs.openAgentLink.hubExternal': 'This Hub was started outside Onetho.',
+  'prefs.openAgentLink.hubStarting': 'Starting the Hub…',
+  'prefs.openAgentLink.hubFailed': 'The Hub terminal exited.',
+  'prefs.openAgentLink.hubNoProject': 'Open a project before opening the Hub terminal.',
+  'prefs.openAgentLink.hubReason.notConfigured': 'Configure OpenAgentLink before starting the Hub.',
+  'prefs.openAgentLink.hubReason.off': 'OpenAgentLink is off, so the Hub cannot be started.',
+  'prefs.openAgentLink.hubReason.stateRoot':
+    'Start is unavailable because the Hub data folder is not the default folder for this topology.',
+  'prefs.openAgentLink.hubReason.alreadyRunning': 'The Hub is already running.',
+  'prefs.openAgentLink.hubReason.unsupported': 'OpenAgentLink is only supported on Windows.',
   'prefs.aiMemoryDisabled': 'AI Memory is disabled. Enable the feature to let agents use it.',
   'prefs.aiMemoryEnableInFeatures': 'Enable in Features',
   'prefs.aiMemoryServiceTitle': 'Service',
@@ -658,6 +710,7 @@ export const en = {
   'features.mcp.keywords': 'mcp skills servers tools context protocol',
   'features.playwright.keywords': 'playwright browser automation e2e testing',
   'features.orchestrator.keywords': 'orchestration workers parallel codex claude swarm',
+  'features.openAgentLink.keywords': 'openagentlink oal hub rooms replies acknowledgment',
   'features.aiMemory.keywords': 'memory recall long term context shared',
   'features.gsdSync.keywords': 'gsd sync opencode child session planning watcher',
   'features.todos.title': 'Todo list',
@@ -700,6 +753,18 @@ export const en = {
   'features.mcp.title': 'MCP & Skills',
   'features.mcp.description':
     'Inspect and manage the MCP servers and skills of every coding agent from one panel.',
+  'features.openAgentLink.title': 'OpenAgentLink',
+  'features.openAgentLink.launchFailed': 'Could not prepare OpenAgentLink for this terminal.',
+  'features.openAgentLink.warnNotConfigured': 'Setup is missing.',
+  'features.openAgentLink.warnOff': 'OpenAgentLink is turned off in its settings.',
+  'features.openAgentLink.warnInvalid': 'The OpenAgentLink configuration is invalid.',
+  'features.openAgentLink.warnLauncher': 'The OpenAgentLink launcher was not found.',
+  'features.openAgentLink.warnContract': 'The installed OpenAgentLink does not match this app.',
+  'features.openAgentLink.warnCheck': 'The OpenAgentLink setup could not be checked.',
+  'features.openAgentLink.warnHub': 'The OpenAgentLink Hub is stopped.',
+  'features.openAgentLink.warnUnsupported': 'OpenAgentLink is only supported on Windows.',
+  'features.openAgentLink.description':
+    'Link managed orchestration jobs to OpenAgentLink rooms and follow their replies.',
   'features.gsdSync.title': 'GSD Sync',
   'features.gsdSync.description':
     'Tracks the isolated child sessions OpenCode runs while planning, and shows their activity live. Only appears in projects with an OpenCode terminal.',
@@ -913,6 +978,14 @@ export const en = {
   'prefs.orchestrationDefaultTimeout': 'Default budget per worker (seconds)',
   'prefs.orchestrationTimeoutHint':
     'Used when a planner names no budget. 0 lets a worker run without a limit.',
+  'prefs.orchestrationJobTokenLimit': 'Token limit per job',
+  'prefs.orchestrationJobTokenHint':
+    'Counted tokens: input outside the cache, cache creation and output. 0 means no limit. A role can set its own.',
+  'prefs.orchestrationDayTokenLimit': 'Token limit per day',
+  'prefs.orchestrationDayTokenHint':
+    'All workers together, on the local day. 0 means no limit. At the limit, new jobs and messages are refused; work already queued waits.',
+  'prefs.orchestrationTokenLimit': 'Tokens',
+  'prefs.orchestrationTokenLimitFor': 'Token limit for {name}',
   'prefs.orchestrationWorkerPlugins': 'Codex plugins off in workers',
   'prefs.orchestrationWorkerPluginsHint':
     'One plugin id per line or comma, such as ecc@ecc. Codex workers start without their hooks and context; your own hooks and MCP servers stay.',
@@ -955,6 +1028,8 @@ export const en = {
   'prefs.orchestrationModelsFailed':
     'Could not list the Codex models ({error}). You can still type a model name.',
   'prefs.orchestrationCustomModel': 'Use "{value}"',
+  'prefs.orchestrationClaudeModelLatest': '{name} (latest)',
+  'prefs.orchestrationClaudeModelExtra': '{name} (latest, may use extra credits)',
   'prefs.orchestrationCodexOnly': 'Codex workers only',
   'prefs.orchestrationCursorReadOnly':
     'On by default: Ask mode blocks writes and shell. Turn off for an explicit writable Cursor worker (--force; never --yolo by default).',
@@ -1692,6 +1767,52 @@ export const en = {
     'An orchestration role can set extra arguments, environment variables and instructions for its workers.',
   'whatsNew.fork.v010.note23':
     'On Windows, a completed worker result is kept when another process briefly holds the history file open.',
+  'whatsNew.fork.v010.note24':
+    'New session and New tab offer custom agents saved in the project, each with its own command and folder. The gear next to the list edits them.',
+  'whatsNew.fork.v010.note25':
+    'Grok Build can run as an orchestration worker, and its plan usage shows next to Claude and Codex.',
+  'whatsNew.fork.v010.note26':
+    'Cursor and Grok Build terminals can delegate work to other agents, as Claude and Codex already could.',
+  'whatsNew.fork.v010.note27':
+    'An orchestration role can let Cursor and Grok workers write files, and let Cursor and Claude workers use MCP tools. Both are off by default.',
+  'whatsNew.fork.v010.note28':
+    'An existing Codex session can be attached to the orchestration board and continued there as a job.',
+  'whatsNew.fork.v010.note29':
+    'Shell cards on the orchestration board open a live terminal, so menus inside it can be used without leaving the board.',
+  'whatsNew.fork.v010.note30':
+    'Focus in orchestrator, on Claude and Codex terminals, takes you to that terminal on the board.',
+  'whatsNew.fork.v010.note31':
+    'Pilot: link an orchestration job to an OpenAgentLink room to follow its questions and replies on the board.',
+  'whatsNew.fork.v010.note32':
+    'Orchestration tools now start with oc_ instead of alethe_. The old names keep working.',
+  'whatsNew.fork.v010.note33':
+    'The orchestration board shows only the work of its own project, and cards of finished subagents can be removed.',
+  'whatsNew.fork.v010.note34':
+    'Escape closes an open list before its dialog, and shortcuts such as Ctrl+T are no longer also sent to the terminal.',
+  'whatsNew.fork.v010.note35':
+    'Workers can have a token limit per job, per role and per day, set in Preferences. At the limit they stop and say so. Off by default.',
+  'whatsNew.fork.v010.note36':
+    'A worker that needs a decision asks the planner and waits. The board shows the question, with a field to answer it.',
+  'whatsNew.fork.v010.note37':
+    'A planner is told when one of its jobs finishes or blocks, without having to keep checking.',
+  'whatsNew.fork.v010.note38':
+    'Pilot: messages to workers can go through OpenAgentLink rooms, so they survive a restart and can arrive during the turn. Off by default.',
+  'whatsNew.fork.v010.note39':
+    'Preferences has an OpenAgentLink page that shows whether the setup is ready and can start and stop its Hub.',
+  'whatsNew.fork.v010.note40':
+    'A planner can stop the shells it opened, and no longer takes over one that belongs to another planner.',
+  'whatsNew.fork.v010.note41':
+    'Orchestration roles offer the Claude models opus, sonnet, haiku and fable, and the Grok list shows the models its program reports.',
+  'whatsNew.fork.v010.note42':
+    'Claude sessions opened in Onetho can be resumed after the app closes.',
+  'whatsNew.fork.v010.note43':
+    'Reviewer and tester workers no longer have ai-memory tools, so their work stays independent.',
+  'whatsNew.fork.v010.note44':
+    'A message sent to a Grok or Cursor worker still in the queue no longer replaces its task, and their replies keep accents on Windows.',
+  'whatsNew.fork.v010.note45':
+    'The Grok usage card shows your plan and how much of it you used, and every provider shows loading and errors the same way.',
+  'whatsNew.fork.v010.note46':
+    'Codex and Grok terminals with an OpenAgentLink role now load its tools on Windows.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',
@@ -2057,6 +2178,29 @@ export const en = {
   'term.openAsOrchestrationSide': 'planner and agent canvas',
   'term.openAsOrchestrationDesc': 'One planner commanding several agents.',
   'term.agentLabel': 'Agent',
+  'term.custom.new': 'New custom agent',
+  'term.custom.manage': 'Manage custom agents',
+  'term.custom.editTitle': 'Edit custom agent',
+  'term.custom.manageHint':
+    'Offered only in this project. Changes do not affect tabs that are already open.',
+  'term.custom.empty': 'No custom agents in this project yet.',
+  'term.custom.editNamed': 'Edit {name}',
+  'term.custom.duplicateNamed': 'Duplicate {name}',
+  'term.custom.deleteNamed': 'Delete {name}',
+  'term.custom.confirmDelete': 'Delete {name}?',
+  'term.custom.commandPlaceholder': 'claude --model opus',
+  'term.custom.opensSession': 'Opens as a {agent} session.',
+  'term.custom.runsAsTyped': 'Runs as typed, with no session, orchestrator or hooks.',
+  'term.custom.plainTextWarning':
+    'The command is saved as plain text. Do not put passwords, tokens or keys in it.',
+  'term.custom.promptWarning':
+    'A starting prompt in the command is sent again every time the tab restarts.',
+  'term.custom.folderHint': 'Leave it empty to use the folder of the dialog.',
+  'term.custom.errorLabelEmpty': 'Give the agent a name.',
+  'term.custom.errorLabelTooLong': 'Use at most {max} characters.',
+  'term.custom.errorCommandEmpty': 'Enter the command to run.',
+  'term.custom.errorCommandInvalid':
+    'Invalid command. It cannot contain ; & | ` $ ( ) < > or an open quote, and each argument can have up to 256 characters.',
   'term.plannerLabel': 'Planner',
   'term.plannerSide': 'commands the agents',
   'term.plannerContext': 'Joins the orchestration in {project}',
@@ -2674,7 +2818,21 @@ export const en = {
   'diff.error.binary': 'Binary file cannot be displayed as text',
   'diff.error.tooLarge': 'Diff is too large to display (> 2MB)',
   'diff.error.generic': 'Could not load the diff',
+  'orchestrator.jobNotice.title': 'Worker update',
+  'orchestrator.jobNotice.line': '{planner}: {id} {status}',
   'orchestrator.addPlannerTitle': 'Open another agent terminal to orchestrate from',
+  'orchestrator.attachCodex.actionTitle': 'Attach an existing Codex session to this board',
+  'orchestrator.attachCodex.title': 'Attach Codex session',
+  'orchestrator.attachCodex.hint':
+    'Link an idle Codex session from this project to a new board job. No turn starts until you send a follow-up.',
+  'orchestrator.attachCodex.labelOptional': 'Job label (optional)',
+  'orchestrator.attachCodex.labelPlaceholder': 'e.g. Continue review',
+  'orchestrator.attachCodex.empty': 'No Codex sessions found for this project folder.',
+  'orchestrator.attachCodex.attach': 'Attach',
+  'orchestrator.attachCodex.attaching': 'Attaching…',
+  'orchestrator.attachCodex.attachedTitle': 'Codex session attached',
+  'orchestrator.attachCodex.attachedBody':
+    'Job {jobId} is ready to continue session {sessionId}. Send a follow-up from the board or via oc_send.',
   'orchestrator.title': 'Orchestration',
   'orchestrator.running': '{count} running',
   'orchestrator.queued': '{count} queued',
@@ -2683,6 +2841,10 @@ export const en = {
   'orchestrator.emptyBody':
     'Ask an agent to delegate, and every worker Alethe starts shows up here as it runs.',
   'orchestrator.tokensTitle': 'Tokens this worker has used',
+  'orchestrator.dayTokens': 'day {spent} / {limit}',
+  'orchestrator.dayTokensTitle': 'Workers have used {spent} of {limit} tokens today',
+  'orchestrator.outcomeTimeout': 'Stopped at the time limit',
+  'orchestrator.outcomeTokenLimit': 'Stopped at the token limit',
   'orchestrator.costTitle': 'Session cost reported by this worker',
   'orchestrator.noPrice': 'no price',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens in this planner session',
@@ -2714,6 +2876,7 @@ export const en = {
   'orchestrator.status.cancelled': 'cancelled',
   'orchestrator.status.released': 'released',
   'orchestrator.status.interrupted': 'interrupted',
+  'orchestrator.status.attached': 'attached',
   'orchestrator.status.blocked': 'waiting on you',
   'orchestrator.shellsEyebrow': 'shells',
   'orchestrator.shellsLabel': 'Shells',
@@ -2729,6 +2892,8 @@ export const en = {
   'orchestrator.shell.openTerminal': 'Open terminal',
   'orchestrator.shell.remove': 'Remove',
   'orchestrator.shell.failed': 'The shell did not respond',
+  'orchestrator.shellLiveActive': 'Live terminal on this card',
+  'orchestrator.shellLiveClose': 'Close live terminal',
   'orchestrator.shell.viewGone':
     'This shell is not running. Start it again from the orchestration board.',
   'orchestrator.shortcut.applyName': 'Apply',
@@ -2758,6 +2923,9 @@ export const en = {
   'orchestrator.noPlanner': 'no planner',
   'orchestrator.noPlannerTitle': 'Work delegated from outside an agent terminal',
   'orchestrator.plannerTitle': '{label} · {agent}',
+  'orchestrator.disambiguatedPlanner': '{id} · {agent} · {label}',
+  'orchestrator.disambiguatedPlannerSameAgent': '{id} · {label}',
+  'orchestrator.unknownPlannerAgent': 'Unknown agent',
   'orchestrator.emptyPlanner': 'This planner has not delegated any work yet.',
   'orchestrator.noWorkers': 'No workers under this planner.',
   'orchestrator.agentTitle': 'Runs on {agent}',
@@ -2816,6 +2984,8 @@ export const en = {
   'orchestrator.askIn': 'in {path}',
   'orchestrator.askHint':
     'Declining lets it carry on down another path. Aborting ends its turn here.',
+  'orchestrator.questionPlaceholder': 'Write the answer',
+  'orchestrator.questionSend': 'Send answer',
   'orchestrator.answerAccept': 'Approve once',
   'orchestrator.answerAcceptTitle': 'Lets it do this one thing, and it asks again next time',
   'orchestrator.answerSession': 'Approve for the session',
@@ -2845,8 +3015,8 @@ export const en = {
   'orchestrator.oal.link': 'Link room',
   'orchestrator.oal.room': 'Room ID',
   'orchestrator.oal.questionId': 'Question ID',
-  'orchestrator.oal.architect': 'Architect participant ID',
-  'orchestrator.oal.developer': 'Developer participant ID',
+  'orchestrator.oal.master': 'Master participant ID',
+  'orchestrator.oal.slave': 'Slave participant ID',
   'orchestrator.oal.question': 'Question',
   'orchestrator.oal.sender': 'From',
   'orchestrator.oal.replies': 'Replies',
@@ -2949,6 +3119,8 @@ export const en = {
   'ui.terminal.orchestrationStartFailedBody':
     'Claude did not come back with the orchestrator tools.',
   'ui.terminal.openOrchestration': 'Open orchestration',
+  'ui.terminal.focusOrchestrator': 'Focus in orchestrator',
+  'ui.terminal.linkOrchestrator': 'Link to orchestrator',
   'ui.terminal.orchestrationRestartTitle': 'Restart Claude for orchestration?',
   'ui.terminal.orchestrationRestartBody':
     'This conversation was started without the orchestrator tools. Claude restarts on the same conversation to get them, and Agent orchestration stays on for the Claude and Codex terminals you open next.',

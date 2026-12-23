@@ -25,6 +25,9 @@ context menu on every row.
   orchestration; then the agent, then the folder. **Advanced** holds permissions, 9router routing,
   the runtime profile and a manual folder path. **Create more** keeps the dialog open after it
   opens a terminal. `Ctrl+Enter` confirms.
+- A project can keep its own custom agents, each with a name, a command and a folder. **New custom
+  agent**, at the end of the agent list in **New session** and in the new tab dialog, creates one;
+  the gear next to the list edits, duplicates and deletes them.
 - `Ctrl+Alt+T` repeats the last terminal configuration without opening the dialog.
 - `Ctrl+Shift+A` adds a Markdown pane or a browser pane.
 - Terminal types: Shell, WSL, Claude Code, Codex, OpenCode, Copilot, Antigravity, Mimo, Freebuff

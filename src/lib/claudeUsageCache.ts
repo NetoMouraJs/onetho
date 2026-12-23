@@ -7,112 +7,49 @@ import {
 } from './devDiagnostics'
 import { loadClaudePlan } from './claudePlan'
 import { type ClaudeSessionUsage, type ClaudeUsage, getClaudeUsage } from './tauri'
-import { makeTtlCache } from './ttlCache'
 import { hasUsageAccess, isUsageAccessOff } from './usageAccess'
+import { createUsageLoader, registerUsageLoad } from './usageLoader'
+import { retryAfterFrom429, USAGE_HELD_BACK } from './usageThrottle'
 
 // How long an API reading is reused by reads that are not forced: as long as the automatic sync.
 const API_READING_TTL_MS = 10 * 60_000
-// Every request to the API, automatic or manual, waits this long after the previous one.
-const MIN_SYNC_GAP_MS = 30_000
-const COOLDOWN_BASE_MS = 60_000
-const COOLDOWN_MAX_MS = 15 * 60_000
-const HELD_BACK = 'held_back'
-const THROTTLE_KEY = 'onetho.claudeUsageThrottle.v1'
 /** How long a reading pushed by a Claude status line stands in for the API. */
 const SESSION_READING_TTL_MS = 10 * 60_000
 
-type Throttle = { lastRequestAt: number; retryAt: number; consecutiveRateLimits: number }
+const loader = createUsageLoader<ClaudeUsage>({
+  provider: 'claude',
+  storageKey: 'onetho.claudeUsageThrottle.v1',
+  ttlMs: API_READING_TTL_MS,
+  read: async () => {
+    const usage = await getClaudeUsage()
+    lastApi = { usage, at: Date.now() }
+    return usage
+  },
+  rateLimit: { fromError: retryAfterFrom429 },
+})
 
-const NO_THROTTLE: Throttle = { lastRequestAt: 0, retryAt: 0, consecutiveRateLimits: 0 }
-
-// Kept across restarts and hot reloads: a fresh start must not send the request the API just
-// refused.
-function readThrottle(): Throttle {
-  try {
-    const stored: unknown = JSON.parse(window.localStorage.getItem(THROTTLE_KEY) ?? 'null')
-    if (!stored || typeof stored !== 'object') return { ...NO_THROTTLE }
-    const value = stored as Partial<Throttle>
-    const number = (n: unknown) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : 0)
-    return {
-      lastRequestAt: Math.min(number(value.lastRequestAt), Date.now()),
-      retryAt: Math.min(number(value.retryAt), Date.now() + COOLDOWN_MAX_MS),
-      consecutiveRateLimits: Math.min(number(value.consecutiveRateLimits), 10),
-    }
-  } catch {
-    return { ...NO_THROTTLE }
-  }
-}
-
-function saveThrottle(): void {
-  try {
-    window.localStorage.setItem(THROTTLE_KEY, JSON.stringify(throttle))
-  } catch {
-    // Without storage the throttle still holds for this session.
-  }
-}
-
-let throttle = readThrottle()
+registerUsageLoad('claude', (force) => loadClaudeUsage(force))
 
 /** When the next Claude usage request may go out after a 429, or null when nothing holds it. */
 export function claudeUsageRetryAt(): number | null {
-  return throttle.retryAt > Date.now() ? throttle.retryAt : null
+  return loader.retryAt()
 }
 
 /** The earliest time a request may reach the API: after the cooldown and the minimum gap. */
 export function claudeUsageNextRequestAt(): number {
-  return Math.max(throttle.retryAt, throttle.lastRequestAt + MIN_SYNC_GAP_MS)
+  return loader.nextRequestAt()
 }
 
 /** Clears the request throttle; for tests. */
 export function resetClaudeUsageCooldown(): void {
-  throttle = { ...NO_THROTTLE }
-  try {
-    window.localStorage.removeItem(THROTTLE_KEY)
-  } catch {
-    // Nothing stored to clear.
-  }
-}
-
-function cooldownAfter(error: unknown): number | null {
-  const message = String(error)
-  if (!/API returned 429\b/.test(message)) return null
-  // The usage API answers 429 with `Retry-After: 0`, so the header only ever lengthens the backoff.
-  const retryAfterMs = Number(/retry-after=(\d+)/.exec(message)?.[1] ?? 0) * 1000
-  const backoffMs = COOLDOWN_BASE_MS * 2 ** throttle.consecutiveRateLimits
-  return Math.min(Math.max(retryAfterMs, backoffMs), COOLDOWN_MAX_MS)
+  loader.reset()
 }
 
 /**
- * Every Claude usage request goes through here. Requests are at least MIN_SYNC_GAP_MS apart,
+ * Every Claude usage request goes through here. Requests keep the minimum gap of the throttle,
  * and after a 429 none goes out until the cooldown ends (Retry-After, or a doubling backoff
  * without one): another request only keeps the limit hit.
  */
-async function fetchClaudeUsage(): Promise<ClaudeUsage> {
-  if (Date.now() < claudeUsageNextRequestAt()) throw HELD_BACK
-  throttle.lastRequestAt = Date.now()
-  saveThrottle()
-  try {
-    const usage = await getClaudeUsage()
-    throttle = { ...throttle, retryAt: 0, consecutiveRateLimits: 0 }
-    saveThrottle()
-    lastApi = { usage, at: Date.now() }
-    return usage
-  } catch (error) {
-    const cooldown = cooldownAfter(error)
-    if (cooldown !== null) {
-      throttle = {
-        ...throttle,
-        retryAt: Date.now() + cooldown,
-        consecutiveRateLimits: throttle.consecutiveRateLimits + 1,
-      }
-      saveThrottle()
-    }
-    throw error
-  }
-}
-
-const cachedClaudeUsage = makeTtlCache(fetchClaudeUsage, API_READING_TTL_MS)
-
 let session: ClaudeSessionUsage | null = null
 let lastApi: { usage: ClaudeUsage; at: number } | null = null
 
@@ -145,7 +82,7 @@ export async function getCachedClaudeUsage(force = false): Promise<ClaudeUsage> 
   const reading = freshSession()
   if (!force && reading && reading.at_ms >= (lastApi?.at ?? 0)) return fromSession(reading)
   try {
-    const usage = await cachedClaudeUsage(force && Date.now() >= claudeUsageNextRequestAt())
+    const usage = await loader.get(force)
     if (lastApi) useUiStore.getState().setClaudeUsageSource({ kind: 'api', at: lastApi.at })
     return usage
   } catch (error) {
@@ -162,9 +99,9 @@ export function receiveClaudeSessionUsage(reading: ClaudeSessionUsage | null): v
   session = reading
   // The API already answered with something more recent.
   if (lastApi && lastApi.at > reading.at_ms) return
-  const { setClaudeUsage, setClaudeUsageError } = useUiStore.getState()
+  const { setClaudeUsage, setUsageStatus } = useUiStore.getState()
   setClaudeUsage(fromSession(reading))
-  setClaudeUsageError(null)
+  setUsageStatus('claude', { error: null, retryAt: null, lastReadAt: reading.at_ms })
   void loadClaudePlan()
 }
 
@@ -185,14 +122,13 @@ export async function loadClaudeUsage(
   force = false,
   source: Extract<DevDiagnosticSource, `claude.${string}`> = 'claude.titlebarPoll',
 ): Promise<ClaudeUsage | null> {
-  const { setClaudeUsageLoading } = useUiStore.getState()
   reads += 1
-  setClaudeUsageLoading(true)
+  useUiStore.getState().setUsageStatus('claude', { loading: true })
   try {
     return await readClaudeUsage(force, source)
   } finally {
     reads -= 1
-    if (reads === 0) setClaudeUsageLoading(false)
+    useUiStore.getState().setUsageStatus('claude', { loading: reads > 0 })
   }
 }
 
@@ -201,11 +137,11 @@ async function readClaudeUsage(
   source: Extract<DevDiagnosticSource, `claude.${string}`>,
 ): Promise<ClaudeUsage | null> {
   const trace = startDevTrace(source)
-  const { setClaudeUsage, setClaudeUsageError } = useUiStore.getState()
+  const { setClaudeUsage, setUsageStatus } = useUiStore.getState()
   try {
     const usage = await getCachedClaudeUsage(force)
     setClaudeUsage(usage)
-    setClaudeUsageError(null)
+    setUsageStatus('claude', { error: null, retryAt: null, lastReadAt: Date.now() })
     // Status line pushes keep a known plan; reads through the API pick up a changed one.
     void loadClaudePlan(true)
     finishDevTrace(trace, 'succeeded')
@@ -214,24 +150,24 @@ async function readClaudeUsage(
     // Turned off is a choice, not a failure: leave nothing on screen and report no error.
     if (isUsageAccessOff(error)) {
       setClaudeUsage(null)
-      setClaudeUsageError(null)
+      setUsageStatus('claude', { error: null, retryAt: null })
       finishDevTrace(trace, 'skipped')
       return null
     }
     const nextTry = claudeUsageRetryAt()
     // A read held back never reached the API, so it has nothing new to say: only the cooldown
     // is worth showing.
-    if (error === HELD_BACK) {
-      if (nextTry !== null) setClaudeUsageError('rate_limited', nextTry)
+    if (error === USAGE_HELD_BACK) {
+      if (nextTry !== null) setUsageStatus('claude', { error: 'rate_limited', retryAt: nextTry })
       finishDevTrace(trace, 'skipped')
       return null
     }
     const missingToken = String(error).includes('no_token')
     if (missingToken) setClaudeUsage(null)
     if (nextTry !== null) {
-      setClaudeUsageError('rate_limited', nextTry)
+      setUsageStatus('claude', { error: 'rate_limited', retryAt: nextTry })
     } else {
-      setClaudeUsageError(missingToken ? 'no_token' : 'unavailable')
+      setUsageStatus('claude', { error: missingToken ? 'no_token' : 'unavailable', retryAt: null })
     }
     finishDevTrace(trace, 'failed', classifyUsageFailure(error), error)
     return null

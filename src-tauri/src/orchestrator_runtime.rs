@@ -7,7 +7,8 @@ use serde_json::{json, Value};
 use super::STATUS_DONE;
 use super::{
     claude_worker_args, disable_plugins, guard, send_rpc, stage_rpc, stage_turn_start,
-    thread_resume_params, thread_start_params, Core, Inner, Job, STATUS_RUNNING,
+    thread_resume_params, thread_start_params, with_question_tool, Core, Inner, Job,
+    STATUS_RUNNING,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,6 +80,10 @@ pub(super) struct WorkerOpening<'a> {
     pub env: &'a [(String, String)],
     /// Whether the worker may use MCP tools (#74). Cursor/Claude enforce; others reject enable.
     pub allow_mcp: bool,
+    /// Arguments ai-memory adds for this start. Applied before the role's own (#157).
+    pub memory_args: &'a [String],
+    /// Environment ai-memory adds for this start. The role's variables are set after these (#157).
+    pub memory_env: &'a [(String, String)],
 }
 
 type WorkerRequest = (Arc<Mutex<ChildStdin>>, Value);
@@ -258,27 +263,31 @@ impl WorkerRuntime {
         }
     }
 
-    pub fn open(self, core: &Core, stdin: &Arc<Mutex<ChildStdin>>, opening: &WorkerOpening<'_>) {
+    /// Codex gets the prompt later, once its thread is open; the others get it here.
+    pub fn open(
+        self,
+        core: &Core,
+        stdin: &Arc<Mutex<ChildStdin>>,
+        opening: &WorkerOpening<'_>,
+    ) -> Result<(), String> {
         match self {
             #[cfg(test)]
-            Self::Fixture => {}
-            Self::Cursor | Self::Grok => {}
-            Self::Claude => {
-                let _ = send_rpc(stdin, &claude_turn(opening.prompt));
-            }
+            Self::Fixture => Ok(()),
+            Self::Cursor | Self::Grok => Ok(()),
+            Self::Claude => send_rpc(stdin, &claude_turn(opening.prompt)),
             Self::Codex => {
-                let _ = send_rpc(
+                send_rpc(
                     stdin,
                     &json!({
                         "id": 1,
                         "method": "initialize",
                         "params": {
-                            "clientInfo": { "name": "alethe-orchestrator", "title": "Alethe", "version": "1" },
+                            "clientInfo": { "name": "alethe-orchestrator", "title": crate::brand::NAME, "version": "1" },
                             "capabilities": { "experimentalApi": true }
                         },
                     }),
-                );
-                let _ = send_rpc(stdin, &json!({ "method": "initialized" }));
+                )?;
+                send_rpc(stdin, &json!({ "method": "initialized" }))?;
                 let (method, mut params) = match opening.resume_thread {
                     Some(thread_id) => (
                         "thread/resume",
@@ -294,22 +303,22 @@ impl WorkerRuntime {
                     ),
                     None => (
                         "thread/start",
-                        thread_start_params(
+                        with_question_tool(thread_start_params(
                             opening.cwd,
                             opening.approval_policy,
                             opening.sandbox,
                             opening.web_search,
                             opening.model,
                             opening.effort,
-                        ),
+                        )),
                     ),
                 };
                 let plugins = guard(&core.inner).worker_disabled_plugins.clone();
                 disable_plugins(&mut params, &plugins);
-                let _ = send_rpc(
+                send_rpc(
                     stdin,
                     &json!({ "id": 2, "method": method, "params": params }),
-                );
+                )
             }
         }
     }
@@ -435,13 +444,13 @@ impl WorkerRuntime {
             Self::Claude => {
                 // An interrupt lets the correction at the front of the inbox run next.
                 if job.status == STATUS_RUNNING && job.stdin.is_some() {
-                    job.inbox.push_front(message);
+                    job.inbox.push_front(message.into());
                     job.awaiting_steer = true;
                     let request = claude_interrupt(job, false)
                         .ok_or_else(|| format!("job {job_id} has no live worker"))?;
                     Ok(WorkerSteer::Interrupt(request))
                 } else {
-                    job.inbox.push_back(message);
+                    job.inbox.push_back(message.into());
                     Ok(WorkerSteer::Queued(job.inbox.len()))
                 }
             }

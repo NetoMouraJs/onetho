@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 import type { AgentFitness } from '../agentFitness'
 import type { OrchestrationRole, OrchestrationSettings, RuleSet } from '../types'
@@ -14,17 +14,19 @@ export type OrchestratorJobStatus =
   // The process died with the app, but the thread survived on disk, so the work can be picked up
   // again. Neither a failure nor a result.
   | 'interrupted'
+  // Idle link to an on-disk Codex thread started outside Onetho (#18). Ready for oc_send revive.
+  | 'attached'
   // Stopped on a question only a person can answer, still holding its slot. Neither settled nor a
   // failure.
   | 'blocked'
 
-export type OrchestratorApprovalKind = 'command' | 'fileChange'
+export type OrchestratorApprovalKind = 'command' | 'fileChange' | 'question'
 
 export type OrchestratorOalLink = {
   roomId: string
   questionId: string
-  architectId: string
-  developerId: string
+  masterId: string
+  slaveId: string
 }
 
 export type OrchestratorOalMessage = {
@@ -69,15 +71,125 @@ export function orchestratorOalValidate(
   return invoke('orchestrator_oal_validate', { jobId, input })
 }
 
-/** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
-export type OrchestratorPendingApproval = {
-  rpcId: string | number
-  kind: OrchestratorApprovalKind
-  command: string | null
-  cwd: string | null
-  reason: string | null
-  askedAtMs: number
+export function openAgentLinkTerminalSetup(
+  runtime: 'codex' | 'grok',
+  cwd: string,
+  enabled: boolean,
+): Promise<string[]> {
+  return invoke('openagentlink_terminal_setup', { runtime, cwd, enabled })
 }
+
+export type OpenAgentLinkState =
+  | 'unsupported'
+  | 'not_configured'
+  | 'off'
+  | 'invalid_config'
+  | 'launcher_missing'
+  | 'contract_mismatch'
+  | 'check_failed'
+  | 'hub_stopped'
+  | 'hub_stale'
+  | 'ready'
+
+export type OpenAgentLinkStatus = {
+  state: OpenAgentLinkState
+  version: string | null
+  topology: string | null
+  roles: string[]
+  /** Why the launcher check failed, when the state alone does not tell. */
+  detail: string | null
+}
+
+export type OpenAgentLinkDetect = {
+  launcherPath: string | null
+  version: string | null
+  suggestedStateRootLocal: string
+  suggestedStateRootLan: string
+}
+
+export type OpenAgentLinkTerminalRoles = {
+  codex?: string | null
+  grok?: string | null
+}
+
+export type OpenAgentLinkConfig = {
+  present: boolean
+  /** The file exists but cannot be parsed; saving replaces it. */
+  invalid: boolean
+  launcherPath: string
+  stateRoot: string
+  topology: string
+  terminalRoles: OpenAgentLinkTerminalRoles
+}
+
+export type OpenAgentLinkConfigInput = {
+  launcherPath: string
+  stateRoot: string
+  topology: string
+  terminalRoles: OpenAgentLinkTerminalRoles
+}
+
+export function openAgentLinkStatus(): Promise<OpenAgentLinkStatus> {
+  return invoke('openagentlink_status')
+}
+
+export function openAgentLinkDetect(): Promise<OpenAgentLinkDetect> {
+  return invoke('openagentlink_detect')
+}
+
+export function openAgentLinkConfigGet(): Promise<OpenAgentLinkConfig> {
+  return invoke('openagentlink_config_get')
+}
+
+export function openAgentLinkConfigSet(
+  input: OpenAgentLinkConfigInput,
+): Promise<OpenAgentLinkConfig> {
+  return invoke('openagentlink_config_set', { input })
+}
+
+export type OpenAgentLinkHubState = 'running' | 'stopped' | 'stale' | 'unknown'
+
+export type OpenAgentLinkHubRefusal =
+  'not_configured' | 'off' | 'state_root_not_default' | 'already_running' | 'unsupported'
+
+export type OpenAgentLinkHubStatus = {
+  state: OpenAgentLinkHubState
+  ownedByApp: boolean
+  shellId: string | null
+  shellStatus: OrchestratorShellStatus | null
+  exitCode: number | null
+  canStart: boolean
+  cannotStartReason: OpenAgentLinkHubRefusal | null
+}
+
+export function openAgentLinkHubStatus(): Promise<OpenAgentLinkHubStatus> {
+  return invoke('openagentlink_hub_status')
+}
+
+export function openAgentLinkHubStart(): Promise<OpenAgentLinkHubStatus> {
+  return invoke('openagentlink_hub_start')
+}
+
+export function openAgentLinkHubStop(): Promise<OpenAgentLinkHubStatus> {
+  return invoke('openagentlink_hub_stop')
+}
+
+/** What a blocked worker is asking, with the rpc id its answer has to be sent on. */
+export type OrchestratorPendingApproval =
+  | {
+      rpcId: string | number
+      kind: 'command' | 'fileChange'
+      command: string | null
+      cwd: string | null
+      reason: string | null
+      askedAtMs: number
+    }
+  | {
+      kind: 'question'
+      questionId: string
+      question: string
+      askedAtMs: number
+    }
 
 export type OrchestratorDecision = 'accept' | 'acceptForSession' | 'decline' | 'abort'
 
@@ -173,6 +285,10 @@ export type OrchestratorJob = {
   seconds: number | null
   plan: string[]
   tokens: OrchestratorTokens | null
+  /** Counted tokens the job limit uses. Present only when a job limit is set. */
+  tokenSpend?: number
+  /** The job token limit in force. Present only when a job limit is set. */
+  tokenLimit?: number
   /** Reported session cost. Null when the provider does not expose a monetary price. */
   costUsd: number | null
   /** Claude's per-turn usage report; null for Codex workers. */
@@ -240,8 +356,8 @@ export type OrchestratorPlanner = {
 
 export type OrchestratorShellStatus = 'running' | 'exited' | 'stopped'
 
-/** Who opened a shell. Only planners do today; a worker-owned shell needs no type change. */
-export type OrchestratorShellOwner = { kind: 'planner' | 'worker'; id: string }
+/** Who opened a shell: a planner, a worker, or Onetho itself. */
+export type OrchestratorShellOwner = { kind: 'planner' | 'worker' | 'app'; id: string }
 
 /** A long-running command a planner started, owned by Alethe rather than by the planner. */
 export type OrchestratorShell = {
@@ -270,6 +386,10 @@ export type OrchestratorSnapshot = {
   running: number
   queued: number
   concurrencyLimit: number
+  /** Counted tokens every worker spent today. Present only when a day limit is set. */
+  dayTokenSpend?: number
+  /** The day token limit. Present only when a day limit is set. */
+  dayTokenLimit?: number
   shells: OrchestratorShell[]
   /** The roles from the Orchestration settings, as the orchestrator will apply them. */
   roles: OrchestrationRole[]
@@ -366,6 +486,15 @@ export async function orchestratorAnswer(
   return invoke<OrchestratorAnswer>('orchestrator_answer', { jobId, decision })
 }
 
+/** Answers that question, and no later one. Approvals stay on `orchestratorAnswer`. */
+export async function orchestratorReply(
+  jobId: string,
+  questionId: string,
+  text: string,
+): Promise<unknown> {
+  return invoke('orchestrator_reply', { jobId, questionId, text })
+}
+
 /** `steer` bends the turn already running; without it the message becomes the worker's next turn. */
 export async function orchestratorMessage(
   jobId: string,
@@ -384,6 +513,21 @@ export async function orchestratorClearFinished(
   plannerId: string | null,
 ): Promise<{ removed: string[] }> {
   return invoke<{ removed: string[] }>('orchestrator_clear_finished', { plannerId })
+}
+
+/** Links an idle Codex session from disk to a new board job without starting a turn (#18). */
+export async function orchestratorAttachCodexSession(input: {
+  sessionId: string
+  cwd: string
+  label?: string | null
+  plannerId?: string | null
+}): Promise<OrchestratorJob> {
+  return invoke<OrchestratorJob>('orchestrator_attach_codex_session', {
+    sessionId: input.sessionId,
+    cwd: input.cwd,
+    label: input.label ?? null,
+    plannerId: input.plannerId ?? null,
+  })
 }
 
 export async function orchestratorShellOutput(
@@ -415,6 +559,26 @@ export async function orchestratorRestart(jobId: string): Promise<unknown> {
 /** Opens an orchestration pane's board in its own window, or brings back the one already open. */
 export async function openOrchestrationWindow(terminalId: string): Promise<void> {
   await invoke('open_orchestration_window', { terminalId })
+}
+
+const FOCUS_PLANNER_EVENT = 'orchestrator://focus-planner'
+
+export type OrchestratorFocusPlanner = {
+  boardTerminalId: string
+  plannerPtyId: string
+}
+
+/** Asks every open board (main or detached) to select this planner flow (#33). */
+export async function emitOrchestratorFocusPlanner(
+  payload: OrchestratorFocusPlanner,
+): Promise<void> {
+  await emit(FOCUS_PLANNER_EVENT, payload)
+}
+
+export async function listenOrchestratorFocusPlanner(
+  handler: (payload: OrchestratorFocusPlanner) => void,
+): Promise<UnlistenFn> {
+  return listen<OrchestratorFocusPlanner>(FOCUS_PLANNER_EVENT, (event) => handler(event.payload))
 }
 
 export async function listenOrchestratorJobs(

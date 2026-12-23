@@ -50,6 +50,12 @@ export const FEATURES: readonly FeatureDefinition[] = [
     keywordsKey: 'features.orchestrator.keywords',
   },
   {
+    id: 'openAgentLink',
+    titleKey: 'features.openAgentLink.title',
+    descriptionKey: 'features.openAgentLink.description',
+    keywordsKey: 'features.openAgentLink.keywords',
+  },
+  {
     id: 'gsdSync',
     titleKey: 'features.gsdSync.title',
     descriptionKey: 'features.gsdSync.description',
@@ -117,6 +123,7 @@ export function normalizeEnabledFeatures(
       playwright: raw.enabledFeatures.playwright ?? false,
       // Opt-in: it lets the lead agent spawn worker agents that write to disk.
       orchestrator: raw.enabledFeatures.orchestrator ?? false,
+      openAgentLink: raw.enabledFeatures.openAgentLink ?? false,
       // Opt-in: OpenCode-only, and it polls the worktrees of every watched project.
       gsdSync: raw.enabledFeatures.gsdSync ?? false,
       prs: raw.enabledFeatures.prs ?? true,
@@ -132,6 +139,7 @@ export function normalizeEnabledFeatures(
     mcp: true,
     playwright: false,
     orchestrator: false,
+    openAgentLink: false,
     gsdSync: false,
     prs: true,
     wsl: true,

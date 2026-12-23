@@ -1,7 +1,7 @@
 // Receives agent hooks and orchestration requests over authenticated local HTTP.
 
 use crate::provider_common::run_blocking;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::OnceLock;
@@ -39,6 +39,11 @@ fn listener_endpoint(port: u16) -> String {
 fn current_listener_port() -> Option<u16> {
     let port = LISTENER_PORT.load(Ordering::SeqCst);
     (port != 0).then_some(port)
+}
+
+/// Port of the local listener, once it is bound.
+pub fn listener_port() -> Option<u16> {
+    current_listener_port()
 }
 
 fn wait_for_listener_port() -> Option<u16> {
@@ -514,6 +519,11 @@ pub fn release_all_permissions(app: &AppHandle) {
     emit_released(app, &pending_permissions().release_all(), "shutdown");
 }
 
+const HOOK_SETTINGS_PREFIX: &str = "alethe-agent-hooks-";
+/// What a settings file holds once its app has closed.
+const EMPTY_HOOK_SETTINGS: &[u8] = b"{}";
+const EMPTY_HOOK_SETTINGS_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 #[derive(Default)]
 struct HookSettingsFiles {
     paths: std::collections::HashSet<PathBuf>,
@@ -530,19 +540,60 @@ impl HookSettingsFiles {
         Ok(())
     }
 
+    /// Empties the files instead of deleting them: Claude Code keeps `--settings <path>` with the
+    /// session and refuses to resume it when the file is gone (#159).
     fn cleanup(&mut self) -> Result<(), String> {
         self.closing = true;
-        self.paths.retain(|path| match std::fs::remove_file(path) {
-            Ok(()) => false,
-            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        self.paths.retain(|path| {
+            write_private_file(path, EMPTY_HOOK_SETTINGS).is_err()
+                && !path
+                    .parent()
+                    .is_some_and(|dir| matches!(dir.try_exists(), Ok(false)))
         });
         if self.paths.is_empty() {
             return Ok(());
         }
         Err(format!(
-            "could not remove {} agent hook settings files",
+            "could not empty {} agent hook settings files",
             self.paths.len()
         ))
+    }
+
+    /// Removes files emptied long ago, only for the port this app listens on: no other running app
+    /// writes those. Takes `self` so a terminal starting now cannot write a file between the check
+    /// and the removal.
+    fn prune_emptied(&self, dir: &Path, port: u16, now: std::time::SystemTime) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let ours = format!("{HOOK_SETTINGS_PREFIX}{port}-");
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let written_here = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&ours)?.strip_suffix(".json"))
+                .is_some_and(|rest| rest.starts_with("full-") || rest.starts_with("session-"));
+            if !written_here {
+                continue;
+            }
+            let path = entry.path();
+            // Not `entry.metadata()`: Windows may answer that from a stale directory listing.
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let old = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age > EMPTY_HOOK_SETTINGS_KEEP);
+            if metadata.is_file()
+                && old
+                && metadata.len() == EMPTY_HOOK_SETTINGS.len() as u64
+                && std::fs::read(&path).is_ok_and(|body| body == EMPTY_HOOK_SETTINGS)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 }
 
@@ -551,7 +602,7 @@ fn hook_settings_files() -> &'static std::sync::Mutex<HookSettingsFiles> {
     FILES.get_or_init(|| std::sync::Mutex::new(HookSettingsFiles::default()))
 }
 
-// Track only this process's files; ADR-013 explains why cleanup never scans shared folders.
+// Exit touches only this process's files; ADR-013 explains why, and what the start may remove.
 pub fn cleanup_settings_files() {
     let result = hook_settings_files()
         .lock()
@@ -559,6 +610,15 @@ pub fn cleanup_settings_files() {
         .and_then(|mut files| files.cleanup());
     if let Err(error) = result {
         let _ = crate::logging::record_app_event("agent.hooks.cleanup".to_string(), error);
+    }
+}
+
+fn prune_emptied_settings_files(port: u16) {
+    let Ok(dir) = hook_settings_dir() else {
+        return;
+    };
+    if let Ok(files) = hook_settings_files().lock() {
+        files.prune_emptied(&dir, port, std::time::SystemTime::now());
     }
 }
 
@@ -590,7 +650,7 @@ pub fn agent_hooks_settings_path(
         (false, true) => "session-voice",
     };
     let path = hook_settings_dir()?.join(format!(
-        "alethe-agent-hooks-{port}-{variant}-{safe_planner}.json"
+        "{HOOK_SETTINGS_PREFIX}{port}-{variant}-{safe_planner}.json"
     ));
     let mut settings =
         claude_hooks_settings(&endpoint, init_token(), &planner_id, orchestrator, voice);
@@ -692,8 +752,9 @@ fn write_private_file(path: &Path, body: &[u8]) -> Result<(), String> {
 
 #[cfg(test)]
 mod settings_cleanup_tests {
-    use super::HookSettingsFiles;
+    use super::{HookSettingsFiles, EMPTY_HOOK_SETTINGS_KEEP};
     use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
 
     fn scratch() -> PathBuf {
         let directory =
@@ -703,7 +764,7 @@ mod settings_cleanup_tests {
     }
 
     #[test]
-    fn shutdown_removes_all_owned_variants_and_preserves_other_files() {
+    fn shutdown_empties_all_owned_variants_and_preserves_other_files() {
         let directory = scratch();
         let mut files = HookSettingsFiles::default();
         let paths: Vec<_> = [
@@ -726,31 +787,81 @@ mod settings_cleanup_tests {
         files.cleanup().unwrap();
         files.cleanup().unwrap();
 
-        assert!(paths.iter().all(|path| !path.exists()));
+        // A session keeps the path, so the file stays, without the token.
+        for path in &paths {
+            assert_eq!(std::fs::read(path).unwrap(), b"{}");
+        }
         assert!(files.paths.is_empty());
         assert_eq!(std::fs::read(&unrelated).unwrap(), b"keep");
-        std::fs::remove_file(unrelated).unwrap();
-        std::fs::remove_dir(directory).unwrap();
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 4);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
-    fn cleanup_retries_failed_removals_on_the_next_exit_event() {
+    fn cleanup_retries_failed_files_on_the_next_exit_event() {
         let directory = scratch();
         let path = directory.join("settings.json");
         let mut files = HookSettingsFiles::default();
         files.write(&path, b"settings").unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside"), b"").unwrap();
 
         assert!(files.cleanup().is_err());
         assert!(files.paths.contains(&path));
-        std::fs::remove_dir(&path).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
         std::fs::write(&path, b"settings").unwrap();
         files.cleanup().unwrap();
 
-        assert!(!path.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
         assert!(files.paths.is_empty());
-        std::fs::remove_dir(directory).unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn cleanup_has_nothing_to_retry_when_the_folder_is_gone() {
+        let directory = scratch();
+        let mut files = HookSettingsFiles::default();
+        files
+            .write(&directory.join("settings.json"), b"settings")
+            .unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        files.cleanup().unwrap();
+        assert!(files.paths.is_empty());
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn start_removes_only_settings_emptied_long_ago() {
+        let directory = scratch();
+        let emptied = directory.join("alethe-agent-hooks-9123-full-a.json");
+        let in_use = directory.join("alethe-agent-hooks-9123-session-b.json");
+        let kept_files = [
+            "alethe-agent-hooks-9124-full-a.json",
+            "alethe-agent-hooks-9123-backup.json",
+            "alethe-agent-hooks-backup.json",
+            "someone-else.json",
+        ]
+        .map(|name| directory.join(name));
+        let folder = directory.join("alethe-agent-hooks-9123-full-c.json");
+        std::fs::write(&emptied, b"{}").unwrap();
+        std::fs::write(&in_use, b"{\"hooks\":{}}").unwrap();
+        for path in &kept_files {
+            std::fs::write(path, b"{}").unwrap();
+        }
+        std::fs::create_dir(&folder).unwrap();
+        let files = HookSettingsFiles::default();
+        let kept = SystemTime::now() + EMPTY_HOOK_SETTINGS_KEEP;
+
+        files.prune_emptied(&directory, 9123, kept - Duration::from_secs(60 * 60));
+        assert!(emptied.exists());
+
+        files.prune_emptied(&directory, 9123, kept + Duration::from_secs(60 * 60));
+        assert!(!emptied.exists());
+        assert!(in_use.exists() && folder.exists());
+        assert!(kept_files.iter().all(|path| path.exists()));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1168,6 +1279,7 @@ pub async fn codex_mcp_config_write(
 
 /// Project Grok MCP file Onetho merges the planner bridge into (`<repo>/.grok/config.toml`).
 pub(crate) const GROK_PROJECT_CONFIG: &str = "/.grok/config.toml";
+pub(crate) static GROK_PROJECT_CONFIG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn safe_planner_file_id(planner_id: &str) -> String {
     planner_id
@@ -1367,6 +1479,9 @@ fn grok_mcp_config_write_inner(
     let wrapper_path = write_planner_mcp_wrapper(dir, &planner_id, &bridge_path)?;
 
     let root = crate::git_control::repository_root(&repo)?;
+    let _guard = GROK_PROJECT_CONFIG_LOCK
+        .lock()
+        .map_err(|_| "Grok project configuration unavailable.")?;
     let grok_dir = root.join(".grok");
     std::fs::create_dir_all(&grok_dir).map_err(|e| format!("mkdir_failed:{e}"))?;
     let path = grok_dir.join("config.toml");
@@ -1585,6 +1700,9 @@ enum HookRoute {
     OpenCodeStatus,
     Hook,
     UsageClaude,
+    WorkerInbox,
+    WorkerWait,
+    WorkerAsk,
 }
 
 fn hook_route(method: &tiny_http::Method, url: &str) -> Result<HookRoute, u16> {
@@ -1598,22 +1716,266 @@ fn hook_route(method: &tiny_http::Method, url: &str) -> Result<HookRoute, u16> {
         "/opencode-status" => Ok(HookRoute::OpenCodeStatus),
         "/hook" => Ok(HookRoute::Hook),
         "/usage/claude" => Ok(HookRoute::UsageClaude),
+        "/worker-inbox" => Ok(HookRoute::WorkerInbox),
+        "/worker-wait" => Ok(HookRoute::WorkerWait),
+        "/worker-ask" => Ok(HookRoute::WorkerAsk),
         _ => Err(404),
     }
 }
 
+fn job_token(request: &tiny_http::Request) -> Option<String> {
+    request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv("X-Onetho-Job"))
+        .map(|header| header.value.as_str().to_string())
+        .filter(|token| !token.is_empty())
+}
+
+fn wait_token(request: &tiny_http::Request) -> Option<String> {
+    request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv("X-Onetho-Wait"))
+        .map(|header| header.value.as_str().to_string())
+        .filter(|token| !token.is_empty())
+}
+
 fn accept_hook_request(request: tiny_http::Request) -> Option<(tiny_http::Request, HookRoute)> {
-    let route = hook_route(request.method(), request.url()).and_then(|route| {
-        if check_token(&request) {
-            return Ok(route);
-        }
-        Err(401)
-    });
-    match route {
-        Ok(route) => Some((request, route)),
+    let route = match hook_route(request.method(), request.url()) {
+        Ok(route) => route,
         Err(status) => {
             let _ = request.respond(tiny_http::Response::empty(status));
-            None
+            return None;
+        }
+    };
+    // The general token opens neither worker route. A job token or a wait token opens only its own.
+    let allowed = match route {
+        HookRoute::WorkerInbox | HookRoute::WorkerAsk => job_token(&request).is_some(),
+        HookRoute::WorkerWait => wait_token(&request).is_some(),
+        _ => check_token(&request),
+    };
+    if !allowed {
+        let _ = request.respond(tiny_http::Response::empty(401));
+        return None;
+    }
+    Some((request, route))
+}
+
+fn hook_field<'a>(payload: &'a serde_json::Value, snake: &str, camel: &str) -> Option<&'a str> {
+    payload
+        .get(snake)
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| payload.get(camel).and_then(serde_json::Value::as_str))
+        .filter(|value| !value.is_empty())
+}
+
+const WAIT_HEARTBEAT: Duration = Duration::from_secs(15);
+
+/// Holds the wait open, writing a heartbeat until there is news or nothing left to wait for.
+/// The core lock is not held while the connection is written.
+fn answer_worker_wait(
+    core: &crate::orchestrator_core::Core,
+    request: tiny_http::Request,
+    token: &str,
+) {
+    if core.planner_for_wait(token).is_none() {
+        let _ = request.respond(tiny_http::Response::empty(401));
+        return;
+    }
+    let mut writer = request.into_writer();
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n";
+    if writer
+        .write_all(head.as_bytes())
+        .and_then(|()| writer.flush())
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        match core.wait_for_planner_news(token, WAIT_HEARTBEAT) {
+            Err(_) => return,
+            Ok(crate::orchestrator_core::PlannerWait::Idle) => {
+                if writer
+                    .write_all(b"alive\n")
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Ok(crate::orchestrator_core::PlannerWait::Nothing) => {
+                let _ = writer
+                    .write_all(b"Nothing to wait for.\n")
+                    .and_then(|()| writer.flush());
+                return;
+            }
+            Ok(crate::orchestrator_core::PlannerWait::News(jobs)) => {
+                let mut body = String::new();
+                for (id, status) in jobs {
+                    body.push_str(&id);
+                    body.push(' ');
+                    body.push_str(&status);
+                    body.push('\n');
+                }
+                body.push_str("Read the result with oc_check.\n");
+                let _ = writer
+                    .write_all(body.as_bytes())
+                    .and_then(|()| writer.flush());
+                return;
+            }
+        }
+    }
+}
+
+/// Holds the ask open until the planner answers. The core lock is not held while writing.
+fn answer_worker_ask(
+    core: &crate::orchestrator_core::Core,
+    request: tiny_http::Request,
+    body: &str,
+    token: &str,
+) {
+    if !core.worker_ask_token_known(token) {
+        let _ = request.respond(tiny_http::Response::empty(401));
+        return;
+    }
+    let payload = serde_json::from_str::<serde_json::Value>(body).unwrap_or_default();
+    let field = |name: &str| payload.get(name).and_then(serde_json::Value::as_str);
+    // Writing to a command its shell has just killed still succeeds, so only the command itself can
+    // say that the answer arrived.
+    if let Some(question_id) = field("received") {
+        core.confirm_worker_ask(token, question_id);
+        let _ = request.respond(tiny_http::Response::empty(200));
+        return;
+    }
+    let started = match core.begin_worker_ask(token, field("question")) {
+        Ok(started) => started,
+        Err(reason) => {
+            let response =
+                tiny_http::Response::from_string(format!("{reason}\n")).with_status_code(409);
+            let _ = request.respond(response);
+            return;
+        }
+    };
+    let (question_id, waiter, ready) = match started {
+        crate::orchestrator_core::AskStart::Ready { question_id, text } => {
+            (question_id, 0, Some(text))
+        }
+        crate::orchestrator_core::AskStart::Waiting {
+            question_id,
+            waiter,
+        } => (question_id, waiter, None),
+    };
+    let mut writer = request.into_writer();
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n";
+    if writer
+        .write_all(head.as_bytes())
+        .and_then(|()| writer.flush())
+        .is_err()
+    {
+        return;
+    }
+    let answer = |text: String| format!("answer {} {question_id}\n{text}", text.len());
+    if let Some(text) = ready {
+        let _ = writer
+            .write_all(answer(text).as_bytes())
+            .and_then(|()| writer.flush());
+        return;
+    }
+    loop {
+        match core.wait_worker_ask(token, &question_id, waiter, WAIT_HEARTBEAT) {
+            crate::orchestrator_core::AskWait::Idle => {
+                if writer
+                    .write_all(b"alive\n")
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            crate::orchestrator_core::AskWait::Answer(text) => {
+                let _ = writer
+                    .write_all(answer(text).as_bytes())
+                    .and_then(|()| writer.flush());
+                return;
+            }
+            crate::orchestrator_core::AskWait::Gone => {
+                let _ = writer.write_all(b"gone\n").and_then(|()| writer.flush());
+                return;
+            }
+        }
+    }
+}
+
+/// Answers one worker hook. The body and the message text are not logged.
+fn answer_worker_inbox(
+    core: &crate::orchestrator_core::Core,
+    request: tiny_http::Request,
+    body: &str,
+    token: &str,
+) {
+    let payload = serde_json::from_str::<serde_json::Value>(body).ok();
+    // Claude names events in CamelCase and Grok in snake_case; both read the first in the answer.
+    let event = match payload
+        .as_ref()
+        .and_then(|payload| hook_field(payload, "hook_event_name", "hookEventName"))
+    {
+        Some("SessionStart" | "session_start") => "SessionStart",
+        Some("PostToolUseFailure" | "post_tool_use_failure") => "PostToolUseFailure",
+        _ => "PostToolUse",
+    };
+    let session = payload
+        .as_ref()
+        .and_then(|payload| hook_field(payload, "session_id", "sessionId"));
+    let subagent = payload
+        .as_ref()
+        .is_some_and(|payload| hook_field(payload, "agent_id", "subagentId").is_some());
+
+    if payload.is_none() {
+        // A subagent probe refuses nothing on a live token and delivers nothing.
+        let status = if core.collect_for_hook(token, None, true).is_err() {
+            401
+        } else {
+            200
+        };
+        let _ = request.respond(tiny_http::Response::empty(status));
+        return;
+    }
+
+    if event == "SessionStart" && !subagent {
+        let status = match core.note_hook_session(token, session.unwrap_or("")) {
+            Ok(()) => 200,
+            Err(_) => 401,
+        };
+        let _ = request.respond(tiny_http::Response::empty(status));
+        return;
+    }
+
+    match core.collect_for_hook(token, session, subagent) {
+        Err(_) => {
+            let _ = request.respond(tiny_http::Response::empty(401));
+        }
+        Ok(None) => {
+            let _ = request.respond(tiny_http::Response::empty(200));
+        }
+        Ok(Some(text)) => {
+            let reply = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": event,
+                    "additionalContext": format!("Message from the orchestrator:\n\n{text}"),
+                }
+            });
+            let header = tiny_http::Header::from_bytes("Content-Type", "application/json")
+                .expect("static header");
+            let written = request
+                .respond(tiny_http::Response::from_string(reply.to_string()).with_header(header));
+            if written.is_ok() {
+                core.hook_delivered(token);
+            } else {
+                core.hook_undelivered(token);
+            }
         }
     }
 }
@@ -1648,7 +2010,11 @@ pub fn start_listener(app: AppHandle) {
         };
 
         LISTENER_PORT.store(port, Ordering::SeqCst);
+        if let Some(state) = app.try_state::<crate::orchestrator::OrchestratorState>() {
+            state.core().set_worker_hooks(Some(port), None, None);
+        }
         eprintln!("[agent_events] listening on {}", listener_addr(port));
+        std::thread::spawn(move || prune_emptied_settings_files(port));
 
         let sweeper = app.clone();
         std::thread::spawn(move || loop {
@@ -1670,6 +2036,36 @@ pub fn start_listener(app: AppHandle) {
             {
                 eprintln!("[agent_events] failed to read body: {e}");
                 let _ = request.respond(tiny_http::Response::empty(400));
+                continue;
+            }
+
+            if route == HookRoute::WorkerAsk {
+                let token = job_token(&request).unwrap_or_default();
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let state = app.state::<crate::orchestrator::OrchestratorState>();
+                    answer_worker_ask(state.core(), request, &body, &token);
+                });
+                continue;
+            }
+
+            if route == HookRoute::WorkerWait {
+                let token = wait_token(&request).unwrap_or_default();
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let state = app.state::<crate::orchestrator::OrchestratorState>();
+                    answer_worker_wait(state.core(), request, &token);
+                });
+                continue;
+            }
+
+            if route == HookRoute::WorkerInbox {
+                let token = job_token(&request).unwrap_or_default();
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let state = app.state::<crate::orchestrator::OrchestratorState>();
+                    answer_worker_inbox(state.core(), request, &body, &token);
+                });
                 continue;
             }
 
@@ -2016,6 +2412,559 @@ mod tests {
         }
         assert_eq!(http_status("POST", "/hook", None), 401);
         assert_eq!(http_status("POST", "/mcp", Some("wrong-token")), 401);
+    }
+
+    fn exchange(request: &str, answer: impl FnOnce(tiny_http::Request)) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::time::Duration;
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(server.server_addr().to_ip().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(client, "{request}").unwrap();
+        let incoming = server
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .expect("HTTP request");
+        answer(incoming);
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    fn status_of(response: &str) -> u16 {
+        response
+            .split_whitespace()
+            .nth(1)
+            .expect("HTTP status")
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_worker_inbox_uses_only_the_job_token() {
+        let general = super::init_token().to_string();
+        let refused = exchange(
+            &format!(
+                "POST /worker-inbox HTTP/1.1\r\nHost: localhost\r\nx-alethe-token: {general}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            ),
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&refused), 401);
+
+        let other = exchange(
+            "POST /hook HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: job-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&other), 401);
+
+        let core = crate::orchestrator_core::Core::default();
+        core.arm_hook_token("job-01", "claude", "job-token");
+        let body = r#"{"hook_event_name":"PostToolUse"}"#;
+        let empty = exchange(
+            &format!(
+                "POST /worker-inbox HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: job-token\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            |mut request| {
+                let (request_ok, route) = super::accept_hook_request(request).expect("job token");
+                request = request_ok;
+                assert_eq!(route, super::HookRoute::WorkerInbox);
+                let mut text = String::new();
+                request.as_reader().read_to_string(&mut text).unwrap();
+                super::answer_worker_inbox(&core, request, &text, "job-token");
+            },
+        );
+        assert_eq!(status_of(&empty), 200);
+        assert!(empty.ends_with("\r\n\r\n") || empty.split("\r\n\r\n").nth(1) == Some(""));
+
+        let unknown = exchange(
+            &format!(
+                "POST /worker-inbox HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: other-token\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            |mut request| {
+                let (accepted, _) = super::accept_hook_request(request).expect("header present");
+                request = accepted;
+                let mut text = String::new();
+                request.as_reader().read_to_string(&mut text).unwrap();
+                super::answer_worker_inbox(&core, request, &text, "other-token");
+            },
+        );
+        assert_eq!(status_of(&unknown), 401);
+    }
+
+    #[test]
+    fn the_worker_ask_uses_only_the_job_token() {
+        let general = super::init_token().to_string();
+        let refused = exchange(
+            &format!(
+                "POST /worker-ask HTTP/1.1\r\nHost: localhost\r\nx-alethe-token: {general}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            ),
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&refused), 401);
+
+        let wait = exchange(
+            "POST /worker-ask HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Wait: wait-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&wait), 401);
+
+        let core = crate::orchestrator_core::Core::default();
+        core.arm_hook_token("job-01", "claude", "job-token");
+        let body = r#"{"question":"which folder?"}"#;
+        let answering = core.clone();
+        std::thread::spawn(move || {
+            let shown = || {
+                let job = &answering.snapshot()["jobs"][0];
+                job["pendingApproval"]["questionId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string()
+            };
+            while answering
+                .reply_question("job-01", &shown(), "the second folder")
+                .is_err()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let opened = exchange(
+            &format!(
+                "POST /worker-ask HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: job-token\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+            |mut request| {
+                let (request_ok, route) = super::accept_hook_request(request).expect("job token");
+                request = request_ok;
+                assert_eq!(route, super::HookRoute::WorkerAsk);
+                let mut text = String::new();
+                request.as_reader().read_to_string(&mut text).unwrap();
+                super::answer_worker_ask(&core, request, &text, "job-token");
+            },
+        );
+        assert_eq!(status_of(&opened), 200);
+        let frame = opened.split("answer 17 ").nth(1).expect("answer");
+        let (question_id, text) = frame.split_once('\n').expect("id");
+        assert_eq!(text, "the second folder");
+        assert!(
+            core.begin_worker_ask("job-token", None).is_ok(),
+            "kept until the command says it has the answer"
+        );
+        let received = format!(r#"{{"received":"{question_id}"}}"#);
+        let confirmed = exchange(
+            &format!(
+                "POST /worker-ask HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: job-token\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{received}",
+                received.len()
+            ),
+            |request| {
+                let (request, _) = super::accept_hook_request(request).expect("job token");
+                super::answer_worker_ask(&core, request, &received, "job-token");
+            },
+        );
+        assert_eq!(status_of(&confirmed), 200);
+        assert!(core.begin_worker_ask("job-token", None).is_err());
+
+        let unknown = exchange(
+            "POST /worker-ask HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: other-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                let (request, _) = super::accept_hook_request(request).expect("header present");
+                super::answer_worker_ask(&core, request, "{}", "other-token");
+            },
+        );
+        assert_eq!(status_of(&unknown), 401);
+    }
+
+    #[test]
+    fn the_worker_wait_uses_only_the_wait_token() {
+        let general = super::init_token().to_string();
+        let refused = exchange(
+            &format!(
+                "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nx-alethe-token: {general}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            ),
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&refused), 401);
+
+        let missing = exchange(
+            "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&missing), 401);
+
+        let job = exchange(
+            "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Job: job-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&job), 401);
+
+        let accepted = exchange(
+            "POST /worker-wait HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Wait: wait-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                let (request, route) = super::accept_hook_request(request).expect("wait token");
+                assert_eq!(route, super::HookRoute::WorkerWait);
+                request.respond(tiny_http::Response::empty(200)).unwrap();
+            },
+        );
+        assert_eq!(status_of(&accepted), 200);
+
+        let other = exchange(
+            "POST /mcp HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Wait: wait-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&other), 401);
+
+        let inbox = exchange(
+            "POST /worker-inbox HTTP/1.1\r\nHost: localhost\r\nX-Onetho-Wait: wait-token\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            |request| {
+                assert!(super::accept_hook_request(request).is_none());
+            },
+        );
+        assert_eq!(status_of(&inbox), 401);
+    }
+
+    /// A message sent while the worker works must reach it in the same turn.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn live_message_reaches_the_turn_in_progress() {
+        live_run(false);
+    }
+
+    /// The worker asks, waits for the answer and goes on in the same turn, with rooms off.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn live_question_is_answered_in_the_same_turn() {
+        live_run(true);
+    }
+
+    /// Runs a real agent, which spends its quota. Build the app first, then run one test and one
+    /// agent at a time:
+    /// `ONETHO_LIVE_AGENT=claude cargo test --lib live_message -- --ignored --nocapture`.
+    #[cfg(windows)]
+    fn live_run(ask: bool) {
+        use crate::orchestrator_core::{call_tool, Core, Launcher, Published, RoomItem};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[derive(Default)]
+        struct Rooms(Mutex<Vec<String>>);
+        impl crate::orchestrator_core::WorkerRooms for Rooms {
+            fn publish(
+                &self,
+                _: Option<&str>,
+                _: &str,
+                _: &str,
+                request_id: &str,
+                _: &str,
+            ) -> Result<Published, String> {
+                Ok(Published {
+                    room_id: "room".into(),
+                    message_id: request_id.into(),
+                })
+            }
+            fn pending(&self, _: &str) -> Result<Vec<RoomItem>, String> {
+                Ok(Vec::new())
+            }
+            fn acknowledge(&self, _: &str, id: &str) -> Result<(), String> {
+                self.0.lock().unwrap().push(id.into());
+                Ok(())
+            }
+        }
+
+        /// Runs a Grok turn the way the app's terminal does.
+        struct Shells(Core);
+        impl crate::orchestrator_core::ShellHost for Shells {
+            fn open(&self, id: &str, run: u64, line: &str, cwd: &str) -> Result<(), String> {
+                let mut child = std::process::Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", line])
+                    .current_dir(cwd)
+                    .stdin(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|error| error.to_string())?;
+                let (core, id) = (
+                    self.0.clone(),
+                    id.trim_start_matches("orchestrator-").to_string(),
+                );
+                std::thread::spawn(move || {
+                    let code = child.wait().ok().and_then(|status| status.code());
+                    core.shell_exited(&id, run, code);
+                });
+                Ok(())
+            }
+            fn output(&self, _: &str, _: usize) -> Result<String, String> {
+                Ok(String::new())
+            }
+            fn stop(&self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let agent = std::env::var("ONETHO_LIVE_AGENT").expect("ONETHO_LIVE_AGENT");
+        // This test runs from the `deps` folder of the same build, wherever that is.
+        let test = std::env::current_exe().unwrap();
+        let exe = test.ancestors().nth(2).unwrap().join("alethe.exe");
+        assert!(exe.exists(), "build the app first");
+        let core = Core::default();
+        let rooms = Arc::new(Rooms::default());
+        let find =
+            |name: &str| crate::cli_resolver::find_windows_cli_launcher(name).expect("agent");
+        core.set_launcher(match agent.as_str() {
+            "claude" => Launcher::claude_headless(find("claude")),
+            "codex" => Launcher::codex_app_server(find("codex")),
+            _ => Launcher::grok_headless(
+                crate::orchestrator_core::find_grok_worker_program().expect("agent"),
+            ),
+        });
+        core.set_shell_host(Arc::new(Shells(core.clone())));
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let listener = core.clone();
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let Some((mut request, route)) = super::accept_hook_request(request) else {
+                    println!("hook refused");
+                    continue;
+                };
+                let mut body = String::new();
+                let _ = request.as_reader().read_to_string(&mut body);
+                let token = super::job_token(&request).unwrap_or_default();
+                let core = listener.clone();
+                std::thread::spawn(move || {
+                    if route == super::HookRoute::WorkerAsk {
+                        super::answer_worker_ask(&core, request, &body, &token);
+                    } else {
+                        super::answer_worker_inbox(&core, request, &body, &token);
+                    }
+                });
+            }
+        });
+        let grok_home = dirs_next::home_dir().unwrap().join(".grok");
+        core.set_worker_hooks(Some(port), Some(exe), Some(grok_home.clone()));
+        if !ask {
+            core.set_worker_rooms(rooms.clone());
+        }
+
+        let dir = std::env::temp_dir().join(format!("onetho-live-{}", nanoid::nanoid!(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 1..=8 {
+            std::fs::write(dir.join(format!("part{n}.txt")), format!("part {n}\n")).unwrap();
+        }
+        let call = |tool: &str, arguments: serde_json::Value| {
+            call_tool(&core, tool, arguments.as_object().unwrap(), None).expect(tool)
+        };
+        let mut task = serde_json::json!({
+            "agent": agent, "cwd": dir.to_string_lossy(), "timeoutSeconds": 240,
+            "tasks": ["Read part1.txt to part8.txt in order, one file per step, never two at once. \
+                Then answer with one line: the text of part8.txt, and any code word you were sent \
+                while working, or NONE."],
+        });
+        if ask {
+            task["tasks"] = serde_json::json!(["Only the planner knows the code word for this \
+                project, and you cannot finish without it. Ask for it, then answer with one line: \
+                the code word."]);
+        }
+        if ask && agent == "grok" {
+            let role = serde_json::json!({ "name": "asker", "agent": "grok", "readOnly": false });
+            let settings = serde_json::json!({
+                "roles": [role], "maxConcurrent": 1, "defaultTimeoutSeconds": 240 });
+            core.apply_settings(serde_json::from_value(settings).unwrap());
+            task["role"] = serde_json::json!("asker");
+            for set_by_role in ["agent", "timeoutSeconds"] {
+                task.as_object_mut().unwrap().remove(set_by_role);
+            }
+        } else if agent != "claude" {
+            task["readOnly"] = serde_json::json!(true);
+        }
+        call("oc_delegate", task);
+        let job = || core.snapshot()["jobs"][0].clone();
+        let wait = |what: &str, ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(240);
+            while !ready() {
+                assert!(Instant::now() < deadline, "timed out: {what}: {}", job());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let started = Instant::now();
+        let word = format!(
+            "PAPAYA-{}",
+            nanoid::nanoid!(5, &['A', 'B', 'C', 'D', 'E', 'F'])
+        );
+        let message = format!("The code word is {word}.");
+        if ask {
+            wait("the question", &|| {
+                let status = job()["status"].clone();
+                assert!(
+                    status != "done" && status != "failed",
+                    "it never asked: {}",
+                    job()
+                );
+                status == "blocked"
+            });
+            println!(
+                "{agent}: asked after {:?}: {}",
+                started.elapsed(),
+                job()["pendingApproval"]
+            );
+            // Longer than Claude's own two-minute limit for a command that names none.
+            let hold = std::env::var("ONETHO_LIVE_HOLD").map_or(20, |hold| hold.parse().unwrap());
+            std::thread::sleep(Duration::from_secs(hold));
+            assert_eq!(job()["status"], "blocked", "still waiting: {}", job());
+        } else {
+        wait("the turn", &|| {
+            job()["status"] == "running" && (agent == "grok" || job()["threadId"].is_string())
+        });
+        if agent == "codex" {
+            // The turn id follows the thread by a moment.
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        }
+        let id = job()["id"].clone();
+        let sent = call(
+            "oc_send",
+            serde_json::json!({ "jobId": id, "message": message }),
+        );
+        println!("{agent}: sent after {:?}: {sent}", started.elapsed());
+        wait("the end", &|| {
+            job()["status"] != "running" && job()["status"] != "queued"
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        let end = job();
+        println!(
+            "{agent}: {:?} {} {}",
+            started.elapsed(),
+            end["status"],
+            end["summary"]
+        );
+        // Each turn that ends is one delivery, so a message that had to wait would make two.
+        let check = call("oc_check", serde_json::json!({ "waitMs": 0 }));
+        let turns = check["deliveries"].as_array().map_or(0, Vec::len);
+        println!("turns {turns} confirmed {}", rooms.0.lock().unwrap().len());
+        core.cancel_jobs(&[id.as_str().unwrap().to_string()]);
+        if !ask {
+            let _ = std::fs::remove_file(grok_home.join("hooks/onetho-worker.json"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(end["summary"].as_str().unwrap().contains(&word));
+        assert_eq!(
+            (turns, rooms.0.lock().unwrap().len()),
+            (1, usize::from(!ask))
+        );
+    }
+
+    /// Runs a real Claude or Codex worker (`ONETHO_LIVE_AGENT`), which spends its quota.
+    #[test]
+    #[ignore]
+    fn live_token_limit_warns_stops_and_refuses() {
+        use crate::orchestrator_core::{call_tool, Core, Launcher};
+        use std::time::{Duration, Instant};
+
+        let agent = std::env::var("ONETHO_LIVE_AGENT").expect("ONETHO_LIVE_AGENT");
+        let program = crate::cli_resolver::find_windows_cli_launcher(&agent).expect("agent");
+        let core = Core::default();
+        core.set_launcher(match agent.as_str() {
+            "claude" => Launcher::claude_headless(program),
+            _ => Launcher::codex_app_server(program),
+        });
+        let limit = |job: u64, day: u64| {
+            let settings = serde_json::json!({ "roles": [], "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 240, "jobTokenLimit": job, "dayTokenLimit": day });
+            core.apply_settings(serde_json::from_value(settings).unwrap());
+        };
+        let dir = std::env::temp_dir().join(format!("onetho-live-{}", nanoid::nanoid!(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 1..=8 {
+            std::fs::write(dir.join(format!("part{n}.txt")), format!("part {n}\n")).unwrap();
+        }
+        let call = |tool: &str, arguments: serde_json::Value| {
+            call_tool(&core, tool, arguments.as_object().unwrap(), None)
+        };
+        let job = || core.snapshot()["jobs"][0].clone();
+        let ended = |what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(240);
+            while ["running", "queued"].contains(&job()["status"].as_str().unwrap()) {
+                assert!(Instant::now() < deadline, "timed out: {what}: {}", job());
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let end = job();
+            println!(
+                "{agent} {what}: {} {} spent {} cost {} last {}",
+                end["status"], end["outcome"], end["tokenSpend"], end["costUsd"], end["tokens"]
+            );
+            end
+        };
+
+        limit(100_000_000, 0);
+        let mut task = serde_json::json!({ "agent": agent, "cwd": dir.to_string_lossy(),
+            "tasks": ["Answer with the single word one."] });
+        if agent != "claude" {
+            task["readOnly"] = serde_json::json!(true);
+        }
+        call("oc_delegate", task).unwrap();
+        let spent = ended("first turn")["tokenSpend"].as_u64().unwrap();
+        assert!(spent > 0);
+
+        // The limit lands so that the next turn crosses 80% but not the limit.
+        limit(spent * 5 / 4 + 1, 0);
+        let send = |text: &str| {
+            call(
+                "oc_send",
+                serde_json::json!({ "jobId": "job-01", "message": text }),
+            )
+        };
+        send("Answer with the single word two.").unwrap();
+        ended("second turn");
+        let check = call("oc_check", serde_json::json!({})).unwrap();
+        let kinds: Vec<_> = check["deliveries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|delivery| delivery["type"].to_string())
+            .collect();
+        println!("{agent} deliveries: {kinds:?}");
+
+        limit(1, 0);
+        println!("{agent} refused: {}", send("More.").unwrap_err());
+        limit(0, 1);
+        println!("{agent} day: {}", send("More.").unwrap_err());
+
+        limit(100_000_000, 0);
+        send(
+            "Read part1.txt to part8.txt in order, one file per step, never two at once. Then \
+            answer with the text of part8.txt.",
+        )
+        .unwrap();
+        limit(1, 0);
+        let stopped = ended("stopped turn");
+        println!("{agent} report: {}", stopped["summary"]);
+        core.cancel_jobs(&["job-01".into()]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(kinds
+            .iter()
+            .any(|kind| kind.contains("worker_token_warning")));
+        assert_eq!(stopped["outcome"], "token_limit");
     }
 
     #[test]

@@ -7,10 +7,10 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
 function realBinaryPath(): string {
   const name = process.platform === 'win32' ? 'alethe.exe' : 'alethe'
-  // target-e2e, not target/: an isolated build that never shares the binary or the
-  // build lock with the owner's interactive `tauri dev` session (see
-  // CARGO_TARGET_DIR in the `test:e2e:build` script in package.json).
-  return join(ROOT, 'src-tauri', 'target-e2e', 'debug', name)
+  // Shared buildTest cache — not Normal `src-tauri/target` — so the binary and
+  // Cargo lock never fight the owner's interactive `tauri dev` session (see
+  // `scripts/with-build-test-target.mjs` and docs/fork/BUILD_CACHE.md).
+  return join(ROOT, '.ai', '.local', 'build', 'buildTest', 'debug', name)
 }
 
 /**

@@ -17,8 +17,8 @@ const REFRESH_MS = 20_000
 const LINK_FIELDS = {
   roomId: 'orchestrator.oal.room',
   questionId: 'orchestrator.oal.questionId',
-  architectId: 'orchestrator.oal.architect',
-  developerId: 'orchestrator.oal.developer',
+  masterId: 'orchestrator.oal.master',
+  slaveId: 'orchestrator.oal.slave',
 } as const satisfies Record<keyof OrchestratorOalLink, MessageKey>
 
 type Props = { jobId: string; cancelled: boolean; t: TFunction }
@@ -110,8 +110,8 @@ function OpenAgentLinkContent({ jobId, cancelled, t }: Props) {
         orchestratorOalLink(jobId, {
           roomId: id('roomId'),
           questionId: id('questionId'),
-          architectId: id('architectId'),
-          developerId: id('developerId'),
+          masterId: id('masterId'),
+          slaveId: id('slaveId'),
         }),
       true,
     )

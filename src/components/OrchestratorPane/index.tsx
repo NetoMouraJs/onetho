@@ -9,6 +9,7 @@ import {
   FilePen,
   GitBranch,
   LayoutGrid,
+  Link2,
   Minus,
   Network,
   Plus,
@@ -32,8 +33,10 @@ import { useLiveSeconds } from '../../hooks/useLiveSeconds'
 import { useOrchestratorQuotaWarnings } from '../../hooks/useOrchestratorQuotaWarnings'
 import { startAgentCanvasMirror } from '../../lib/agentCanvasMirror'
 import { formatReset } from '../../lib/agentCanvasUtils'
+import { agentLabel } from '../../lib/agentProviders'
 import { fmtUsd } from '../../lib/costFormat'
 import { type MessageKey, type TFunction, useT } from '../../lib/i18n'
+import { canAnswerJob } from '../../lib/jobCapabilities'
 import {
   DOT_SPACING,
   fitView,
@@ -78,9 +81,9 @@ import {
 } from '../../lib/orchestratorSubagents'
 import { shouldAutoFit } from '../../lib/orchestratorViewPolicy'
 import { workerSettingDisplay } from '../../lib/orchestratorWorkerDisplay'
-import { canAnswerJob } from '../../lib/jobCapabilities'
-import { basename } from '../../lib/paths'
+import { basename, isCwdWithin } from '../../lib/paths'
 import {
+  listenOrchestratorFocusPlanner,
   openOrchestrationWindow,
   orchestratorAnswer,
   orchestratorCancelJob,
@@ -88,6 +91,7 @@ import {
   type OrchestratorJob,
   orchestratorJobDiff,
   type OrchestratorPendingApproval,
+  orchestratorReply,
   orchestratorRestart,
   type OrchestratorShell,
   orchestratorShellRemove,
@@ -116,12 +120,15 @@ import {
   AgentGlyph,
   contextShare,
   formatElapsed,
+  formatJobTokens,
   formatTokens,
+  outcomeLabel,
   playbookChip,
   statusTitle,
 } from './nodeFormat'
 import { type InspectorTarget, OrchestratorInspector } from './OrchestratorInspector'
 import styles from './OrchestratorPane.module.css'
+import { ShellLivePreview } from './ShellLivePreview'
 import { ShellNode } from './ShellNode'
 import { WorkerContextMenu } from './WorkerContextMenu'
 
@@ -133,6 +140,40 @@ const EMPTY: OrchestratorSnapshot = {
   concurrencyLimit: 0,
   shells: [],
   roles: [],
+}
+
+const PLANNER_SHORT_ID_LENGTH = 6
+
+function disambiguatePlannerLabels(groups: PlannerGroup[], t: TFunction): PlannerGroup[] {
+  const idsByLabel = new Map<string, string[]>()
+  for (const { id, label } of groups) {
+    if (id === null || label === null) continue
+    const ids = idsByLabel.get(label)
+    if (ids) ids.push(id)
+    else idsByLabel.set(label, [id])
+  }
+  return groups.map((group) => {
+    const { id, label, agent } = group
+    if (id === null || label === null) return group
+    const peers = idsByLabel.get(label)
+    if (!peers || peers.length < 2) return group
+    let length = PLANNER_SHORT_ID_LENGTH
+    while (
+      length < id.length &&
+      peers.some((peer) => peer !== id && peer.slice(0, length) === id.slice(0, length))
+    ) {
+      length += 1
+    }
+    const shortId = id.slice(0, length)
+    const agentName = agent ? agentLabel(agent) : t('orchestrator.unknownPlannerAgent')
+    return {
+      ...group,
+      label:
+        agentName === label
+          ? t('orchestrator.disambiguatedPlannerSameAgent', { id: shortId, label })
+          : t('orchestrator.disambiguatedPlanner', { id: shortId, agent: agentName, label }),
+    }
+  })
 }
 
 const CLOCK_STATUSES: ReadonlySet<OrchestratorJob['status']> = new Set(['running', 'blocked'])
@@ -227,17 +268,46 @@ function opensByDefault(run: OrchestratorRun): boolean {
 type BindNode = (id: string, element: HTMLElement | null) => void
 
 type AnswerFn = (id: string, decision: OrchestratorDecision) => void
+type ReplyFn = (id: string, questionId: string, text: string) => void
 
 export type ApprovalAskProps = {
   job: OrchestratorJob
   ask: OrchestratorPendingApproval
   answering: boolean
   onAnswer: AnswerFn
+  onReply?: ReplyFn
   t: TFunction
 }
 
 /** Everything here comes off `pendingApproval`; nothing is inferred when a field is missing. */
-export function ApprovalAsk({ job, ask, answering, onAnswer, t }: ApprovalAskProps) {
+export function ApprovalAsk({ job, ask, answering, onAnswer, onReply, t }: ApprovalAskProps) {
+  const [reply, setReply] = useState('')
+  if (ask.kind === 'question') {
+    const text = reply.trim()
+    return (
+      <div className={styles.ask} onPointerDown={(event) => event.stopPropagation()}>
+        <div className={styles.askHead}>
+          <span>{t('orchestrator.askLabel')}</span>
+        </div>
+        <p className={styles.askWhat}>{ask.question}</p>
+        <textarea
+          className={styles.askReply}
+          value={reply}
+          disabled={answering}
+          placeholder={t('orchestrator.questionPlaceholder')}
+          onChange={(event) => setReply(event.target.value)}
+        />
+        <button
+          type="button"
+          className={styles.askAction}
+          disabled={answering || text.length === 0}
+          onClick={() => onReply?.(job.id, ask.questionId, text)}
+        >
+          {t('orchestrator.questionSend')}
+        </button>
+      </div>
+    )
+  }
   const elsewhere = ask.cwd && ask.cwd !== job.cwd ? ask.cwd : null
   const canAnswer = canAnswerJob(job)
 
@@ -304,6 +374,7 @@ type WorkerNodeProps = {
   shortcuts: readonly OrchestratorShortcut[]
   onSelect: (id: string) => void
   onAnswer: AnswerFn
+  onReply: ReplyFn
   onStop: (id: string) => void
   onShortcut: (job: OrchestratorJob, shortcut: OrchestratorShortcut) => void
   onContextMenu: WorkerMenuFn
@@ -320,6 +391,7 @@ function WorkerNode({
   shortcuts,
   onSelect,
   onAnswer,
+  onReply,
   onStop,
   onShortcut,
   onContextMenu,
@@ -327,7 +399,7 @@ function WorkerNode({
   t,
 }: WorkerNodeProps) {
   const share = contextShare(job)
-  const tokens = formatTokens(job.tokens?.total?.totalTokens)
+  const tokens = formatJobTokens(job)
   const cost =
     job.costUsd !== null ? fmtUsd(job.costUsd) : tokens ? t('orchestrator.noPrice') : null
   const elapsed = formatElapsed(useLiveSeconds(job.seconds, CLOCK_STATUSES.has(job.status)))
@@ -480,18 +552,22 @@ function WorkerNode({
 
       {job.status === 'blocked' && job.pendingApproval && (
         <ApprovalAsk
+          key={
+            job.pendingApproval.kind === 'question' ? job.pendingApproval.questionId : 'approval'
+          }
           job={job}
           ask={job.pendingApproval}
           answering={answering}
           onAnswer={onAnswer}
+          onReply={onReply}
           t={t}
         />
       )}
 
       {job.status === 'failed' && job.outcome && (
         <div className={styles.errBar}>
-          <span className={styles.errText} title={job.outcome}>
-            {job.outcome}
+          <span className={styles.errText} title={outcomeLabel(job.outcome, t)}>
+            {outcomeLabel(job.outcome, t)}
           </span>
         </div>
       )}
@@ -760,7 +836,7 @@ function PlannerTab({ group, selected, theme, shells, onSelect, t }: PlannerTabP
   const { count, live } = plannerTabActivity(group.jobs.length, shells, group.id, terminalAlive)
   const title = group.label
     ? live
-      ? group.agent
+      ? group.agent && !group.label.includes(agentLabel(group.agent))
         ? t('orchestrator.plannerTitle', { label: group.label, agent: group.agent })
         : group.label
       : t('orchestrator.plannerGone')
@@ -777,7 +853,7 @@ function PlannerTab({ group, selected, theme, shells, onSelect, t }: PlannerTabP
       data-live={live ? 'true' : 'false'}
       data-selected={selected ? 'true' : undefined}
       title={title}
-      aria-label={title}
+      aria-label={name}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={() => onSelect(plannerKey(group))}
     >
@@ -870,6 +946,8 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   const [inspecting, setInspecting] = useState<{ kind: 'worker' | 'shell'; id: string } | null>(
     null,
   )
+  /** Shell with a live xterm overlay on the card (outside `.world`) — #38. */
+  const [liveShellId, setLiveShellId] = useState<string | null>(null)
   const [workerMenu, setWorkerMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [openRuns, setOpenRuns] = useState<Record<string, boolean>>({})
   const [summaryOpen, setSummaryOpen] = useState(true)
@@ -922,18 +1000,37 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     () => projects.find((p) => p.id === projectId) ?? null,
     [projects, projectId],
   )
-  const projectPtyIds = useMemo(() => {
-    const ids = new Set<string>()
-    if (!project) return ids
-    for (const term of project.terminals) {
-      for (const tab of term.tabs) if (tab.ptyId) ids.add(tab.ptyId)
+  const attachCodexSession = useCallback(() => {
+    openModal('attachCodexSession', {
+      projectId,
+      cwd: project?.defaultCwd ?? null,
+      plannerId: selectedPlanner,
+    })
+  }, [openModal, project?.defaultCwd, projectId, selectedPlanner])
+  // Workspace tabs locate owners. The backend retains registrations for historical work.
+  const { projectTabs, workspacePtyIds } = useMemo(() => {
+    const projectTabs = new Map<string, Terminal['tabs'][number]>()
+    const workspacePtyIds = new Set<string>()
+    for (const item of projects) {
+      for (const term of item.terminals) {
+        for (const tab of term.tabs) {
+          if (!tab.ptyId) continue
+          workspacePtyIds.add(tab.ptyId)
+          if (item.id === projectId) projectTabs.set(tab.ptyId, tab)
+        }
+      }
     }
-    return ids
-  }, [project])
+    return { projectTabs, workspacePtyIds }
+  }, [projects, projectId])
+  const ownPlannerIds = useMemo(
+    () => boardPlannerIds(project ?? undefined, terminal.id),
+    [project, terminal.id],
+  )
+  const projectCwd = project?.defaultCwd ?? null
 
   const projectSubagentNodes = useMemo(
-    () => subagentNodes.filter((node) => !node.plannerId || projectPtyIds.has(node.plannerId)),
-    [subagentNodes, projectPtyIds],
+    () => subagentNodes.filter((node) => !node.plannerId || projectTabs.has(node.plannerId)),
+    [subagentNodes, projectTabs],
   )
 
   useNodeCostPolling(projectSubagentNodes)
@@ -941,14 +1038,12 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   const jobs = useMemo(() => {
     const native = nativeSubagentJobs(subagentNodes, nodeCosts)
     const all = native.length > 0 ? [...snapshot.jobs, ...native] : snapshot.jobs
-    return all.filter((job) =>
-      job.plannerId
-        ? projectPtyIds.has(job.plannerId)
-        : project?.defaultCwd
-          ? job.cwd.startsWith(project.defaultCwd)
-          : true,
-    )
-  }, [snapshot.jobs, subagentNodes, nodeCosts, projectPtyIds, project])
+    return all.filter(({ plannerId, cwd }) => {
+      if (plannerId && workspacePtyIds.has(plannerId)) return projectTabs.has(plannerId)
+      // Without a folder nothing ties a closed planner's work to this project.
+      return projectCwd ? isCwdWithin(cwd, projectCwd) : !plannerId
+    })
+  }, [snapshot.jobs, subagentNodes, nodeCosts, projectTabs, workspacePtyIds, projectCwd])
   // Every planner id these jobs could point at, so a shortcut's visibility can react to that one
   // terminal dying without depending on the whole `byPtyId` map (which changes for any terminal).
   const jobPlannerIds = useMemo(
@@ -963,24 +1058,25 @@ export const OrchestratorPane = memo(function OrchestratorPane({
       .sort()
       .join(','),
   )
-  const alivePlannerIds = useMemo(
+  const aworkspacePtyIds = useMemo(
     () => new Set(alivePlannerKey ? alivePlannerKey.split(',') : []),
     [alivePlannerKey],
   )
-  const planners = useMemo(
-    () => snapshot.planners.filter((p) => projectPtyIds.has(p.id)),
-    [snapshot.planners, projectPtyIds],
-  )
-  const groups = useMemo(() => groupPlanners(jobs, planners), [jobs, planners])
-  const ownPlannerIds = useMemo(
-    () => boardPlannerIds(project ?? undefined, terminal.id),
-    [project, terminal.id],
-  )
+  const groups = useMemo(() => {
+    const planners = snapshot.planners
+      .filter(({ id }) => projectTabs.has(id))
+      .map((planner) => ({
+        ...planner,
+        agent: planner.agent.trim() || projectTabs.get(planner.id)?.type || '',
+      }))
+    return disambiguatePlannerLabels(groupPlanners(jobs, planners, snapshot.planners), t)
+  }, [jobs, projectTabs, snapshot.planners, t])
+  // A board grouped with a planner opens on that planner or on none, never on another one.
+  const defaultGroup = ownPlannerIds
+    ? ownPlannerIds.map((id) => groups.find((group) => group.id === id)).find(Boolean)
+    : groups[0]
   const activeGroup =
-    groups.find((group) => plannerKey(group) === selectedPlanner) ??
-    ownPlannerIds.flatMap((id) => groups.filter((group) => group.id === id))[0] ??
-    groups[0] ??
-    null
+    groups.find((group) => plannerKey(group) === selectedPlanner) ?? defaultGroup ?? null
   const groupJobs = useMemo(() => activeGroup?.jobs ?? [], [activeGroup])
   const spendByAgent = useMemo(
     () => aggregateAgentSpend([...groupJobs, ...(activeGroup?.superseded ?? [])]),
@@ -988,20 +1084,15 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   )
   const runs = useMemo(() => activeGroup?.runs ?? [], [activeGroup])
   const plannerId = activeGroup?.id ?? null
-  // The planners of every group on screen right now — a shell of one of these stays under its own
-  // tab; anything else (no planner, or one whose terminal closed) falls back to this project's cwd.
-  const livePlannerIds = useMemo(
-    () => new Set(groups.map((group) => group.id).filter((id): id is string => id !== null)),
-    [groups],
-  )
+  const liveActivePlannerId = plannerId !== null && projectTabs.has(plannerId) ? plannerId : null
   const shells = useMemo(
     () =>
       shellsForBoard(snapshot.shells, {
-        activePlannerId: plannerId,
-        livePlannerIds,
-        projectCwd: project?.defaultCwd ?? null,
+        activePlannerId: liveActivePlannerId,
+        workspacePtyIds,
+        projectCwd,
       }),
-    [snapshot.shells, plannerId, livePlannerIds, project],
+    [snapshot.shells, liveActivePlannerId, workspacePtyIds, projectCwd],
   )
   const shellById = useMemo(() => new Map(shells.map((shell) => [shell.id, shell])), [shells])
   const layoutShells = useMemo<LayoutShell[]>(
@@ -1183,6 +1274,32 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     }
     setInspecting(null)
   }
+  const openPlannerRef = useRef(openPlanner)
+  openPlannerRef.current = openPlanner
+
+  // Focus from an agent terminal (#33): same-window pulse and cross-window Tauri event (detached).
+  const orchestratorFocusRequest = useUiStore((state) => state.orchestratorFocusRequest)
+  useEffect(() => {
+    if (!orchestratorFocusRequest) return
+    if (orchestratorFocusRequest.boardTerminalId !== terminal.id) return
+    openPlannerRef.current(orchestratorFocusRequest.plannerPtyId)
+  }, [orchestratorFocusRequest, terminal.id])
+
+  useEffect(() => {
+    let cancelled = false
+    let unlisten: (() => void) | undefined
+    void listenOrchestratorFocusPlanner((payload) => {
+      if (payload.boardTerminalId !== terminal.id) return
+      openPlannerRef.current(payload.plannerPtyId)
+    }).then((off) => {
+      if (cancelled) off()
+      else unlisten = off
+    })
+    return () => {
+      cancelled = true
+      unlisten?.()
+    }
+  }, [terminal.id])
 
   const bind = useCallback<BindNode>((id, element) => {
     if (element) nodes.current.set(id, element)
@@ -1252,6 +1369,25 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     }
   }
 
+  const reply = async (jobId: string, questionId: string, text: string) => {
+    if (answering.has(jobId)) return
+    setAnswering((prev) => new Set(prev).add(jobId))
+    try {
+      await orchestratorReply(jobId, questionId, text)
+    } catch (error) {
+      pushToast({
+        title: t('orchestrator.answerFailed'),
+        body: error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      setAnswering((prev) => {
+        const next = new Set(prev)
+        next.delete(jobId)
+        return next
+      })
+    }
+  }
+
   const stopJob = async (jobId: string) => {
     try {
       await orchestratorCancelJob(jobId)
@@ -1265,10 +1401,10 @@ export const OrchestratorPane = memo(function OrchestratorPane({
 
   // Whether the terminal this job's agent runs in is still alive, independent of the job's own
   // status — a finished worker's planner can easily have moved on to another terminal by then.
-  // Backed by the subscribed `alivePlannerIds` above, so a planner dying while its jobs sit idle
+  // Backed by the subscribed `aworkspacePtyIds` above, so a planner dying while its jobs sit idle
   // still hides its shortcuts instead of leaving stale buttons pointed at a dead terminal.
   const plannerAliveFor = (job: OrchestratorJob): boolean =>
-    job.plannerId ? alivePlannerIds.has(job.plannerId) : false
+    job.plannerId ? aworkspacePtyIds.has(job.plannerId) : false
 
   // The instruction is typed into the planner's input and left there: the person edits it and sends.
   const sendShortcut = async (job: OrchestratorJob, shortcut: OrchestratorShortcut) => {
@@ -1332,6 +1468,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   // terminal tab always closes the panel first — one process, one view.
   const openShellTerminal = (shell: OrchestratorShell) => {
     setInspecting(null)
+    setLiveShellId(null)
     const { plan, ownerProjectId } = planShellTerminal(shell)
     let terminalId: string
     if (plan.action === 'reuse') {
@@ -1364,8 +1501,13 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     setShellBusy((prev) => new Set(prev).add(shell.id))
     try {
       if (control === 'stop') await orchestratorShellStop(shell.id)
-      else if (control === 'remove') await orchestratorShellRemove(shell.id)
-      else await orchestratorShellRestart(shell.id)
+      else if (control === 'remove') {
+        if (liveShellId === shell.id) {
+          setLiveShellId(null)
+          setInspectorPty(null)
+        }
+        await orchestratorShellRemove(shell.id)
+      } else await orchestratorShellRestart(shell.id)
     } catch (error) {
       pushToast({
         title: t('orchestrator.shell.failed'),
@@ -1383,18 +1525,32 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   // Respects the one-process-one-view rule: a shell already attached to a live terminal in any
   // project activates that tab instead of opening the panel, so a detached shell whose view sits
   // outside the project on screen is still found instead of getting a second, duplicate view.
+  // Otherwise prefer the in-card live preview (#38) over the inspector overlay so TUI menus stay
+  // on the canvas without putting xterm inside the scaled `.world`.
   const openShellInspector = (shell: OrchestratorShell) => {
     const { plan } = planShellTerminal(shell)
     if (plan.action === 'reuse') {
       openShellTerminal(shell)
       return
     }
-    // Claimed here rather than in the panel: a child's effect runs before its parent's, so the
-    // terminal inside the panel would ask whether it is on screen before the panel could answer —
-    // and open without the shell's scrollback. The panel re-asserts it and clears it on close.
+    setInspecting(null)
     setInspectorPty(shell.ptyId)
-    setInspecting({ kind: 'shell', id: shell.id })
+    setLiveShellId(shell.id)
   }
+
+  const closeShellLive = useCallback(() => {
+    setLiveShellId(null)
+    setInspectorPty(null)
+  }, [setInspectorPty])
+
+  const liveShell = liveShellId ? (shellById.get(liveShellId) ?? null) : null
+  const liveShellNode = liveShell
+    ? (graph.shells.find((entry) => entry.id === liveShell.id) ?? null)
+    : null
+
+  useEffect(() => {
+    if (liveShellId && !shellById.has(liveShellId)) setLiveShellId(null)
+  }, [liveShellId, shellById])
 
   return (
     <section className={styles.pane}>
@@ -1501,8 +1657,32 @@ export const OrchestratorPane = memo(function OrchestratorPane({
             >
               {t('orchestrator.limit', { count: String(snapshot.concurrencyLimit) })}
             </span>
+            {snapshot.dayTokenLimit !== undefined && (
+              <span
+                className={styles.secondaryCount}
+                title={t('orchestrator.dayTokensTitle', {
+                  spent: String(snapshot.dayTokenSpend ?? 0),
+                  limit: String(snapshot.dayTokenLimit),
+                })}
+              >
+                {t('orchestrator.dayTokens', {
+                  spent: formatTokens(snapshot.dayTokenSpend) ?? '0',
+                  limit: formatTokens(snapshot.dayTokenLimit) ?? '0',
+                })}
+              </span>
+            )}
           </div>
           <div className={styles.actions}>
+            <button
+              type="button"
+              className={styles.action}
+              title={t('orchestrator.attachCodex.actionTitle')}
+              aria-label={t('orchestrator.attachCodex.actionTitle')}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={attachCodexSession}
+            >
+              <Link2 size={14} />
+            </button>
             {!detached && (
               <button
                 type="button"
@@ -1579,7 +1759,9 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                 group={group}
                 selected={plannerKey(group) === activeKey}
                 theme={theme}
-                shells={snapshot.shells}
+                shells={
+                  group.id !== null && projectTabs.has(group.id) ? snapshot.shells : EMPTY.shells
+                }
                 onSelect={openPlanner}
                 t={t}
               />
@@ -1718,6 +1900,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                           shortcuts={plannerAliveFor(job) ? shortcuts : []}
                           onSelect={(id) => setInspecting({ kind: 'worker', id })}
                           onAnswer={(id, decision) => void answer(id, decision)}
+                          onReply={(id, questionId, text) => void reply(id, questionId, text)}
                           onStop={(id) => void stopJob(id)}
                           onShortcut={(job, shortcut) => void sendShortcut(job, shortcut)}
                           onContextMenu={openWorkerMenu}
@@ -1758,7 +1941,11 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                           key={node.id}
                           shell={shell}
                           node={node}
-                          selected={inspecting?.kind === 'shell' && inspecting.id === shell.id}
+                          selected={
+                            liveShellId === shell.id ||
+                            (inspecting?.kind === 'shell' && inspecting.id === shell.id)
+                          }
+                          live={liveShellId === shell.id}
                           busy={shellBusy.has(shell.id)}
                           onOpen={openShellInspector}
                           onControl={(target, control) => void controlShell(target, control)}
@@ -1769,6 +1956,18 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                     })}
                   </div>
                 )}
+
+                {liveShell && liveShellNode ? (
+                  <ShellLivePreview
+                    shell={liveShell}
+                    node={liveShellNode}
+                    view={view}
+                    projectId={projectId}
+                    terminalTheme={terminalTheme}
+                    onClose={closeShellLive}
+                    t={t}
+                  />
+                ) : null}
 
                 <div className={styles.hint}>
                   <span>{t('orchestrator.canvasHint')}</span>

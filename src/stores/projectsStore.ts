@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import { customAgentIconComponent } from '../components/icons/customAgentIcons'
 import { syncCustomAgentProviders } from '../lib/agentProviders'
 import { getLocale, translate } from '../lib/i18n'
+import type { ProjectCustomAgentInput } from '../lib/projectCustomAgents'
 import { DEFAULT_GRID_ID, normalizeProjectGrids, selectProjectGrid } from '../lib/projectGrids'
 import type { ProjectMergePlan } from '../lib/projectSync'
 import { sanitizeLeakedTabNames } from '../lib/sessionTitle'
@@ -36,9 +37,11 @@ import {
   type OrphanWorktree,
   type Preferences,
   type Project,
+  type ProjectCustomAgent,
   type ProjectOverrideGroup,
   type ProjectsFile,
   type SubTab,
+  type TabCustomLaunch,
   type Terminal,
   type Theme,
   type ToolingManifest,
@@ -138,6 +141,19 @@ export type ProjectsState = ProjectsFile & {
     comment: Omit<import('../lib/types').MarkdownComment, 'id' | 'createdAt'>,
   ) => void
   removeMarkdownComment: (projectId: string, commentId: string) => void
+  /** Returns the stored entry, or null when the project is missing or the input is not valid. */
+  addProjectCustomAgent: (
+    projectId: string,
+    input: ProjectCustomAgentInput,
+  ) => ProjectCustomAgent | null
+  /** Returns false, changing nothing, when the entry is missing or the result is not valid. */
+  updateProjectCustomAgent: (
+    projectId: string,
+    agentId: string,
+    patch: Partial<ProjectCustomAgentInput>,
+  ) => boolean
+  duplicateProjectCustomAgent: (projectId: string, agentId: string) => ProjectCustomAgent | null
+  removeProjectCustomAgent: (projectId: string, agentId: string) => void
   setWorktreeMode: (id: string, mode: 'gitWorktree' | 'localCopy') => void
   setValidationCommands: (id: string, commands: string[]) => void
   setHealthCheckCommand: (id: string, command: string) => void
@@ -209,6 +225,7 @@ export type ProjectsState = ProjectsFile & {
       cwd: string
       firstTab: {
         type: AgentType
+        name?: string
         cwd: string
         extraArgs?: string[]
         runAsAdmin?: boolean
@@ -217,6 +234,7 @@ export type ProjectsState = ProjectsFile & {
         runtimeProfile?: AgentRuntimeProfile
         useRouter9?: boolean
         ptyId?: string
+        customLaunch?: TabCustomLaunch
       }
       worktreeAgentId?: string
       gsdSyncViewer?: boolean
@@ -233,6 +251,7 @@ export type ProjectsState = ProjectsFile & {
       cwd: string
       firstTab: {
         type: AgentType
+        name?: string
         cwd: string
         extraArgs?: string[]
         runAsAdmin?: boolean
@@ -240,6 +259,7 @@ export type ProjectsState = ProjectsFile & {
         handoff?: AgentHandoffBootstrap
         runtimeProfile?: AgentRuntimeProfile
         useRouter9?: boolean
+        customLaunch?: TabCustomLaunch
       }
     },
   ) => Promise<Terminal>
@@ -324,6 +344,7 @@ export type ProjectsState = ProjectsFile & {
       runAsAdmin?: boolean
       handoff?: AgentHandoffBootstrap
       runtimeProfile?: AgentRuntimeProfile
+      customLaunch?: TabCustomLaunch
     },
   ) => SubTab
   closeSubTab: (projectId: string, terminalId: string, tabId: string) => void
@@ -853,7 +874,7 @@ useProjectsStore.subscribe((state, previous) => {
   const ui = useUiStore.getState()
   if (revoked.includes('claude')) {
     ui.setClaudeUsage(null)
-    ui.setClaudeUsageError(null)
+    ui.setUsageStatus('claude', { error: null, retryAt: null, lastReadAt: null })
   }
   if (revoked.includes('codex')) ui.setCodexUsage(null)
   if (revoked.includes('antigravity')) ui.setAntigravityUsage(null)
@@ -861,7 +882,7 @@ useProjectsStore.subscribe((state, previous) => {
   if (revoked.includes('kimi')) ui.setKimiUsage(null)
   if (revoked.includes('grok')) {
     ui.setGrokUsage(null)
-    ui.setGrokUsageRetryAt(null)
+    ui.setUsageStatus('grok', { error: null, retryAt: null, lastReadAt: null })
   }
 })
 

@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev, 'release/**', 'hotfix/**']
   pull_request:
-    branches: [main]
+    branches: [main, dev, 'release/**', 'hotfix/**']
   workflow_call:
 
-# Cancela runs antigos do mesmo branch/PR quando um novo chega.
+# Cancels older runs of the same branch or PR when a new one arrives.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -37,11 +37,11 @@ jobs:
       - name: Check formatting
         run: npm run format:check
 
-      # vitest run — suíte única, todo teste vive colocado como src/**/*.test.ts.
+      # vitest run: a single suite, with every test colocated as src/**/*.test.ts.
       - name: Run unit tests
         run: npm test
 
-      # `npm run build` = tsc (typecheck) + vite build. Falha se houver erro de tipo.
+      # `npm run build` = tsc (typecheck) + vite build. Fails on any type error.
       - name: Typecheck and build
         run: npm run build
 
@@ -89,9 +89,8 @@ jobs:
         working-directory: src-tauri
         run: cargo check
 
-      # Não-bloqueante por enquanto: já há ~37 warnings pré-existentes no
-      # código atual (nenhum deles deste PR). Endurecer pra `-D warnings`
-      # depois de uma limpeza dedicada, não junto de outra tarefa.
+      # Not blocking for now: the code already has about 37 warnings. Move to `-D warnings`
+      # after a dedicated cleanup, not as part of another task.
       - name: cargo clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets

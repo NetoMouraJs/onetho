@@ -22,10 +22,12 @@ import { useSessionTitle } from '../../hooks/useSidebarChatTitle'
 import { restartAgentTab } from '../../lib/agentTabRestart'
 import { graphifyRepoOf } from '../../lib/claudeMcpConfigs'
 import { externalEditorNameKey, openInExternalEditor } from '../../lib/externalEditor'
+import { confirmAction } from '../../lib/dialog'
 import { useT } from '../../lib/i18n'
-import { startOrchestrationOn } from '../../lib/orchestrationOnTerminal'
+import { linkOrchestrationBoard, startOrchestrationOn } from '../../lib/orchestrationOnTerminal'
+import { resolveOrchestratorSessionAction } from '../../lib/orchestratorSessionFocus'
 import { paneDisplayName } from '../../lib/sessionTitle'
-import { completeAgentHandoff, getPtyCwd } from '../../lib/tauri'
+import { completeAgentHandoff, emitOrchestratorFocusPlanner, getPtyCwd } from '../../lib/tauri'
 import {
   type AgentType,
   isShellAgentType,
@@ -140,7 +142,7 @@ export const TerminalPane = memo(function TerminalPane({
   const requestPaneFocus = useUiStore((s) => s.requestPaneFocus)
   const pushToast = useUiStore((s) => s.pushToast)
   const claudeUsage = useUiStore((s) => s.claudeUsage)
-  const claudeUsageStale = useUiStore((s) => s.claudeUsageError !== null)
+  const claudeUsageStale = useUiStore((s) => s.usageStatus.claude.error !== null)
   const codexUsage = useUiStore((s) => s.codexUsage)
   const externalEditor = useProjectsStore((s) => s.preferences.externalEditor)
   const externalEditorLabel = t(externalEditorNameKey(externalEditor))
@@ -210,38 +212,86 @@ export const TerminalPane = memo(function TerminalPane({
     }
   }
 
-  // Whether this terminal already has its orchestration board next to it.
-  const orchestrated = useProjectsStore(
-    (s) =>
-      s.projects
-        .find((p) => p.id === projectId)
-        ?.paneGroups?.some(
-          (group) => group.kind === 'orchestration' && group.paneIds.includes(terminal.id),
-        ) ?? false,
+  const project = useProjectsStore((s) => s.projects.find((p) => p.id === projectId))
+  const openTerminalWorkspace = useProjectsStore((s) => s.openTerminalWorkspace)
+  const setActiveView = useUiStore((s) => s.setActiveView)
+  const requestOrchestratorFocus = useUiStore((s) => s.requestOrchestratorFocus)
+
+  const sessionAction = useMemo(
+    () =>
+      resolveOrchestratorSessionAction({
+        project,
+        terminalId: terminal.id,
+        activeTab,
+        gsdSyncViewer: terminal.gsdSyncViewer,
+      }),
+    [project, terminal.id, terminal.gsdSyncViewer, activeTab],
   )
 
   const [orchestrationPending, setOrchestrationPending] = useState(false)
+
+  const focusOrchestratorSession = async (boardTerminalId: string, plannerPtyId: string) => {
+    openTerminalWorkspace(projectId, boardTerminalId)
+    setActiveTerminal(projectId, boardTerminalId)
+    requestPaneFocus(boardTerminalId)
+    setActiveView('workspace')
+    requestOrchestratorFocus(boardTerminalId, plannerPtyId)
+    // Detached boards (separate webview) pick this up; do not open a new window here.
+    await emitOrchestratorFocusPlanner({ boardTerminalId, plannerPtyId }).catch(() => undefined)
+  }
+
+  const onFocusOrchestrator = () => {
+    if (sessionAction.action !== 'focus') return
+    void focusOrchestratorSession(sessionAction.boardTerminalId, sessionAction.plannerPtyId)
+  }
+
   const onOpenOrchestration = async () => {
-    if (activeTab?.type !== 'claude' || !activeTab.ptyId || orchestrationPending) return
+    if (orchestrationPending) return
+    if (sessionAction.action === 'focus') {
+      onFocusOrchestrator()
+      return
+    }
+    if (sessionAction.action !== 'link') return
     setOrchestrationPending(true)
     try {
-      const outcome = await startOrchestrationOn({
-        projectId,
-        terminalId: terminal.id,
-        ptyId: activeTab.ptyId,
-        cwd: activeTab.cwd || terminal.cwd || '',
-        confirmRestart: () =>
-          confirm(t('ui.terminal.orchestrationRestartBody'), {
-            title: t('ui.terminal.orchestrationRestartTitle'),
-            kind: 'info',
-          }),
-        restart: onRestart,
-      })
+      const cwd = activeTab?.cwd || terminal.cwd || ''
+      const outcome =
+        sessionAction.agent === 'claude'
+          ? await startOrchestrationOn({
+              projectId: sessionAction.projectId,
+              terminalId: sessionAction.terminalId,
+              ptyId: sessionAction.ptyId,
+              cwd,
+              boardTerminalId: sessionAction.boardTerminalId,
+              confirmRestart: () =>
+                confirm(t('ui.terminal.orchestrationRestartBody'), {
+                  title: t('ui.terminal.orchestrationRestartTitle'),
+                  kind: 'info',
+                }),
+              restart: onRestart,
+            })
+          : await linkOrchestrationBoard({
+              projectId: sessionAction.projectId,
+              terminalId: sessionAction.terminalId,
+              cwd,
+              boardTerminalId: sessionAction.boardTerminalId,
+            })
       if (outcome === 'failed') {
         pushToast({
           title: t('ui.terminal.orchestrationStartFailed'),
           body: t('ui.terminal.orchestrationStartFailedBody'),
         })
+        return
+      }
+      if (outcome === 'ready') {
+        const board = useProjectsStore
+          .getState()
+          .projects.find((entry) => entry.id === projectId)
+          ?.paneGroups?.find(
+            (group) => group.kind === 'orchestration' && group.paneIds.includes(terminal.id),
+          )
+        const boardId = board?.paneIds.find((id) => id !== terminal.id)
+        if (boardId) await focusOrchestratorSession(boardId, sessionAction.ptyId)
       }
     } finally {
       setOrchestrationPending(false)
@@ -289,8 +339,9 @@ export const TerminalPane = memo(function TerminalPane({
 
   const onDisable = () => setTerminalDisabled(projectId, terminal.id, !terminal.disabled)
 
-  const onDelete = () => {
-    if (!window.confirm(t('ui.sidebar.confirmDeleteTerminal', { name: terminal.name }))) return
+  const onDelete = async () => {
+    if (!(await confirmAction(t('ui.sidebar.confirmDeleteTerminal', { name: terminal.name }))))
+      return
     const handoffIds = terminal.tabs.flatMap((tab) => (tab.handoff ? [tab.handoff.id] : []))
     void Promise.allSettled(handoffIds.map((id) => completeAgentHandoff(id))).then(() =>
       deleteTerminalWithWorktreeCleanup(projectId, terminal.id),
@@ -554,18 +605,26 @@ export const TerminalPane = memo(function TerminalPane({
               >
                 {isFocusMode ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
               </button>
-              {/* A read-only viewer or a handoff tab is not a conversation to plan from. */}
-              {activeTab?.type === 'claude' &&
-              activeTab.ptyId &&
-              !orchestrated &&
-              !terminal.gsdSyncViewer &&
-              !activeTab.handoff ? (
+              {/* Focus an existing board planner, or link/create one for Claude/Codex (#33). */}
+              {sessionAction.action === 'focus' || sessionAction.action === 'link' ? (
                 <button
                   type="button"
                   className={styles.action}
-                  onClick={() => void onOpenOrchestration()}
-                  title={t('ui.terminal.openOrchestration')}
-                  aria-label={t('ui.terminal.openOrchestration')}
+                  onClick={() =>
+                    sessionAction.action === 'focus'
+                      ? onFocusOrchestrator()
+                      : void onOpenOrchestration()
+                  }
+                  title={
+                    sessionAction.action === 'focus'
+                      ? t('ui.terminal.focusOrchestrator')
+                      : t('ui.terminal.linkOrchestrator')
+                  }
+                  aria-label={
+                    sessionAction.action === 'focus'
+                      ? t('ui.terminal.focusOrchestrator')
+                      : t('ui.terminal.linkOrchestrator')
+                  }
                   disabled={terminal.disabled || orchestrationPending}
                 >
                   <Network size={12} />
@@ -650,6 +709,7 @@ export const TerminalPane = memo(function TerminalPane({
                 command={activeTab.type === 'shell' ? null : activeTab.type}
                 cwd={activeTab.cwd || null}
                 extraArgs={runtimeExtraArgs}
+                customLaunch={activeTab.customLaunch}
                 runAsAdmin={activeTab.type === 'shell' && activeTab.runAsAdmin}
                 initialInput={activeTab.initialInput}
                 runtimeProfile={activeTab.runtimeProfile}

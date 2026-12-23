@@ -28,13 +28,13 @@ import { useEffect, useRef, useState } from 'react'
 import { requestAppClose } from '../../hooks/useCloseConfirmation'
 import { usePolling } from '../../hooks/usePolling'
 import { useRouter9Runtime } from '../../hooks/useRouter9Runtime'
-import { getCachedAntigravityUsage } from '../../lib/antigravityUsageCache'
+import { loadAntigravityUsage } from '../../lib/antigravityUsageCache'
 import { BRAND_NAME } from '../../lib/brand'
 import { loadClaudeUsage } from '../../lib/claudeUsageCache'
-import { getCachedCodexUsage } from '../../lib/codexUsageCache'
+import { loadCodexUsage } from '../../lib/codexUsageCache'
 import { loadGrokUsage } from '../../lib/grokUsageCache'
 import { useT } from '../../lib/i18n'
-import { getCachedKimiUsage } from '../../lib/kimiUsageCache'
+import { loadKimiUsage } from '../../lib/kimiUsageCache'
 import { observeClaudeReset, observeCodexReset } from '../../lib/limitResetWatch'
 import { formatUsd, openRouterAlertLevel } from '../../lib/openrouterAlerts'
 import { codexHeadlineWindow, hasCodexWindow, killPty, remoteControlInfo } from '../../lib/tauri'
@@ -42,13 +42,7 @@ import { useSidebarViews } from '../../lib/viewPlacement'
 import { usePomodoroStore } from '../../stores/pomodoroStore'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import {
-  AntigravityIcon,
-  ClaudeIcon,
-  CodexIcon,
-  GrokIcon,
-  KimiIcon,
-} from '../icons/AgentIcons'
+import { AntigravityIcon, ClaudeIcon, CodexIcon, GrokIcon, KimiIcon } from '../icons/AgentIcons'
 import { ContextMenu, type MenuItem } from '../ProjectSidebar/ContextMenu'
 import { NotificationHistory } from './NotificationHistory'
 import styles from './TitleBar.module.css'
@@ -281,15 +275,12 @@ export function TitleBar() {
   const setActiveView = useUiStore((s) => s.setActiveView)
   const ramMb = useUiStore((s) => s.ramMb)
   const claudeUsage = useUiStore((s) => s.claudeUsage)
-  const claudeUsageStale = useUiStore((s) => s.claudeUsageError !== null)
+  const claudeUsageStale = useUiStore((s) => s.usageStatus.claude.error !== null)
   const codexUsage = useUiStore((s) => s.codexUsage)
   const antigravityUsage = useUiStore((s) => s.antigravityUsage)
   const openrouterUsage = useUiStore((s) => s.openrouterUsage)
   const updateInfo = useUiStore((s) => s.updateInfo)
-  const setCodexUsage = useUiStore((s) => s.setCodexUsage)
-  const setAntigravityUsage = useUiStore((s) => s.setAntigravityUsage)
   const kimiUsage = useUiStore((s) => s.kimiUsage)
-  const setKimiUsage = useUiStore((s) => s.setKimiUsage)
   const grokUsage = useUiStore((s) => s.grokUsage)
   const openModal = useUiStore((s) => s.openModal_)
   const workspaceTabs = useProjectsStore((s) => s.workspace.tabs)
@@ -374,21 +365,12 @@ export function TitleBar() {
     1500,
   )
 
-  const codexFailuresRef = useRef(0)
+  // The loaders write each reading, and what a failed read leaves on screen, to the store.
   usePolling(
     async (isCancelled) => {
       if (!activeRef.current) return
-      try {
-        const usage = await getCachedCodexUsage()
-        if (!isCancelled()) {
-          setCodexUsage(usage)
-          observeCodexReset(usage)
-          codexFailuresRef.current = 0
-        }
-      } catch {
-        codexFailuresRef.current += 1
-        if (codexFailuresRef.current >= 3 && !isCancelled()) setCodexUsage(null)
-      }
+      const usage = await loadCodexUsage()
+      if (usage && !isCancelled()) observeCodexReset(usage)
     },
     PUSHED_AUTO_SYNC_INTERVAL_MS,
     usageAccess.codex,
@@ -396,14 +378,9 @@ export function TitleBar() {
   )
 
   usePolling(
-    async (isCancelled) => {
+    async () => {
       if (!activeRef.current) return
-      try {
-        const usage = await getCachedAntigravityUsage()
-        if (!isCancelled()) setAntigravityUsage(usage)
-      } catch {
-        if (!isCancelled()) setAntigravityUsage(null)
-      }
+      await loadAntigravityUsage()
     },
     AUTO_SYNC_INTERVAL_MS,
     usageAccess.antigravity,
@@ -411,14 +388,9 @@ export function TitleBar() {
   )
 
   usePolling(
-    async (isCancelled) => {
+    async () => {
       if (!activeRef.current) return
-      try {
-        const usage = await getCachedKimiUsage()
-        if (!isCancelled()) setKimiUsage(usage)
-      } catch {
-        if (!isCancelled()) setKimiUsage(null)
-      }
+      await loadKimiUsage()
     },
     AUTO_SYNC_INTERVAL_MS,
     usageAccess.kimi,

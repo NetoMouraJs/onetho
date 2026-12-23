@@ -1,8 +1,8 @@
 name: Release
 
 on:
-  # A tag does NOT trigger a release. `npm run release` only stamps the version in
-  # git; publishing installers is a deliberate action, through
+  # A tag does NOT trigger a release. `npm run release` only opens the release
+  # branch and tags it; publishing installers is a deliberate action, through
   # `npm run release:publish` (gh workflow run) or Actions -> Release -> Run workflow.
   workflow_dispatch:
 

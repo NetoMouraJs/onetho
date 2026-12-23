@@ -11,8 +11,10 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::cli_resolver;
+use crate::codex_sessions;
 use crate::openagentlink::{self, Link as OalLink, Timeline as OalTimeline, ValidationInput};
 use crate::orchestrator_core::{Core, Launcher, OrchestrationSettings, Planner};
+use crate::provider_common::normalize_cwd;
 
 const JOBS_EVENT: &str = "orchestrator://jobs";
 const JOB_ACTIVITY_EVENT: &str = "orchestrator://job-activity";
@@ -41,6 +43,13 @@ impl OrchestratorState {
     }
 }
 
+fn grok_home() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("GROK_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(custom));
+    }
+    dirs_next::home_dir().map(|home| home.join(".grok"))
+}
+
 // Cheap enough for app start, unlike resolving the launchers: settings applied at load need it.
 fn restore(app: &AppHandle, state: &OrchestratorState) {
     if state.restored.swap(true, Ordering::SeqCst) {
@@ -52,6 +61,24 @@ fn restore(app: &AppHandle, state: &OrchestratorState) {
     if let Ok(path) = crate::paths::orchestrator_store_path(app) {
         core.set_store(path);
         core.restore();
+    }
+    // Rooms are not linked yet, so this also removes the Grok hook file an earlier run left behind.
+    // The listener adds its port when it binds.
+    core.set_worker_hooks(
+        crate::agent_events::listener_port(),
+        std::env::current_exe().ok(),
+        grok_home(),
+    );
+    // Asks the OpenAgentLink launcher, so it stays off this thread.
+    #[cfg(windows)]
+    if let Ok(profile) = crate::paths::profile_data_dir(app) {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            if let Some(rooms) = crate::openagentlink_workers::try_attach(&profile) {
+                core.set_worker_rooms(rooms);
+                core.restore_worker_rooms();
+            }
+        });
     }
     let handle = app.clone();
     core.set_observer(Arc::new(move |snapshot: Value| {
@@ -125,6 +152,10 @@ pub(crate) async fn orchestrator_oal_validate(
 /// Resolving the launcher lazily keeps a missing Codex install from blocking app start; the
 /// failure then surfaces as a delivery on the job that needed it. Resolving it scans PATH, so it
 /// happens once rather than on every request.
+pub(crate) fn prepare_shells(app: &AppHandle, state: &OrchestratorState) {
+    prepare(app, state);
+}
+
 fn prepare(app: &AppHandle, state: &OrchestratorState) {
     restore(app, state);
     if state.prepared.swap(true, Ordering::SeqCst) {
@@ -147,9 +178,7 @@ fn prepare(app: &AppHandle, state: &OrchestratorState) {
         core.set_launcher(Launcher::cursor_headless(program));
     }
     // Prefer ~/.grok/bin/agent-host over a PATH shim such as Cursor's grok.ps1 wrapper (#83).
-    if let Some(program) = crate::orchestrator_core::find_grok_worker_program()
-        .or_else(|| cli_resolver::find_windows_cli_launcher("grok"))
-    {
+    if let Some(program) = cli_resolver::find_grok_program() {
         core.set_launcher(Launcher::grok_headless(program));
     }
     core.set_shell_host(Arc::new(crate::orchestrator_shell_host::PtyShellHost::new(
@@ -534,6 +563,17 @@ pub fn orchestrator_answer(
     state.core.answer(&job_id, &decision)
 }
 
+/// Answers a worker's question. Approvals stay on `orchestrator_answer`.
+#[tauri::command]
+pub fn orchestrator_reply(
+    state: tauri::State<'_, OrchestratorState>,
+    job_id: String,
+    question_id: String,
+    text: String,
+) -> Result<Value, String> {
+    state.core.reply_question(&job_id, &question_id, &text)
+}
+
 #[tauri::command]
 pub fn orchestrator_job_diff(
     state: tauri::State<'_, OrchestratorState>,
@@ -565,6 +605,59 @@ pub fn orchestrator_clear_finished(
     planner_id: Option<String>,
 ) -> Value {
     json!({ "removed": state.core.clear_settled_jobs(planner_id.as_deref()) })
+}
+
+/// Links an idle Codex session from disk to a new board job without starting a turn (#18).
+#[tauri::command]
+pub fn orchestrator_attach_codex_session(
+    state: tauri::State<'_, OrchestratorState>,
+    session_id: String,
+    cwd: String,
+    label: Option<String>,
+    planner_id: Option<String>,
+) -> Result<Value, String> {
+    attach_codex_session(
+        &state.core,
+        &session_id,
+        &cwd,
+        label.as_deref(),
+        planner_id.as_deref(),
+    )
+}
+
+/// Finds the session on disk and checks that it belongs to the board's project. This lives here
+/// because `orchestrator_core` is also compiled on its own, without the rest of the crate.
+fn attach_codex_session(
+    core: &Core,
+    session_id: &str,
+    project_cwd: &str,
+    label: Option<&str>,
+    planner_id: Option<&str>,
+) -> Result<Value, String> {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return Err("sessionId is required".into());
+    }
+    let project_cwd = normalize_cwd(project_cwd);
+    if project_cwd.is_empty() {
+        return Err("cwd is required".into());
+    }
+
+    let path = codex_sessions::find_codex_session_file(session_id)
+        .ok_or_else(|| format!("Codex session {session_id} was not found under CODEX_HOME"))?;
+    let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+    let session = codex_sessions::parse_codex_session(&path, &metadata)
+        .ok_or_else(|| format!("Codex session {session_id} could not be read"))?;
+
+    let scope = codex_sessions::codex_provider_scope(&project_cwd)
+        .ok_or_else(|| "Could not resolve the Codex sessions folder for this project".to_string())?;
+    if scope.normalize(&session.cwd) != scope.match_key() {
+        return Err(
+            "That Codex session belongs to a different project folder than this board".into(),
+        );
+    }
+
+    core.attach_codex_session(session_id, &session.cwd, label, planner_id)
 }
 
 /// The label of the detached board window for one orchestration pane. The frontend reads the pane
@@ -810,5 +903,120 @@ mod tests {
             "invalid_playbooks"
         );
         assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod attach_codex_tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::sync::Mutex;
+
+    static ATTACH_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: &Path) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    fn codex_home(name: &str) -> PathBuf {
+        codex_sessions::reset_codex_session_file_cache();
+        let home = std::env::temp_dir().join(format!("alethe-attach-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("sessions")).expect("codex home");
+        home
+    }
+
+    fn write_session(codex_home: &Path, session_id: &str, cwd: &str) {
+        let dir = codex_home.join("sessions").join("2099").join("12").join("31");
+        fs::create_dir_all(&dir).expect("session dir");
+        let line = json!({
+            "type": "session_meta",
+            "payload": {
+                "id": session_id,
+                "cwd": cwd,
+                "originator": "codex-tui",
+                "source": "cli",
+                "timestamp": "2099-12-31T00:00:00.000Z"
+            }
+        });
+        let path = dir.join(format!("rollout-2099-12-31T00-00-00-{session_id}.jsonl"));
+        fs::write(path, format!("{line}\n")).expect("session file");
+    }
+
+    #[test]
+    fn attach_rejects_an_empty_session_id() {
+        let error = attach_codex_session(&Core::default(), "", "/tmp/project", None, None)
+            .expect_err("empty id");
+        assert_eq!(error, "sessionId is required");
+    }
+
+    #[test]
+    fn attach_rejects_an_empty_cwd() {
+        let session_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let error = attach_codex_session(&Core::default(), session_id, "  ", None, None)
+            .expect_err("empty cwd");
+        assert_eq!(error, "cwd is required");
+    }
+
+    #[test]
+    fn attach_rejects_a_missing_session() {
+        let _lock = ATTACH_ENV_LOCK.lock().expect("env lock");
+        let home = codex_home("missing");
+        let _codex_home = EnvGuard::set("CODEX_HOME", &home);
+
+        let session_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let cwd = home.to_string_lossy();
+        let error = attach_codex_session(&Core::default(), session_id, &cwd, None, None)
+            .expect_err("missing session");
+        assert!(
+            error.contains("was not found"),
+            "unexpected error: {error}"
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn attach_links_only_a_session_of_the_same_project() {
+        let _lock = ATTACH_ENV_LOCK.lock().expect("env lock");
+        let home = codex_home("project");
+        let _codex_home = EnvGuard::set("CODEX_HOME", &home);
+        let cwd = home.join("project").to_string_lossy().replace('\\', "/");
+        let other = home.join("other").to_string_lossy().replace('\\', "/");
+        let session_id = "cccccccc-dddd-eeee-ffff-000000000002";
+        write_session(&home, session_id, &cwd);
+
+        let core = Core::default();
+        let error = attach_codex_session(&core, session_id, &other, None, None)
+            .expect_err("other project");
+        assert!(
+            error.contains("different project folder"),
+            "unexpected error: {error}"
+        );
+
+        let snapshot = attach_codex_session(&core, session_id, &cwd, None, Some("planner-1"))
+            .expect("attach");
+        assert_eq!(snapshot["threadId"], json!(session_id));
+        assert_eq!(snapshot["cwd"], json!(cwd));
+        assert_eq!(snapshot["plannerId"], json!("planner-1"));
+        let _ = fs::remove_dir_all(&home);
     }
 }

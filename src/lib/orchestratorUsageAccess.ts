@@ -5,8 +5,7 @@ import { USAGE_PROVIDERS } from './usageProviders'
 
 /** The orchestrator warns and picks roles from the quota of these providers. */
 const ORCHESTRATOR_PROVIDERS = USAGE_PROVIDERS.filter(
-  (provider) =>
-    provider.id === 'claude' || provider.id === 'codex' || provider.id === 'grok',
+  (provider) => provider.id === 'claude' || provider.id === 'codex' || provider.id === 'grok',
 )
 
 /**

@@ -19,12 +19,25 @@ pub trait ShellHost: Send + Sync {
     /// Stops the shell and releases its PTY: Ctrl+C first, the whole process tree if it has not
     /// exited in time. Safe on a shell whose process already ended.
     fn stop(&self, pty_id: &str) -> Result<(), String>;
+    /// Whether the planner terminal `planner_id` is still around. The default assumes it is, so a
+    /// host that cannot tell never hands a shell to someone else.
+    fn planner_exists(&self, _planner_id: &str) -> bool {
+        true
+    }
+}
+
+/// A planner still exists while its PTY session or its saved scrollback is present. A sleeping
+/// terminal has no session and keeps the scrollback, so it still counts. `None` means that check
+/// failed: the planner is treated as present, and the shell does not change owner.
+pub fn planner_still_present(session: Option<bool>, scrollback: Option<bool>) -> bool {
+    session != Some(false) || scrollback != Some(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellOwnerKind {
     Planner,
     Worker,
+    App,
 }
 
 impl ShellOwnerKind {
@@ -32,6 +45,7 @@ impl ShellOwnerKind {
         match self {
             Self::Planner => "planner",
             Self::Worker => "worker",
+            Self::App => "app",
         }
     }
 
@@ -39,13 +53,13 @@ impl ShellOwnerKind {
         match value {
             "planner" => Some(Self::Planner),
             "worker" => Some(Self::Worker),
+            "app" => Some(Self::App),
             _ => None,
         }
     }
 }
 
-/// Who asked for this shell. Only planners can open one today; the kind is carried so a worker-owned
-/// shell needs no change here or on the board.
+/// Who asked for this shell. Planners open their own; the app opens the Hub under a fixed id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellOwner {
     pub kind: ShellOwnerKind,
@@ -56,6 +70,13 @@ impl ShellOwner {
     pub fn planner(id: impl Into<String>) -> Self {
         Self {
             kind: ShellOwnerKind::Planner,
+            id: id.into(),
+        }
+    }
+
+    pub fn app(id: impl Into<String>) -> Self {
+        Self {
+            kind: ShellOwnerKind::App,
             id: id.into(),
         }
     }
@@ -338,6 +359,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_planner_counts_as_present_and_a_failed_check_does_too() {
+        assert!(planner_still_present(Some(true), Some(false)));
+        assert!(
+            planner_still_present(Some(false), Some(true)),
+            "a sleeping planner keeps its scrollback"
+        );
+        assert!(!planner_still_present(Some(false), Some(false)));
+        assert!(planner_still_present(None, Some(false)));
+        assert!(planner_still_present(Some(false), None));
+    }
+
+    #[test]
     fn a_stopped_or_exited_shell_is_never_equivalent_even_with_the_same_command_and_cwd() {
         let mut stopped = sample();
         stopped.status = SHELL_STOPPED.into();
@@ -346,5 +379,16 @@ mod tests {
         let mut exited = sample();
         exited.status = SHELL_EXITED.into();
         assert!(!is_equivalent_running(&exited, "npm run dev", "C:\\app"));
+    }
+
+    #[test]
+    fn an_app_owner_is_saved_and_read_back() {
+        let mut shell = sample();
+        shell.owner = Some(ShellOwner::app("openagentlink-hub"));
+        let record = shell.record();
+        assert_eq!(record["owner"]["kind"], "app");
+        assert_eq!(record["owner"]["id"], "openagentlink-hub");
+        let restored = Shell::from_record(&record).expect("a shell");
+        assert_eq!(restored.owner, Some(ShellOwner::app("openagentlink-hub")));
     }
 }

@@ -30,7 +30,7 @@ import {
   contextShare,
   diffLineClass,
   formatElapsed,
-  formatTokens,
+  formatJobTokens,
   hostnameOf,
   pathOf,
   playbookChip,
@@ -121,8 +121,11 @@ function WorkerBody({
   onShortcut,
   t,
 }: WorkerBodyProps) {
+  const openAgentLinkEnabled = useProjectsStore(
+    (state) => state.preferences.enabledFeatures.openAgentLink,
+  )
   const share = contextShare(job)
-  const tokens = formatTokens(job.tokens?.total?.totalTokens)
+  const tokens = formatJobTokens(job)
   const elapsed = formatElapsed(job.seconds)
   const plan = job.plan.filter((step) => step.trim().length > 0)
   const report = job.summary.trim()
@@ -261,7 +264,7 @@ function WorkerBody({
             ) : (
               <p>{t('orchestrator.noReport')}</p>
             )}
-            {!job.native && (
+            {openAgentLinkEnabled && !job.native && (
               <OpenAgentLinkSection
                 key={job.id}
                 jobId={job.id}

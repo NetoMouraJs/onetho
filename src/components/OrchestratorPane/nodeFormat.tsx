@@ -24,10 +24,27 @@ export function formatTokens(total: number | undefined): string | null {
   return `${(total / 1000).toFixed(total < 10_000 ? 1 : 0)}k`
 }
 
+/**
+ * Tokens on the card. With a job limit, what the limit counts and the limit itself: the total also
+ * holds the cache reads, which are many times larger and do not count.
+ */
+export function formatJobTokens(
+  job: Pick<OrchestratorJob, 'tokens' | 'tokenSpend' | 'tokenLimit'>,
+): string | null {
+  if (job.tokenLimit === undefined) return formatTokens(job.tokens?.total?.totalTokens)
+  return `${formatTokens(job.tokenSpend) ?? '0'} / ${formatTokens(job.tokenLimit)}`
+}
+
+export function outcomeLabel(outcome: string, t: TFunction): string {
+  if (outcome === 'timeout') return t('orchestrator.outcomeTimeout')
+  if (outcome === 'token_limit') return t('orchestrator.outcomeTokenLimit')
+  return outcome
+}
+
 export { contextShare } from './contextShare'
 
 export function statusTitle(status: OrchestratorJob['status'], t: TFunction): string | undefined {
-  if (status === 'interrupted') return t('orchestrator.interruptedTitle')
+  if (status === 'interrupted' || status === 'attached') return t('orchestrator.interruptedTitle')
   if (status === 'blocked') return t('orchestrator.blockedTitle')
   return undefined
 }

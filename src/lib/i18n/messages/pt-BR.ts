@@ -78,6 +78,7 @@ export const ptBR: Record<MessageKey, string> = {
   'onboarding.featuresShowMore': 'Mostrar outros {count} módulos',
   'onboarding.featuresNoMatch': 'Nenhum módulo com esse nome.',
   'onboarding.openAiMemorySettings': 'Abrir configurações da Memória de IA',
+  'onboarding.openOpenAgentLinkSettings': 'Configurar o OpenAgentLink',
   'onboarding.featuresEnabledOf': '{enabled} de {total} ligados · muda depois em Preferências',
   'onboarding.goToApp': 'Ir para o app',
   'onboarding.footerNote': 'A configuração é local e pode ser alterada depois nas Preferências.',
@@ -562,6 +563,58 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.categoryAppearance': 'Aparência',
   'prefs.categoryAiMemory': 'Memória de IA',
   'prefs.categoryAiMemoryDesc': 'Verifique o status do serviço de memória e controle-o.',
+  'prefs.categoryOpenAgentLink': 'OpenAgentLink',
+  'prefs.categoryOpenAgentLinkDesc': 'Veja o estado do Hub e salve a configuração do perfil.',
+  'prefs.openAgentLink.title': 'Configuração',
+  'prefs.openAgentLink.description':
+    'Veja se o OpenAgentLink está pronto e salve o launcher, a pasta do Hub, a topologia e os papéis dos terminais.',
+  'prefs.openAgentLink.disabled':
+    'O OpenAgentLink está desativado. Ative o recurso para que os agentes possam usá-lo.',
+  'prefs.openAgentLink.enableInFeatures': 'Ativar em Recursos',
+  'prefs.openAgentLink.checking': 'Verificando…',
+  'prefs.openAgentLink.recheck': 'Verificar de novo',
+  'prefs.openAgentLink.version': 'Versão instalada {version}',
+  'prefs.openAgentLink.roles': 'Papéis do Hub: {roles}',
+  'prefs.openAgentLink.topology': 'Topologia',
+  'prefs.openAgentLink.topologyLocal': 'Local',
+  'prefs.openAgentLink.topologyLan': 'Rede',
+  'prefs.openAgentLink.topologyOff': 'Desligado',
+  'prefs.openAgentLink.launcher': 'Launcher',
+  'prefs.openAgentLink.stateRoot': 'Pasta de dados do Hub',
+  'prefs.openAgentLink.codexRole': 'Papel do Codex',
+  'prefs.openAgentLink.grokRole': 'Papel do Grok',
+  'prefs.openAgentLink.roleNone': 'Nenhum',
+  'prefs.openAgentLink.roleMaster': 'Master',
+  'prefs.openAgentLink.roleSlave': 'Slave',
+  'prefs.openAgentLink.save': 'Salvar',
+  'prefs.openAgentLink.invalidFile':
+    'Não é possível ler a configuração salva. Ao salvar, ela é substituída e uma cópia fica em openagentlink.json.bak.',
+  'prefs.openAgentLink.state.unsupported': 'O OpenAgentLink só é suportado no Windows.',
+  'prefs.openAgentLink.state.notConfigured': 'Não configurado',
+  'prefs.openAgentLink.state.off': 'Desligado',
+  'prefs.openAgentLink.state.invalidConfig': 'Configuração inválida',
+  'prefs.openAgentLink.state.launcherMissing': 'Launcher não encontrado',
+  'prefs.openAgentLink.state.contractMismatch': 'Contrato incompatível',
+  'prefs.openAgentLink.state.checkFailed': 'Não foi possível verificar o launcher',
+  'prefs.openAgentLink.state.hubStopped': 'Hub parado',
+  'prefs.openAgentLink.state.hubStale': 'O Hub fechou de forma inesperada',
+  'prefs.openAgentLink.state.ready': 'Pronto',
+  'prefs.openAgentLink.hubTitle': 'Hub',
+  'prefs.openAgentLink.hubStart': 'Ligar Hub',
+  'prefs.openAgentLink.hubStop': 'Parar Hub',
+  'prefs.openAgentLink.hubOpenTerminal': 'Abrir terminal',
+  'prefs.openAgentLink.hubAutoStart': 'Ligar com o Onetho',
+  'prefs.openAgentLink.hubExternal': 'Este Hub foi ligado fora do Onetho.',
+  'prefs.openAgentLink.hubStarting': 'Ligando o Hub…',
+  'prefs.openAgentLink.hubFailed': 'O terminal do Hub saiu.',
+  'prefs.openAgentLink.hubNoProject': 'Abra um projeto antes de abrir o terminal do Hub.',
+  'prefs.openAgentLink.hubReason.notConfigured': 'Configure o OpenAgentLink antes de ligar o Hub.',
+  'prefs.openAgentLink.hubReason.off':
+    'O OpenAgentLink está desligado, então o Hub não pode ser ligado.',
+  'prefs.openAgentLink.hubReason.stateRoot':
+    'Ligar está indisponível porque a pasta de dados do Hub não é a pasta padrão desta topologia.',
+  'prefs.openAgentLink.hubReason.alreadyRunning': 'O Hub já está em execução.',
+  'prefs.openAgentLink.hubReason.unsupported': 'O OpenAgentLink só é suportado no Windows.',
   'prefs.aiMemoryDisabled':
     'A Memória de IA está desativada. Ative o recurso para que os agentes possam usá-la.',
   'prefs.aiMemoryEnableInFeatures': 'Ativar em Recursos',
@@ -675,6 +728,7 @@ export const ptBR: Record<MessageKey, string> = {
   'features.mcp.keywords': 'mcp skills servidores ferramentas contexto',
   'features.playwright.keywords': 'playwright navegador automacao teste e2e',
   'features.orchestrator.keywords': 'orquestracao workers paralelo codex claude',
+  'features.openAgentLink.keywords': 'openagentlink oal hub salas respostas confirmação',
   'features.aiMemory.keywords': 'memoria longo prazo contexto compartilhada',
   'features.gsdSync.keywords': 'gsd sync opencode sessao filha planejamento watcher',
   'features.todos.title': 'Lista de tarefas',
@@ -717,6 +771,19 @@ export const ptBR: Record<MessageKey, string> = {
   'features.mcp.title': 'MCP e Skills',
   'features.mcp.description':
     'Inspecione e gerencie os servidores MCP e as skills de cada agente em um só painel.',
+  'features.openAgentLink.title': 'OpenAgentLink',
+  'features.openAgentLink.launchFailed':
+    'Não foi possível preparar o OpenAgentLink para este terminal.',
+  'features.openAgentLink.warnNotConfigured': 'Falta configurar.',
+  'features.openAgentLink.warnOff': 'O OpenAgentLink está desligado nas configurações.',
+  'features.openAgentLink.warnInvalid': 'A configuração do OpenAgentLink é inválida.',
+  'features.openAgentLink.warnLauncher': 'O launcher do OpenAgentLink não foi encontrado.',
+  'features.openAgentLink.warnContract': 'O OpenAgentLink instalado não corresponde a este app.',
+  'features.openAgentLink.warnCheck': 'Não foi possível verificar a configuração do OpenAgentLink.',
+  'features.openAgentLink.warnHub': 'O Hub do OpenAgentLink está parado.',
+  'features.openAgentLink.warnUnsupported': 'O OpenAgentLink só é suportado no Windows.',
+  'features.openAgentLink.description':
+    'Vincule jobs de orquestração a salas do OpenAgentLink e acompanhe as respostas.',
   'features.gsdSync.title': 'GSD Sync',
   'features.gsdSync.description':
     'Acompanha as sessões filhas isoladas que o OpenCode roda durante o planejamento e mostra a atividade delas ao vivo. Só aparece em projetos com um terminal OpenCode.',
@@ -932,6 +999,14 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationDefaultTimeout': 'Orçamento padrão por worker (segundos)',
   'prefs.orchestrationTimeoutHint':
     'Vale quando o planner não informa um orçamento. 0 deixa o worker rodar sem limite.',
+  'prefs.orchestrationJobTokenLimit': 'Limite de tokens por job',
+  'prefs.orchestrationJobTokenHint':
+    'Tokens contados: entrada fora da cache, criação de cache e saída. 0 significa sem limite. Um papel pode definir o seu.',
+  'prefs.orchestrationDayTokenLimit': 'Limite de tokens por dia',
+  'prefs.orchestrationDayTokenHint':
+    'Todos os workers juntos, no dia local. 0 significa sem limite. No limite, jobs e mensagens novos são recusados; o que já está na fila espera.',
+  'prefs.orchestrationTokenLimit': 'Tokens',
+  'prefs.orchestrationTokenLimitFor': 'Limite de tokens de {name}',
   'prefs.orchestrationWorkerPlugins': 'Plugins do Codex desligados nos workers',
   'prefs.orchestrationWorkerPluginsHint':
     'Um id de plugin por linha ou vírgula, como ecc@ecc. Os workers Codex começam sem os hooks e o contexto deles; seus próprios hooks e servidores MCP continuam.',
@@ -974,6 +1049,8 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationModelsFailed':
     'Não foi possível listar os modelos do Codex ({error}). Você ainda pode digitar o nome de um modelo.',
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
+  'prefs.orchestrationClaudeModelLatest': '{name} (mais recente)',
+  'prefs.orchestrationClaudeModelExtra': '{name} (mais recente, pode usar créditos extra)',
   'prefs.orchestrationCodexOnly': 'Só para workers Codex',
   'prefs.orchestrationCursorReadOnly':
     'Ligado por padrão: o modo Ask bloqueia gravações e shell. Desligue para um worker Cursor gravável explícito (--force; nunca --yolo por padrão).',
@@ -1729,6 +1806,52 @@ export const ptBR: Record<MessageKey, string> = {
     'Um papel de orquestração pode definir argumentos extra, variáveis de ambiente e instruções para os workers.',
   'whatsNew.fork.v010.note23':
     'No Windows, o resultado de um worker concluído mantém-se quando outro processo segura por instantes o ficheiro de histórico.',
+  'whatsNew.fork.v010.note24':
+    'Nova sessão e Nova tab oferecem agentes personalizados salvos no projeto, cada um com seu próprio comando e pasta. A engrenagem ao lado da lista permite editá-los.',
+  'whatsNew.fork.v010.note25':
+    'O Grok Build pode rodar como worker de orquestração, e o uso do plano aparece ao lado do Claude e do Codex.',
+  'whatsNew.fork.v010.note26':
+    'Terminais do Cursor e do Grok Build podem delegar trabalho a outros agentes, como o Claude e o Codex já podiam.',
+  'whatsNew.fork.v010.note27':
+    'Um papel de orquestração pode permitir que workers do Cursor e do Grok escrevam arquivos, e que workers do Cursor e do Claude usem ferramentas MCP. As duas opções vêm desligadas.',
+  'whatsNew.fork.v010.note28':
+    'Uma sessão existente do Codex pode ser anexada ao quadro de orquestração e continuar ali como um job.',
+  'whatsNew.fork.v010.note29':
+    'Os cartões de shell do quadro de orquestração abrem um terminal ao vivo, para usar os menus dele sem sair do quadro.',
+  'whatsNew.fork.v010.note30':
+    'Focar no orquestrador, nos terminais do Claude e do Codex, leva você a esse terminal no quadro.',
+  'whatsNew.fork.v010.note31':
+    'Piloto: vincule um job de orquestração a uma sala do OpenAgentLink para acompanhar perguntas e respostas no quadro.',
+  'whatsNew.fork.v010.note32':
+    'As ferramentas de orquestração agora começam com oc_ em vez de alethe_. Os nomes antigos continuam funcionando.',
+  'whatsNew.fork.v010.note33':
+    'O quadro de orquestração mostra só o trabalho do próprio projeto, e os cartões de subagentes concluídos podem ser removidos.',
+  'whatsNew.fork.v010.note34':
+    'Escape fecha a lista aberta antes do diálogo, e atalhos como Ctrl+T não são mais enviados também ao terminal.',
+  'whatsNew.fork.v010.note35':
+    'Os workers podem ter um limite de tokens por job, por papel e por dia, definido nas Preferências. No limite, eles param e avisam. Desligado por padrão.',
+  'whatsNew.fork.v010.note36':
+    'Um worker que precisa de uma decisão pergunta ao planner e espera. O quadro mostra a pergunta, com um campo para responder.',
+  'whatsNew.fork.v010.note37':
+    'O planner é avisado quando um de seus jobs termina ou fica bloqueado, sem precisar ficar verificando.',
+  'whatsNew.fork.v010.note38':
+    'Piloto: as mensagens para os workers podem passar por salas do OpenAgentLink, para sobreviver a um reinício e chegar durante o turno. Desligado por padrão.',
+  'whatsNew.fork.v010.note39':
+    'As Preferências têm uma página do OpenAgentLink que mostra se a configuração está pronta e pode iniciar e parar o Hub.',
+  'whatsNew.fork.v010.note40':
+    'Um planner pode parar os shells que abriu e não assume mais um que pertence a outro planner.',
+  'whatsNew.fork.v010.note41':
+    'Os papéis de orquestração oferecem os modelos Claude opus, sonnet, haiku e fable, e a lista do Grok mostra os modelos que o programa dele informa.',
+  'whatsNew.fork.v010.note42':
+    'As sessões do Claude abertas no Onetho podem ser retomadas depois que o aplicativo fecha.',
+  'whatsNew.fork.v010.note43':
+    'Os workers de revisão e de teste não têm mais as ferramentas do ai-memory, para que o trabalho deles seja independente.',
+  'whatsNew.fork.v010.note44':
+    'Uma mensagem enviada a um worker Grok ou Cursor ainda na fila não substitui mais a tarefa dele, e as respostas mantêm os acentos no Windows.',
+  'whatsNew.fork.v010.note45':
+    'O cartão de uso do Grok mostra seu plano e quanto dele você usou, e todos os provedores mostram carregamento e erros da mesma forma.',
+  'whatsNew.fork.v010.note46':
+    'Os terminais do Codex e do Grok com um papel do OpenAgentLink agora carregam as ferramentas dele no Windows.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',
@@ -2095,6 +2218,29 @@ export const ptBR: Record<MessageKey, string> = {
   'term.openAsOrchestrationSide': 'planner e canvas de agentes',
   'term.openAsOrchestrationDesc': 'Um planner comandando vários agentes.',
   'term.agentLabel': 'Agente',
+  'term.custom.new': 'Novo agente personalizado',
+  'term.custom.manage': 'Gerenciar agentes personalizados',
+  'term.custom.editTitle': 'Editar agente personalizado',
+  'term.custom.manageHint':
+    'Disponíveis só neste projeto. As alterações não afetam as abas já abertas.',
+  'term.custom.empty': 'Este projeto ainda não tem agentes personalizados.',
+  'term.custom.editNamed': 'Editar {name}',
+  'term.custom.duplicateNamed': 'Duplicar {name}',
+  'term.custom.deleteNamed': 'Excluir {name}',
+  'term.custom.confirmDelete': 'Excluir {name}?',
+  'term.custom.commandPlaceholder': 'claude --model opus',
+  'term.custom.opensSession': 'Abre como sessão do {agent}.',
+  'term.custom.runsAsTyped': 'Roda como foi escrito, sem sessão, orquestrador nem hooks.',
+  'term.custom.plainTextWarning':
+    'O comando é salvo em texto simples. Não coloque senhas, tokens ou chaves nele.',
+  'term.custom.promptWarning':
+    'Um prompt inicial no comando é enviado de novo sempre que a aba reinicia.',
+  'term.custom.folderHint': 'Deixe vazio para usar a pasta da janela.',
+  'term.custom.errorLabelEmpty': 'Dê um nome ao agente.',
+  'term.custom.errorLabelTooLong': 'Use no máximo {max} caracteres.',
+  'term.custom.errorCommandEmpty': 'Digite o comando a executar.',
+  'term.custom.errorCommandInvalid':
+    'Comando inválido. Não pode conter ; & | ` $ ( ) < > nem aspas sem fechar, e cada argumento pode ter até 256 caracteres.',
   'term.plannerLabel': 'Planner',
   'term.plannerSide': 'comanda os agentes',
   'term.plannerContext': 'Entra na orquestração em {project}',
@@ -2719,7 +2865,21 @@ export const ptBR: Record<MessageKey, string> = {
   'diff.error.binary': 'Arquivo binário não pode ser exibido como texto',
   'diff.error.tooLarge': 'Diff muito grande para exibir (> 2MB)',
   'diff.error.generic': 'Não foi possível carregar o diff',
+  'orchestrator.jobNotice.title': 'Atualização de worker',
+  'orchestrator.jobNotice.line': '{planner}: {id} {status}',
   'orchestrator.addPlannerTitle': 'Abrir outro terminal de agente para orquestrar',
+  'orchestrator.attachCodex.actionTitle': 'Anexar uma sessão Codex existente a este quadro',
+  'orchestrator.attachCodex.title': 'Anexar sessão Codex',
+  'orchestrator.attachCodex.hint':
+    'Liga uma sessão Codex ociosa deste projeto a um novo job no quadro. Nenhum turno começa até enviares um follow-up.',
+  'orchestrator.attachCodex.labelOptional': 'Rótulo do job (opcional)',
+  'orchestrator.attachCodex.labelPlaceholder': 'ex.: Continuar revisão',
+  'orchestrator.attachCodex.empty': 'Nenhuma sessão Codex encontrada para esta pasta do projeto.',
+  'orchestrator.attachCodex.attach': 'Anexar',
+  'orchestrator.attachCodex.attaching': 'A anexar…',
+  'orchestrator.attachCodex.attachedTitle': 'Sessão Codex anexada',
+  'orchestrator.attachCodex.attachedBody':
+    'O job {jobId} está pronto para continuar a sessão {sessionId}. Envia um follow-up no quadro ou via oc_send.',
   'orchestrator.title': 'Orquestração',
   'orchestrator.running': '{count} rodando',
   'orchestrator.queued': '{count} na fila',
@@ -2728,6 +2888,10 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.emptyBody':
     'Peça a um agente para delegar, e cada worker que a Alethe iniciar aparece aqui enquanto roda.',
   'orchestrator.tokensTitle': 'Tokens que este worker consumiu',
+  'orchestrator.dayTokens': 'dia {spent} / {limit}',
+  'orchestrator.dayTokensTitle': 'Os workers usaram {spent} de {limit} tokens hoje',
+  'orchestrator.outcomeTimeout': 'Parado no limite de tempo',
+  'orchestrator.outcomeTokenLimit': 'Parado no limite de tokens',
   'orchestrator.costTitle': 'Custo da sessão informado por este worker',
   'orchestrator.noPrice': 'sem preço',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens nesta sessão do planner',
@@ -2759,6 +2923,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.status.cancelled': 'cancelado',
   'orchestrator.status.released': 'liberado',
   'orchestrator.status.interrupted': 'interrompido',
+  'orchestrator.status.attached': 'anexado',
   'orchestrator.status.blocked': 'esperando você',
   'orchestrator.shellsEyebrow': 'shells',
   'orchestrator.shellsLabel': 'Shells',
@@ -2774,6 +2939,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.shell.openTerminal': 'Abrir terminal',
   'orchestrator.shell.remove': 'Remover',
   'orchestrator.shell.failed': 'O shell não respondeu',
+  'orchestrator.shellLiveActive': 'Terminal ao vivo neste cartão',
+  'orchestrator.shellLiveClose': 'Fechar terminal ao vivo',
   'orchestrator.shell.viewGone':
     'Este shell não está rodando. Inicie de novo pelo quadro de orquestração.',
   'orchestrator.shortcut.applyName': 'Aplicar',
@@ -2803,6 +2970,9 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.noPlanner': 'sem planner',
   'orchestrator.noPlannerTitle': 'Trabalho delegado de fora de um terminal de agente',
   'orchestrator.plannerTitle': '{label} · {agent}',
+  'orchestrator.disambiguatedPlanner': '{id} · {agent} · {label}',
+  'orchestrator.disambiguatedPlannerSameAgent': '{id} · {label}',
+  'orchestrator.unknownPlannerAgent': 'Agente desconhecido',
   'orchestrator.emptyPlanner': 'Este planner ainda não delegou nenhum trabalho.',
   'orchestrator.noWorkers': 'Nenhum worker sob este planner.',
   'orchestrator.agentTitle': 'Roda no {agent}',
@@ -2861,6 +3031,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.askIn': 'em {path}',
   'orchestrator.askHint':
     'Recusar deixa ele seguir por outro caminho. Abortar encerra o turno dele.',
+  'orchestrator.questionPlaceholder': 'Escreva a resposta',
+  'orchestrator.questionSend': 'Enviar resposta',
   'orchestrator.answerAccept': 'Aprovar uma vez',
   'orchestrator.answerAcceptTitle': 'Libera só isto; na próxima ele pergunta de novo',
   'orchestrator.answerSession': 'Aprovar pela sessão',
@@ -2891,8 +3063,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.oal.link': 'Vincular sala',
   'orchestrator.oal.room': 'ID da sala',
   'orchestrator.oal.questionId': 'ID da pergunta',
-  'orchestrator.oal.architect': 'ID do participante Arquiteto',
-  'orchestrator.oal.developer': 'ID do participante Desenvolvedor',
+  'orchestrator.oal.master': 'ID do participante Master',
+  'orchestrator.oal.slave': 'ID do participante Slave',
   'orchestrator.oal.question': 'Pergunta',
   'orchestrator.oal.sender': 'De',
   'orchestrator.oal.replies': 'Respostas',
@@ -2995,6 +3167,8 @@ export const ptBR: Record<MessageKey, string> = {
   'ui.terminal.orchestrationStartFailedBody':
     'O Claude não voltou com as ferramentas do orquestrador.',
   'ui.terminal.openOrchestration': 'Abrir orquestração',
+  'ui.terminal.focusOrchestrator': 'Focar no orquestrador',
+  'ui.terminal.linkOrchestrator': 'Ligar ao orquestrador',
   'ui.terminal.orchestrationRestartTitle': 'Reiniciar o Claude para a orquestração?',
   'ui.terminal.orchestrationRestartBody':
     'Esta conversa foi iniciada sem as ferramentas do orquestrador. O Claude reinicia na mesma conversa para recebê-las, e a orquestração de agentes fica ligada para os próximos terminais Claude e Codex.',

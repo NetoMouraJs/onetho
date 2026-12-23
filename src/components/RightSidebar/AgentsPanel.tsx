@@ -37,6 +37,7 @@ import {
   type OrchestratorDecision,
   type OrchestratorJob,
   type OrchestratorJobStatus,
+  orchestratorReply,
   orchestratorRestart,
 } from '../../lib/tauri/orchestrator'
 import { sidebarTerminalDisplayName } from '../../lib/terminalFactory'
@@ -58,7 +59,11 @@ import { AgentsSettingsModal } from './AgentsSettingsModal'
 
 const LIVE_STATUSES: ReadonlySet<OrchestratorJobStatus> = new Set(['queued', 'running', 'blocked'])
 
-const TIMELESS_STATUSES: ReadonlySet<OrchestratorJobStatus> = new Set(['interrupted', 'queued'])
+const TIMELESS_STATUSES: ReadonlySet<OrchestratorJobStatus> = new Set([
+  'interrupted',
+  'attached',
+  'queued',
+])
 
 function jobTitle(job: OrchestratorJob): string {
   const firstLine = job.spec
@@ -430,6 +435,38 @@ type AgentJobRowProps = {
   onOpenBoard: (() => void) | null
 }
 
+type QuestionReplyProps = {
+  question: string
+  sending: boolean
+  onSend: (text: string) => void
+}
+
+function QuestionReply({ question, sending, onSend }: QuestionReplyProps) {
+  const t = useT()
+  const [reply, setReply] = useState('')
+  const text = reply.trim()
+  return (
+    <div className={styles.ask}>
+      <span className={styles.askWhat}>{question}</span>
+      <textarea
+        className={styles.askReply}
+        value={reply}
+        disabled={sending}
+        placeholder={t('orchestrator.questionPlaceholder')}
+        onChange={(event) => setReply(event.target.value)}
+      />
+      <button
+        type="button"
+        className={styles.answerButton}
+        disabled={sending || text.length === 0}
+        onClick={() => onSend(text)}
+      >
+        {t('orchestrator.questionSend')}
+      </button>
+    </div>
+  )
+}
+
 function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
   const t = useT()
   const pushToast = useUiStore((s) => s.pushToast)
@@ -448,7 +485,9 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
   const canStop = live && !job.native
   const canRestart = !live && !job.native
   const restartLabel =
-    job.status === 'interrupted' ? t('agentsPanel.resume') : t('orchestrator.menuRestart')
+    job.status === 'interrupted' || job.status === 'attached'
+      ? t('agentsPanel.resume')
+      : t('orchestrator.menuRestart')
 
   const run = async (action: () => Promise<unknown>, failure: string) => {
     setActing(true)
@@ -562,7 +601,19 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
             </span>
           )}
         </div>
-        {ask ? (
+        {ask?.kind === 'question' ? (
+          <QuestionReply
+            key={ask.questionId}
+            question={ask.question}
+            sending={acting}
+            onSend={(text) =>
+              void run(
+                () => orchestratorReply(job.id, ask.questionId, text),
+                t('orchestrator.answerFailed'),
+              )
+            }
+          />
+        ) : ask ? (
           <div className={styles.ask}>
             <span className={styles.askWhat}>
               {t(

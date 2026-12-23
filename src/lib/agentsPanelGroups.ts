@@ -34,6 +34,7 @@ const STATUS_ORDER: Record<OrchestratorJobStatus, number> = {
   running: 1,
   queued: 2,
   interrupted: 3,
+  attached: 3,
   failed: 4,
   done: 5,
   cancelled: 6,

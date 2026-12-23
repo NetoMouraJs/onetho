@@ -400,7 +400,19 @@ describe('boardPlannerIds', () => {
   })
 
   it('has no preference for a board that is not grouped with a terminal', () => {
-    expect(boardPlannerIds({ ...project, paneGroups: [] } as Project, 'board')).toEqual([])
-    expect(boardPlannerIds(undefined, 'board')).toEqual([])
+    expect(boardPlannerIds({ ...project, paneGroups: [] }, 'board')).toBeNull()
+    expect(boardPlannerIds(undefined, 'board')).toBeNull()
+  })
+
+  it('distinguishes a grouped terminal that has no PTY yet', () => {
+    const grouped = {
+      ...project,
+      terminals: project.terminals.map((terminal) =>
+        terminal.id === 'zulu'
+          ? { ...terminal, tabs: terminal.tabs.map((tab) => ({ ...tab, ptyId: null })) }
+          : terminal,
+      ),
+    }
+    expect(boardPlannerIds(grouped, 'board')).toEqual([])
   })
 })

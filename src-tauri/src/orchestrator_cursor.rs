@@ -115,7 +115,11 @@ impl Core {
         );
     }
 
-    pub(super) fn send_cursor(&self, job_id: &str, message: String) -> Result<Value, String> {
+    pub(super) fn send_cursor(
+        &self,
+        job_id: &str,
+        message: super::InboxItem,
+    ) -> Result<Value, String> {
         let response = {
             let mut inner = guard(&self.inner);
             let job = inner
@@ -269,6 +273,60 @@ mod tests {
         }
         let snapshot = core.snapshot().to_string();
         assert!(!snapshot.contains("CURSOR_TEAM"), "{snapshot}");
+    }
+
+    /// What the program was given: a file on Windows, the command itself elsewhere.
+    fn launched(run: &CursorRun) -> String {
+        if cfg!(windows) {
+            fs::read_to_string(run.dir().join("launch.json")).unwrap()
+        } else {
+            run.command.clone()
+        }
+    }
+
+    #[test]
+    fn messages_for_a_queued_cursor_worker_follow_its_task() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::cursor_headless(PathBuf::from("fake-cursor.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{ "name": "review", "agent": "cursor", "readOnly": true }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({
+                "tasks": ["Fill the slot", "Read the manual"],
+                "role": "review",
+                "cwd": std::env::temp_dir()
+            }),
+        )
+        .unwrap();
+        for (message, waiting) in [("First note", 1), ("Second note", 2)] {
+            let sent = json!({ "jobId": "job-02", "message": message });
+            let sent = call(&core, None, "oc_send", sent).unwrap();
+            assert_eq!(sent["waiting"], waiting);
+        }
+        complete(&core, "job-01", &shell(&core, "job-01"), "slot free");
+
+        let texts = ["Read the manual", "First note", "Second note"];
+        for (turn, expected) in texts.into_iter().enumerate() {
+            let run = shell(&core, "job-02");
+            let given = launched(&run);
+            for text in texts {
+                assert_eq!(given.contains(text), text == expected, "{turn}: {given}");
+            }
+            let session = (turn > 0).then_some("cursor-session");
+            assert_eq!(run.previous_session.as_deref(), session);
+            complete(&core, "job-02", &run, "done");
+        }
+        assert_eq!(core.counts(), (0, 0));
     }
 
     #[test]
@@ -581,6 +639,144 @@ mod tests {
         assert_eq!(checked["deliveries"][0]["outcome"], "timeout");
         assert_eq!(core.counts(), (0, 0));
         assert!(guard(&host.stopped).contains(&pty_id("job-01", run.serial)));
+    }
+
+    #[cfg(windows)]
+    fn cursor_launch(run: &CursorRun) -> Value {
+        serde_json::from_str(&fs::read_to_string(run.dir().join("launch.json")).unwrap()).unwrap()
+    }
+
+    fn assert_cursor_memory_env(run: &CursorRun, role: &str) {
+        #[cfg(windows)]
+        {
+            let launch = cursor_launch(run);
+            let env = &launch["env"];
+            assert_eq!(env["AI_MEMORY_HOOK_INJECT"], "none", "{env}");
+            assert_eq!(env["AI_MEMORY_AUTO_HANDOFF"], "off", "{env}");
+            assert_eq!(env["AI_MEMORY_SESSION_ROLE"], role, "{env}");
+            assert_eq!(env["AI_MEMORY_SESSION_LABEL"], "job-01", "{env}");
+        }
+        #[cfg(not(windows))]
+        {
+            let role_pair = format!("AI_MEMORY_SESSION_ROLE={role}");
+            for pair in [
+                "AI_MEMORY_HOOK_INJECT=none",
+                "AI_MEMORY_AUTO_HANDOFF=off",
+                role_pair.as_str(),
+                "AI_MEMORY_SESSION_LABEL=job-01",
+            ] {
+                assert!(run.command.contains(pair), "{}", run.command);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn cursor_deny(run: &CursorRun) -> Vec<String> {
+        let launch = cursor_launch(run);
+        let config: Value = serde_json::from_str(
+            &fs::read_to_string(
+                PathBuf::from(launch["configDir"].as_str().unwrap()).join("cli-config.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        config["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn a_cursor_worker_gets_the_ai_memory_variables_on_the_first_turn_and_the_next() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::cursor_headless(PathBuf::from("fake-cursor.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "plan-tester",
+                    "agent": "cursor",
+                    "readOnly": true,
+                    "allowMcp": true,
+                    "env": { "CURSOR_TEAM": "docs" }
+                }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Test"], "role": "plan-tester", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+
+        let first = shell(&core, "job-01");
+        assert_cursor_memory_env(&first, "qa");
+        #[cfg(windows)]
+        {
+            let launch = cursor_launch(&first);
+            assert_eq!(launch["env"]["CURSOR_TEAM"], "docs", "{}", launch["env"]);
+            let deny = cursor_deny(&first);
+            assert!(deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"), "{deny:?}");
+        }
+
+        complete(&core, "job-01", &first, "tested");
+        call(
+            &core,
+            None,
+            "oc_send",
+            json!({ "jobId": "job-01", "message": "Again" }),
+        )
+        .unwrap();
+        let second = shell(&core, "job-01");
+        assert_ne!(second.serial, first.serial);
+        assert_cursor_memory_env(&second, "qa");
+        #[cfg(windows)]
+        {
+            let deny = cursor_deny(&second);
+            assert!(deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"), "{deny:?}");
+        }
+    }
+
+    #[test]
+    fn a_cursor_coder_keeps_todays_deny_rules_and_is_recorded_as_builder() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::cursor_headless(PathBuf::from("fake-cursor.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "coder",
+                    "agent": "cursor",
+                    "readOnly": true,
+                    "allowMcp": true
+                }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Write"], "role": "coder", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+        let run = shell(&core, "job-01");
+        assert_cursor_memory_env(&run, "builder");
+        #[cfg(windows)]
+        {
+            // Compared with today's rules: the user's own Cursor file may already deny these.
+            let today = per_turn::cursor_permission_config(true, true, false).unwrap();
+            assert_eq!(json!(cursor_deny(&run)), today["permissions"]["deny"]);
+        }
     }
 
     #[test]

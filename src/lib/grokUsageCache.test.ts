@@ -24,7 +24,8 @@ beforeEach(() => {
   resetGrokUsageThrottle()
   invoke.mockReset()
   invoke.mockResolvedValue(reading)
-  useUiStore.setState({ grokUsage: null, grokUsageLoading: false, grokUsageRetryAt: null })
+  useUiStore.setState({ grokUsage: null })
+  useUiStore.getState().setUsageStatus('grok', { error: null, loading: false, retryAt: null })
 })
 
 describe('grok usage cache', () => {

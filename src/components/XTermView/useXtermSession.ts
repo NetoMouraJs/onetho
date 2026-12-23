@@ -43,8 +43,10 @@ import {
   onCodexSessionAdopted,
 } from '../../lib/codexSessionTracking'
 import { getLocale, translate } from '../../lib/i18n'
+import { openAgentLinkTerminalArgs } from '../../lib/openAgentLinkLaunch'
 import { isOrchestratorShellPty } from '../../lib/orchestratorShells'
 import { isWindows } from '../../lib/platform'
+import { resolveCustomLaunchTarget } from '../../lib/projectCustomAgents'
 import { ptyLaunchTarget } from '../../lib/ptyLaunchTarget'
 import { usePtyPanelVisible } from '../../lib/ptyVisibility'
 import { router9ArgsFor, router9EnvFor, router9KeyEnvFor } from '../../lib/router9'
@@ -55,7 +57,13 @@ import {
   registerSessionClaim,
   releaseSessionClaim,
 } from '../../lib/sessionDiscovery'
-import { buildAgentLaunch } from '../../lib/sessionLaunch'
+import {
+  buildAgentLaunch,
+  buildCustomAgentLaunch,
+  forksSession,
+  hasSessionArgs,
+  stripSessionArgs,
+} from '../../lib/sessionLaunch'
 import {
   peekSession,
   removeSession,
@@ -100,6 +108,7 @@ import {
   type AgentRuntimeProfile,
   type AgentType,
   isShellAgentType,
+  type TabCustomLaunch,
   type Theme,
 } from '../../lib/types'
 import { wslTargetFor } from '../../lib/wsl'
@@ -179,6 +188,7 @@ export function useXtermSession(params: {
   command?: AgentType | null
   cwd?: string | null
   extraArgs?: string[]
+  customLaunch?: TabCustomLaunch
   runAsAdmin?: boolean
   initialInput?: string
   sessionId?: string
@@ -228,6 +238,7 @@ export function useXtermSession(params: {
     command,
     cwd,
     extraArgs,
+    customLaunch,
     runAsAdmin,
     initialInput,
     sessionId,
@@ -715,6 +726,8 @@ export function useXtermSession(params: {
 
     terminal.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true
+      // App shortcuts run first, from window listeners that cancel the keys they handle.
+      if (event.defaultPrevented) return false
       // xterm.js sends a bare \r for Shift+Enter, so it submitted instead of
       // adding a line. ESC+CR is what Claude Code's /terminal-setup binds: both
       // Claude Code and Codex read it as a newline, and line editors ignore it.
@@ -1307,8 +1320,21 @@ export function useXtermSession(params: {
           cwd,
           useProjectsStore.getState().preferences.enabledFeatures.wsl,
         )
+        const customTarget = await resolveCustomLaunchTarget(
+          command ?? 'shell',
+          customLaunch,
+          (name) => (wslTarget ? findWslCli(wslTarget.distro, name) : findCliLauncher(name)),
+          Boolean(wslTarget),
+        )
         // A plain WSL tab is a shell there too: the backend opens the distro's login shell.
-        if (command && !isShellAgentType(command) && wslTarget) {
+        if (customTarget) {
+          if (!customTarget.found) {
+            setCommandNotFound(customTarget.command)
+            useTerminalsStore.getState().setStatus(ptyId, 'offline')
+            return
+          }
+          launcherOverride = customTarget.launcherOverride
+        } else if (command && !isShellAgentType(command) && wslTarget) {
           const auto = await findWslCli(
             wslTarget.distro,
             resolveAgentCliCommand(command) ?? command,
@@ -1366,6 +1392,7 @@ export function useXtermSession(params: {
         let resumeId = trustSessionId
           ? (sessionId ?? savedConversationId)
           : (savedConversationId ?? sessionId)
+        const previousSessionId = resumeId
         // Retry an unavailable resumed conversation with a fresh session.
 
         if (forceFreshRef.current) {
@@ -1428,14 +1455,31 @@ export function useXtermSession(params: {
           if (disposed) return
         }
 
+        // A custom tab's first launch honors the session arguments the user typed. Once it had a
+        // conversation, losing it starts a fresh one instead of repeating them.
+        const lostSession = forceFreshRef.current || Boolean(previousSessionId && !resumeId)
+        const tabArgs =
+          customLaunch && command && lostSession
+            ? stripSessionArgs(command, extraArgs ?? [])
+            : (extraArgs ?? [])
+        const opensTypedSession = Boolean(
+          customLaunch && command && !resumeId && hasSessionArgs(command, tabArgs),
+        )
+
         // Cursor keeps its chats in an opaque store, so there is nothing to scan for afterwards:
         // the pane asks the CLI for a chat up front and holds that ID for every later relaunch.
-        if (command === 'cursor' && !resumeId && cwd) {
+        if (command === 'cursor' && !resumeId && cwd && !opensTypedSession) {
           resumeId = (await createCursorChat(cwd).catch(() => undefined)) || undefined
           if (disposed) return
         }
 
-        if (command === 'opencode' && !resumeId && cwd && !forceFreshRef.current) {
+        if (
+          command === 'opencode' &&
+          !resumeId &&
+          cwd &&
+          !forceFreshRef.current &&
+          !opensTypedSession
+        ) {
           try {
             const sessions = await snapshotOpenCodeSessions(cwd)
 
@@ -1455,13 +1499,13 @@ export function useXtermSession(params: {
           ? preparePtyRuntimeLaunch(
               command,
               runtimeProfile,
-              [...customDefaultArgs, ...(extraArgs ?? [])],
+              [...customDefaultArgs, ...tabArgs],
               env,
               {
                 claudeFullscreen: useProjectsStore.getState().preferences.claudeFullscreen,
               },
             )
-          : { args: extraArgs ?? [], env }
+          : { args: tabArgs, env }
 
         // Read at spawn time rather than through a selector: the PTY environment is fixed when the
         // process starts, so turning 9router off only ever affects terminals opened afterwards.
@@ -1548,6 +1592,9 @@ export function useXtermSession(params: {
           if (disposed) return
         }
 
+        const openAgentLinkArgs = wslTarget ? [] : await openAgentLinkTerminalArgs(command, cwd)
+        if (disposed) return
+
         const { preferences } = useProjectsStore.getState()
         if (
           command === 'opencode' &&
@@ -1573,8 +1620,9 @@ export function useXtermSession(params: {
               : [...preparedRuntime.args, '--approve-mcps']
             : preparedRuntime.args
 
+        const buildLaunch = customLaunch ? buildCustomAgentLaunch : buildAgentLaunch
         const launch = command
-          ? buildAgentLaunch(
+          ? buildLaunch(
               command,
               cursorLaunchArgs,
               resumeId,
@@ -1584,7 +1632,7 @@ export function useXtermSession(params: {
             )
           : { args: cursorLaunchArgs, sessionId: undefined, createdSession: false }
         // Codex's `-c` overrides are root options, so they go before any subcommand (`resume`).
-        const launchArgs = [...aiMemoryArgs, ...launch.args, ...router9Args]
+        const launchArgs = [...aiMemoryArgs, ...openAgentLinkArgs, ...launch.args, ...router9Args]
         const spawnArgs = launchArgs.length > 0 ? launchArgs : undefined
         attachedSessionId = launch.sessionId
         if (command && command !== 'shell') {
@@ -1608,8 +1656,10 @@ export function useXtermSession(params: {
 
         // Claude reports identity through its hooks and Codex through the session watcher.
         // Shared-directory timestamps cannot tell which pane created or resumed a conversation.
+        // A typed `--continue` creates no conversation, so any new one belongs to another pane.
+        const mayCreateSession = !opensTypedSession || forksSession(tabArgs)
         const discoveredSessionsBeforePromise =
-          cwd && !launch.sessionId
+          cwd && !launch.sessionId && mayCreateSession
             ? command === 'antigravity'
               ? snapshotAntigravitySessions(cwd).catch(() => [])
               : command === 'opencode'
@@ -1635,10 +1685,11 @@ export function useXtermSession(params: {
             cols: terminal.cols,
             rows: terminal.rows,
             id: ptyId,
-            command: command ? resolveAgentCliCommand(command) : undefined,
+            command:
+              customTarget?.command ?? (command ? resolveAgentCliCommand(command) : undefined),
             cwd: cwd ?? undefined,
             extraArgs: spawnArgs,
-            runAsAdmin: !command && runAsAdmin,
+            runAsAdmin: !command && !customTarget && runAsAdmin,
             launcherOverride,
             env: launchEnv,
             router9KeyEnv: router9KeyEnv.length > 0 ? router9KeyEnv : undefined,

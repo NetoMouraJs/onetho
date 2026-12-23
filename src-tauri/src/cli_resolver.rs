@@ -3,7 +3,7 @@ use portable_pty::CommandBuilder;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -985,9 +985,84 @@ fn is_valid_model_id(id: &str) -> bool {
     true
 }
 
+/// Model ids from `grok models` stdout. Only `*` / `-` list rows count; the CLI `default`
+/// entry is omitted because the role already offers the CLI default.
+fn parse_grok_model_ids(stdout: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim_start_matches(' ');
+        let rest = if let Some(rest) = trimmed.strip_prefix("* ") {
+            rest
+        } else if let Some(rest) = trimmed.strip_prefix("- ") {
+            rest
+        } else {
+            continue;
+        };
+        let Some(id) = rest.split_whitespace().next() else {
+            continue;
+        };
+        if id == "default" || !is_valid_model_id(id) {
+            continue;
+        }
+        ids.push(id.to_string());
+    }
+    ids
+}
+
+fn claude_model_aliases() -> Vec<ModelOption> {
+    [
+        ("opus", "Opus (Anthropic)"),
+        ("sonnet", "Sonnet (Anthropic)"),
+        ("haiku", "Haiku (Anthropic)"),
+        ("fable", "Fable (Anthropic)"),
+    ]
+    .into_iter()
+    .map(|(id, label)| ModelOption {
+        id: id.into(),
+        label: label.into(),
+    })
+    .collect()
+}
+
+/// Same program the Grok worker starts: `agent-host` in the Grok bin folder, then `grok`.
+pub(crate) fn find_grok_program() -> Option<PathBuf> {
+    grok_program_in_order(crate::orchestrator_core::find_grok_worker_program(), || {
+        find_windows_cli_launcher("grok")
+    })
+}
+
+fn grok_program_in_order(
+    worker_program: Option<PathBuf>,
+    grok_command: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    worker_program.or_else(grok_command)
+}
+
+/// The Cursor model list must not run a launcher the Grok installer rewrote.
+/// A `.cmd` or `.bat` is also refused when its `.ps1` sibling was rewritten.
+fn cursor_launcher_starts_grok(launcher: &Path) -> bool {
+    if crate::orchestrator_core::reject_redirected_cursor_launcher(launcher).is_err() {
+        return true;
+    }
+    let Some(ext) = launcher.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    if !ext.eq_ignore_ascii_case("cmd") && !ext.eq_ignore_ascii_case("bat") {
+        return false;
+    }
+    crate::orchestrator_core::reject_redirected_cursor_launcher(&launcher.with_extension("ps1"))
+        .is_err()
+}
+
 fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, String> {
     let mut models = Vec::new();
     let provider_lower = provider.to_lowercase();
+
+    // `claude models` is not a CLI command. `--model` takes these aliases, which
+    // always point at the current release, so discovery does not look up the binary.
+    if provider_lower == "claude" {
+        return Ok(claude_model_aliases());
+    }
 
     let cmd_name = match provider_lower.as_str() {
         "antigravity" | "agy" => "agy",
@@ -996,9 +1071,13 @@ fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, 
         other => other,
     };
 
-    let bin_path = find_windows_cli_launcher(cmd_name)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|| cmd_name.to_string());
+    let bin_path = if provider_lower == "grok" {
+        find_grok_program()
+    } else {
+        find_windows_cli_launcher(cmd_name)
+    }
+    .map(|p| p.to_string_lossy().to_string())
+    .unwrap_or_else(|| cmd_name.to_string());
 
     match provider_lower.as_str() {
         "antigravity" | "agy" => {
@@ -1041,6 +1120,10 @@ fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, 
         // `cursor-agent models` lists what the signed-in account can actually reach, which is the
         // only reliable source: Cursor's line-up changes per plan and over time.
         "cursor" | "cursor-agent" => {
+            let launcher = Path::new(&bin_path);
+            if launcher.is_file() && cursor_launcher_starts_grok(launcher) {
+                return Ok(models);
+            }
             if let Some(output) = list_models_output(&bin_path) {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 for line in stdout.lines() {
@@ -1076,43 +1159,6 @@ fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, 
                         });
                     }
                 }
-            }
-        }
-        "claude" => {
-            if let Some(output) = list_models_output(&bin_path) {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                for line in stdout.lines() {
-                    let trimmed = line.trim();
-                    let id = trimmed
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or(trimmed)
-                        .to_string();
-                    if is_valid_model_id(&id) {
-                        models.push(ModelOption {
-                            label: format!("{id} (Claude CLI)"),
-                            id,
-                        });
-                    }
-                }
-            }
-            if models.is_empty() {
-                models.push(ModelOption {
-                    id: "claude-3-7-sonnet".into(),
-                    label: "Claude 3.7 Sonnet (Anthropic)".into(),
-                });
-                models.push(ModelOption {
-                    id: "claude-3-5-sonnet".into(),
-                    label: "Claude 3.5 Sonnet (Anthropic)".into(),
-                });
-                models.push(ModelOption {
-                    id: "claude-3-5-haiku".into(),
-                    label: "Claude 3.5 Haiku (Anthropic)".into(),
-                });
-                models.push(ModelOption {
-                    id: "claude-3-opus".into(),
-                    label: "Claude 3 Opus (Anthropic)".into(),
-                });
             }
         }
         "codex" => {
@@ -1213,19 +1259,11 @@ fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, 
         "grok" => {
             if let Some(output) = list_models_output(&bin_path) {
                 let stdout = String::from_utf8_lossy(&output.stdout);
-                for line in stdout.lines() {
-                    let trimmed = line.trim();
-                    let id = trimmed
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or(trimmed)
-                        .to_string();
-                    if is_valid_model_id(&id) {
-                        models.push(ModelOption {
-                            label: format!("{id} (Grok Build)"),
-                            id,
-                        });
-                    }
+                for id in parse_grok_model_ids(&stdout) {
+                    models.push(ModelOption {
+                        label: format!("{id} (Grok Build)"),
+                        id,
+                    });
                 }
             }
         }
@@ -1383,6 +1421,69 @@ mod tests {
     }
 
     #[test]
+    fn claude_models_are_the_cli_aliases_in_order() {
+        let models = discover_provider_models_inner("claude".into()).unwrap();
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["opus", "sonnet", "haiku", "fable"]);
+    }
+
+    fn cursor_launcher_fixture(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "onetho-cursor-models-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    const REDIRECTED_CURSOR_LAUNCHER: &str =
+        "# cursor-agent-host-switch\n$exe = 'C:\\Users\\x\\.grok\\bin\\agent-host.exe'\n& $exe @args\n";
+    const NORMAL_CURSOR_LAUNCHER: &str = "@echo off\r\necho cursor-agent\r\n";
+
+    #[test]
+    fn empty_grok_bin_falls_through_to_the_grok_command() {
+        let grok_command = PathBuf::from("grok");
+        assert_eq!(
+            grok_program_in_order(None, || Some(grok_command.clone())),
+            Some(grok_command)
+        );
+    }
+
+    #[test]
+    fn redirected_cursor_cmd_is_refused_for_the_model_list() {
+        let dir = cursor_launcher_fixture("cmd-redirect");
+        let cmd = dir.join("cursor-agent.cmd");
+        std::fs::write(&cmd, REDIRECTED_CURSOR_LAUNCHER).unwrap();
+        std::fs::write(dir.join("cursor-agent.ps1"), NORMAL_CURSOR_LAUNCHER).unwrap();
+        assert!(cursor_launcher_starts_grok(&cmd));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normal_cursor_cmd_with_redirected_ps1_is_refused_for_the_model_list() {
+        let dir = cursor_launcher_fixture("ps1-redirect");
+        let cmd = dir.join("cursor-agent.cmd");
+        std::fs::write(&cmd, NORMAL_CURSOR_LAUNCHER).unwrap();
+        std::fs::write(dir.join("cursor-agent.ps1"), REDIRECTED_CURSOR_LAUNCHER).unwrap();
+        assert!(cursor_launcher_starts_grok(&cmd));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normal_cursor_cmd_and_ps1_are_accepted_for_the_model_list() {
+        let dir = cursor_launcher_fixture("normal");
+        let cmd = dir.join("cursor-agent.cmd");
+        std::fs::write(&cmd, NORMAL_CURSOR_LAUNCHER).unwrap();
+        std::fs::write(dir.join("cursor-agent.ps1"), NORMAL_CURSOR_LAUNCHER).unwrap();
+        assert!(!cursor_launcher_starts_grok(&cmd));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn accepts_model_ids_and_rejects_cli_prose() {
         for id in ["claude-sonnet-4-5", "gpt-5", "o3-mini", "model-error-free"] {
             assert!(is_valid_model_id(id), "expected valid model id: {id}");
@@ -1405,6 +1506,44 @@ mod tests {
         ] {
             assert!(!is_valid_model_id(id), "expected invalid model id: {id}");
         }
+    }
+
+    #[test]
+    fn grok_models_stdout_lists_cli_ids_and_skips_default() {
+        let stdout = "\
+You are logged in with cursor.com.
+
+Default model: default
+
+Available models:
+  * default (default)
+  - grok-4.7
+  - grok-4.6
+  - composer-2.5
+";
+        assert_eq!(
+            parse_grok_model_ids(stdout),
+            ["grok-4.7", "grok-4.6", "composer-2.5"]
+        );
+    }
+
+    #[test]
+    fn grok_models_stdout_keeps_a_real_model_marked_with_star() {
+        let stdout = "\
+Available models:
+  * grok-4.7
+  - grok-4.6
+";
+        assert_eq!(parse_grok_model_ids(stdout), ["grok-4.7", "grok-4.6"]);
+    }
+
+    #[test]
+    fn grok_models_stdout_without_a_list_returns_no_ids() {
+        let stdout = "\
+You are not logged in.
+Please run grok login.
+";
+        assert!(parse_grok_model_ids(stdout).is_empty());
     }
 
     #[test]

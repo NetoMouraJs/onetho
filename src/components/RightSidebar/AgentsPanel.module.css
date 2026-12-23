@@ -498,6 +498,25 @@
   font-size: 10px;
 }
 
+.askReply {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  resize: vertical;
+  padding: 4px 6px;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--fg);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.askReply:disabled {
+  opacity: 0.45;
+}
+
 .actions {
   display: flex;
   align-items: center;

@@ -257,7 +257,7 @@ pub async fn create_hud(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
     let builder = WebviewWindowBuilder::new(&app, HUD_LABEL, WebviewUrl::App("index.html".into()))
-        .title("Alethe voice")
+        .title(format!("{} voice", crate::brand::NAME))
         .inner_size(HUD_WIDTH, HUD_HEIGHT)
         .resizable(false)
         .decorations(false)

@@ -14,6 +14,7 @@ import {
   Puzzle,
   Route,
   Search,
+  Share2,
   ShieldCheck,
   TerminalSquare,
   UserRound,
@@ -38,6 +39,7 @@ import { ContributedSettings } from './preferences/ContributedSettings'
 import { FeaturesPage } from './preferences/FeaturesPage'
 import { IntegrationsPage } from './preferences/IntegrationsPage'
 import { MultiagentPage } from './preferences/MultiagentPage'
+import { OpenAgentLinkPage } from './preferences/OpenAgentLinkPage'
 import { OrchestrationPage } from './preferences/OrchestrationPage'
 import { OrganizationPage } from './preferences/OrganizationPage'
 import type { PlaybooksGuard } from './preferences/playbooks/context'
@@ -55,6 +57,7 @@ type CategoryId =
   | 'appearance'
   | 'features'
   | 'aiMemory'
+  | 'openAgentLink'
   | 'plugins'
   | 'voice'
   | 'terminal'
@@ -164,6 +167,12 @@ export function PreferencesModal() {
         label: t('prefs.categoryAiMemory'),
         description: t('prefs.categoryAiMemoryDesc'),
         Icon: Brain,
+      },
+      {
+        id: 'openAgentLink',
+        label: t('prefs.categoryOpenAgentLink'),
+        description: t('prefs.categoryOpenAgentLinkDesc'),
+        Icon: Share2,
       },
       {
         id: 'plugins',
@@ -309,6 +318,13 @@ export function PreferencesModal() {
         label: t('prefs.categoryAiMemory'),
         description: t('prefs.categoryAiMemoryDesc'),
         keywords: 'ai memory recall context service endpoint port start stop',
+      },
+      {
+        category: 'openAgentLink',
+        target: 'openagentlink-setup',
+        label: t('prefs.categoryOpenAgentLink'),
+        description: t('prefs.categoryOpenAgentLinkDesc'),
+        keywords: 'openagentlink oal hub launcher topology role codex grok',
       },
       {
         category: 'plugins',
@@ -746,6 +762,7 @@ export function PreferencesModal() {
                   {category === 'appearance' ? <AppearancePage /> : null}
                   {category === 'features' ? <FeaturesPage /> : null}
                   {category === 'aiMemory' ? <AiMemoryPage /> : null}
+                  {category === 'openAgentLink' ? <OpenAgentLinkPage /> : null}
                   {category === 'plugins' ? <PluginsPage /> : null}
                   {category === 'voice' ? (
                     <>

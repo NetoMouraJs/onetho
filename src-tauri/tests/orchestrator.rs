@@ -6,9 +6,13 @@
 //! Worker tests spawn real Codex processes and are ignored by default:
 //! `cargo test --test orchestrator -- --ignored --test-threads=1`
 
+#[path = "../src/brand.rs"]
+mod brand;
+
 #[path = "../src/orchestrator_core.rs"]
 mod orchestrator_core;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -18,7 +22,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use orchestrator_core::{
-    handle_mcp_body, Core, Launcher, OrchestrationSettings, Planner, RuleSet, ShellHost,
+    handle_mcp_body, restart_job, Core, Launcher, OrchestrationSettings, Planner, RuleSet,
+    ShellHost,
 };
 
 fn rpc(core: &Core, id: u32, method: &str, params: Value) -> Value {
@@ -76,6 +81,8 @@ struct FakeShellHost {
     calls: Mutex<Vec<String>>,
     printed: Mutex<String>,
     refuse_open: bool,
+    /// Planners whose terminal is gone. Everyone else still counts as present.
+    gone_planners: Mutex<HashSet<String>>,
 }
 
 impl ShellHost for FakeShellHost {
@@ -106,6 +113,52 @@ impl ShellHost for FakeShellHost {
             .push(format!("stop {pty_id}"));
         Ok(())
     }
+
+    fn planner_exists(&self, planner_id: &str) -> bool {
+        !self
+            .gone_planners
+            .lock()
+            .expect("gone planners")
+            .contains(planner_id)
+    }
+}
+
+fn forget_planner(host: &FakeShellHost, planner_id: &str) {
+    host.gone_planners
+        .lock()
+        .expect("gone planners")
+        .insert(planner_id.to_string());
+}
+
+fn host_calls(host: &FakeShellHost) -> Vec<String> {
+    host.calls.lock().expect("calls").clone()
+}
+
+fn open_calls(host: &FakeShellHost) -> usize {
+    host_calls(host)
+        .iter()
+        .filter(|call| call.starts_with("open "))
+        .count()
+}
+
+fn stop_calls(host: &FakeShellHost) -> usize {
+    host_calls(host)
+        .iter()
+        .filter(|call| call.starts_with("stop "))
+        .count()
+}
+
+fn open_as(core: &Core, planner: Option<&str>) -> Value {
+    call_as(
+        core,
+        planner,
+        "oc_open_shell",
+        json!({ "command": "npm run dev", "cwd": "C:\\app" }),
+    )
+}
+
+fn shell_owner(core: &Core) -> Value {
+    core.snapshot()["shells"][0]["owner"].clone()
 }
 
 fn shell_core() -> (Core, Arc<FakeShellHost>) {
@@ -219,11 +272,13 @@ fn shells_are_offered_only_where_something_can_run_them() {
     let bare = Core::default();
     let names = tool_names(&rpc(&bare, 1, "tools/list", json!({})));
     assert!(!names.iter().any(|name| name == "oc_open_shell"), "{names:?}");
+    assert!(!names.iter().any(|name| name == "oc_stop_shell"), "{names:?}");
 
     let (core, _) = shell_core();
     let names = tool_names(&rpc(&core, 1, "tools/list", json!({})));
     assert!(names.iter().any(|name| name == "oc_open_shell"), "{names:?}");
     assert!(names.iter().any(|name| name == "oc_shell_output"), "{names:?}");
+    assert!(names.iter().any(|name| name == "oc_stop_shell"), "{names:?}");
 }
 
 #[test]
@@ -364,36 +419,20 @@ fn a_running_shell_cannot_be_removed() {
 #[test]
 fn a_second_open_with_the_same_command_and_cwd_adopts_the_running_shell() {
     let (core, host) = shell_core();
-    let first = call_as(
-        &core,
-        Some("planner-a"),
-        "oc_open_shell",
-        json!({ "command": "npm run dev", "cwd": "C:\\app" }),
-    );
+    let first = open_as(&core, Some("planner-a"));
     assert_eq!(first["shellId"], "shell-01", "{first}");
     assert!(first.get("reused").is_none(), "{first}");
 
-    let second = call_as(
-        &core,
-        Some("planner-b"),
-        "oc_open_shell",
-        json!({ "command": "npm run dev", "cwd": "C:\\app" }),
-    );
+    forget_planner(&host, "planner-a");
+    let second = open_as(&core, Some("planner-b"));
     assert_eq!(
         second["shellId"], "shell-01",
         "a second call must adopt the same shell: {second}"
     );
     assert_eq!(second["reused"], json!(true), "{second}");
+    assert!(second.get("ownedByAnotherPlanner").is_none(), "{second}");
 
-    let calls = host.calls.lock().expect("calls").clone();
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|call| call.starts_with("open "))
-            .count(),
-        1,
-        "a second process must not be spawned: {calls:?}"
-    );
+    assert_eq!(open_calls(&host), 1, "a second process must not be spawned");
     let shells = core.snapshot()["shells"]
         .as_array()
         .expect("shells")
@@ -409,6 +448,248 @@ fn a_second_open_with_the_same_command_and_cwd_adopts_the_running_shell() {
         json!("planner-b"),
         "the new planner must adopt the shell: {shells:?}"
     );
+}
+
+#[test]
+fn the_same_planner_reopening_keeps_the_shell() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let again = open_as(&core, Some("planner-a"));
+    assert_eq!(again["shellId"], "shell-01", "{again}");
+    assert_eq!(again["reused"], json!(true), "{again}");
+    assert!(again.get("ownedByAnotherPlanner").is_none(), "{again}");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn a_planner_takes_a_running_shell_that_has_no_owner() {
+    let (core, host) = shell_core();
+    open_npm(&core);
+    assert_eq!(shell_owner(&core), Value::Null);
+
+    let adopted = open_as(&core, Some("planner-b"));
+    assert_eq!(adopted["reused"], json!(true), "{adopted}");
+    assert_eq!(shell_owner(&core)["id"], "planner-b");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn a_live_planner_keeps_its_shell_when_another_opens_the_same_command() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let second = open_as(&core, Some("planner-b"));
+    assert_eq!(second["shellId"], "shell-01", "{second}");
+    assert_eq!(second["reused"], json!(true), "{second}");
+    assert_eq!(second["ownedByAnotherPlanner"], json!(true), "{second}");
+    let note = second["note"].as_str().unwrap_or_default();
+    assert!(note.contains("cannot stop"), "{second}");
+    assert!(!note.contains("planner-a"), "{second}");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(open_calls(&host), 1);
+
+    let stopped = call_as(
+        &core,
+        Some("planner-b"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    assert!(
+        stopped["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("another planner"),
+        "{stopped}"
+    );
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(stop_calls(&host), 0);
+}
+
+/// A running `npm run dev` shell owned by worker `job-1`: no MCP tool opens one, so it comes from a
+/// saved store.
+fn running_worker_shell(name: &str) -> (Core, Arc<FakeShellHost>, PathBuf) {
+    let dir = workspace(name);
+    let store = dir.join("orchestrator.json");
+    std::fs::write(
+        &store,
+        serde_json::to_vec(&json!({
+            "version": 2,
+            "jobs": [],
+            "planners": [],
+            "shells": [{
+                "id": "shell-01",
+                "name": "npm",
+                "command": "npm run dev",
+                "cwd": "C:\\app",
+                "owner": { "kind": "worker", "id": "job-1" },
+                "startedAtMs": 1,
+                "lastOutput": ""
+            }],
+            "settings": { "maxConcurrent": 4 }
+        }))
+        .expect("store"),
+    )
+    .expect("write store");
+    let (core, host) = shell_core();
+    core.set_store(store);
+    core.restore();
+    core.restart_shell("shell-01").expect("restarted");
+    (core, host, dir)
+}
+
+#[test]
+fn a_worker_owned_shell_is_not_taken_by_a_planner() {
+    let (core, host, dir) = running_worker_shell("worker-shell");
+    let stops_before = stop_calls(&host);
+
+    let opened = open_as(&core, Some("planner-b"));
+    assert_eq!(opened["reused"], json!(true), "{opened}");
+    assert_eq!(opened["ownedByAnotherPlanner"], json!(true), "{opened}");
+    assert_eq!(shell_owner(&core)["kind"], "worker");
+    assert_eq!(shell_owner(&core)["id"], "job-1");
+    assert_eq!(open_calls(&host), 1);
+
+    let stopped = call_as(
+        &core,
+        Some("planner-b"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    assert!(
+        stopped["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("worker"),
+        "{stopped}"
+    );
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(stop_calls(&host), stops_before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn opening_without_a_planner_never_changes_the_owner() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let second = open_as(&core, None);
+    assert_eq!(second["reused"], json!(true), "{second}");
+    assert!(second.get("ownedByAnotherPlanner").is_none(), "{second}");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn a_blank_planner_header_names_nobody() {
+    let (core, host) = shell_core();
+    let opened = open_as(&core, Some("  "));
+    assert_eq!(opened["shellId"], "shell-01", "{opened}");
+    assert_eq!(shell_owner(&core), Value::Null, "a blank planner must not own a shell");
+
+    let again = open_as(&core, Some(""));
+    assert_eq!(again["reused"], json!(true), "{again}");
+    assert_eq!(shell_owner(&core), Value::Null, "a blank planner must not take a shell");
+    assert_eq!(open_calls(&host), 1);
+
+    assert_stop_refused(&core, &host, Some(" "), "shell-01", "requires a planner");
+}
+
+#[test]
+fn a_planner_stops_the_shell_it_opened() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let stopped = call_as(
+        &core,
+        Some("planner-a"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "stopped");
+    assert_eq!(stop_calls(&host), 1);
+    assert!(host_calls(&host).contains(&"stop orchestrator-shell-01".to_string()));
+}
+
+#[test]
+fn a_planner_cannot_stop_another_planners_shell() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    let stopped = call_as(
+        &core,
+        Some("planner-b"),
+        "oc_stop_shell",
+        json!({ "shellId": "shell-01" }),
+    );
+    let error = stopped["error"].as_str().unwrap_or_default();
+    assert!(error.contains("another planner"), "{stopped}");
+    assert!(!error.contains("planner-a"), "{stopped}");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
+    assert_eq!(stop_calls(&host), 0);
+}
+
+fn assert_stop_refused(
+    core: &Core,
+    host: &FakeShellHost,
+    planner: Option<&str>,
+    shell_id: &str,
+    needle: &str,
+) {
+    let before = core.snapshot()["shells"].clone();
+    let stops = stop_calls(host);
+    let stopped = call_as(
+        core,
+        planner,
+        "oc_stop_shell",
+        json!({ "shellId": shell_id }),
+    );
+    assert!(
+        stopped["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(needle),
+        "{stopped}"
+    );
+    assert_eq!(core.snapshot()["shells"], before);
+    assert_eq!(stop_calls(host), stops);
+}
+
+#[test]
+fn stopping_a_worker_owned_shell_is_refused() {
+    let (core, host, dir) = running_worker_shell("worker-stop");
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-01", "worker");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stopping_a_shell_with_no_owner_is_refused() {
+    let (core, host) = shell_core();
+    open_npm(&core);
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-01", "no owner");
+}
+
+#[test]
+fn stopping_without_a_planner_is_refused() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    assert_stop_refused(&core, &host, None, "shell-01", "requires a planner");
+}
+
+#[test]
+fn stopping_an_unknown_shell_is_refused() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-99", "unknown shell");
+}
+
+#[test]
+fn stopping_a_shell_that_is_not_running_is_refused() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    core.stop_shell("shell-01").expect("board stop");
+    assert_eq!(stop_calls(&host), 1);
+    assert_stop_refused(&core, &host, Some("planner-a"), "shell-01", "not running");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "stopped");
 }
 
 #[test]
@@ -482,6 +763,7 @@ fn the_handshake_advertises_every_tool() {
             "oc_shell_output",
             "oc_status",
             "oc_steer",
+            "oc_stop_shell",
         ]
     );
 }
@@ -501,7 +783,7 @@ fn the_handshake_tells_the_planner_it_is_inside_alethe() {
         .as_str()
         .expect("server instructions");
 
-    assert!(text.contains("inside Onetho"), "{text}");
+    assert!(text.contains(&format!("inside {}", brand::NAME)), "{text}");
     assert!(text.contains("oc_delegate"), "{text}");
     assert!(text.contains("Workers available now: codex."), "{text}");
     assert!(text.contains("Up to 4 run at once"), "{text}");
@@ -688,8 +970,25 @@ fn the_instructions_teach_shells_only_where_they_exist() {
     let (core, _) = shell_core();
     let text = instructions_of(&core);
     assert!(text.contains("oc_open_shell"), "{text}");
+    assert!(text.contains("oc_stop_shell"), "{text}");
+    assert!(text.contains("only stop"), "{text}");
     assert!(text.contains("in two ways"), "{text}");
     assert!(text.contains("up -d"), "{text}");
+
+    let listed = rpc(&core, 2, "tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let open = tools
+        .iter()
+        .find(|tool| tool["name"] == "oc_open_shell")
+        .expect("oc_open_shell");
+    let stop = tools
+        .iter()
+        .find(|tool| tool["name"] == "oc_stop_shell")
+        .expect("oc_stop_shell");
+    let open_text = open["description"].as_str().unwrap_or_default();
+    let stop_text = stop["description"].as_str().unwrap_or_default();
+    assert!(open_text.contains("ownedByAnotherPlanner"), "{open_text}");
+    assert!(stop_text.contains("only stop"), "{stop_text}");
 }
 
 #[test]
@@ -995,12 +1294,21 @@ fn answering_is_refused_when_nothing_is_waiting() {
         "oc_delegate",
         json!({ "tasks": ["work"], "cwd": dir.to_string_lossy() }),
     );
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "running",
+        Duration::from_secs(5),
+    ));
+    assert_eq!(job_field(&core, "job-01", "pendingApproval"), Value::Null);
 
     let refused = core
         .answer("job-01", "accept")
         .expect_err("nothing to answer");
-    assert!(refused.contains("not waiting"), "got: {refused}");
+    assert_eq!(
+        refused,
+        "answer is not supported for codex jobs in state running"
+    );
 
     let unknown = core.answer("job-99", "accept").expect_err("no such job");
     assert!(unknown.contains("unknown job"), "got: {unknown}");
@@ -1008,6 +1316,7 @@ fn answering_is_refused_when_nothing_is_waiting() {
     let bad = core.answer("job-01", "maybe").expect_err("not a decision");
     assert!(bad.contains("decision must be"), "got: {bad}");
 
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3955,6 +4264,624 @@ fn a_cursor_role_reaches_the_turn_process_with_its_environment_and_arguments() {
     assert_eq!(
         job_field(&core, "job-01", "summary"),
         "mint|--add-dir my docs|True"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_app_hub_shell_is_reused_and_a_planner_neither_adopts_nor_stops_it() {
+    let (core, host) = shell_core();
+    let opened = core
+        .open_app_shell(
+            "openagentlink-hub",
+            "npm run dev",
+            "OpenAgentLink Hub",
+            "C:\\app",
+        )
+        .expect("opened");
+    assert_eq!(opened["shellId"], "shell-01", "{opened}");
+    assert_eq!(shell_owner(&core)["kind"], "app");
+    assert_eq!(shell_owner(&core)["id"], "openagentlink-hub");
+
+    let again = core
+        .open_app_shell(
+            "openagentlink-hub",
+            "npm run dev",
+            "OpenAgentLink Hub",
+            "C:\\app",
+        )
+        .expect("reused");
+    assert_eq!(again["shellId"], "shell-01", "{again}");
+    assert_eq!(again["reused"], json!(true), "{again}");
+    assert_eq!(open_calls(&host), 1);
+
+    let planner = open_as(&core, Some("planner-b"));
+    assert_eq!(planner["shellId"], "shell-01", "{planner}");
+    assert_eq!(planner["ownedByAnotherPlanner"], json!(true), "{planner}");
+    assert_eq!(shell_owner(&core)["kind"], "app");
+    assert_eq!(open_calls(&host), 1);
+
+    assert_stop_refused(&core, &host, Some("planner-b"), "shell-01", "Onetho");
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+
+    core.stop_shell("shell-01").expect("stopped");
+    let started = std::time::Instant::now();
+    let restarted = core
+        .open_app_shell(
+            "openagentlink-hub",
+            "npm run dev",
+            "OpenAgentLink Hub",
+            "C:\\app",
+        )
+        .expect("restarted");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(restarted["shellId"], "shell-01", "{restarted}");
+    assert_eq!(
+        core.snapshot()["shells"].as_array().expect("shells").len(),
+        1
+    );
+    assert_eq!(core.snapshot()["shells"][0]["status"], "running");
+    assert_eq!(open_calls(&host), 2);
+    assert_eq!(stop_calls(&host), 2);
+}
+
+/// A worker only takes messages once its session is known.
+fn wait_for_session(core: &Core, job_id: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    while !job_field(core, job_id, "threadId").is_string() {
+        assert!(std::time::Instant::now() < deadline, "{}", core.snapshot());
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn token_settings(job: u64, day: u64) -> OrchestrationSettings {
+    settings(json!({
+        "roles": [],
+        "maxConcurrent": 4,
+        "defaultTimeoutSeconds": 0,
+        "jobTokenLimit": job,
+        "dayTokenLimit": day
+    }))
+}
+
+fn claude_usage(input: u64, output: u64) -> String {
+    format!(
+        r#"{{"type":"assistant","message":{{"id":"msg-{input}-{output}","content":[{{"type":"text","text":"wrote this"}}],"usage":{{"input_tokens":{input},"output_tokens":{output}}}}}}}"#
+    )
+}
+
+// Accumulated totals are stored, so a restore does not add them again.
+#[test]
+fn restored_token_spend_is_not_counted_twice() {
+    let dir = workspace("token-restore");
+    let core = Core::default();
+    let store = dir.join("orchestrator.json");
+    core.set_store(store.clone());
+    core.apply_settings(token_settings(10_000, 0));
+    let transcript = format!(
+        "{}\n{}\n{}\n",
+        r#"{"type":"system","subtype":"init","session_id":"token-session"}"#,
+        claude_usage(10, 5),
+        r#"{"type":"result","is_error":false,"result":"done","usage":{"input_tokens":10,"output_tokens":5},"modelUsage":{"sonnet":{"inputTokens":10,"outputTokens":5,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}"#,
+    );
+    core.set_launcher(fake_claude_launcher(&dir, &transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["count"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    assert_eq!(job_field(&core, "job-01", "tokenSpend"), 15);
+
+    let restored = Core::default();
+    restored.set_store(store);
+    restored.restore();
+    restored.apply_settings(token_settings(10_000, 0));
+    assert_eq!(job_field(&restored, "job-01", "tokenSpend"), 15);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// An attached Codex thread reports the past in its first total. Only that notice's last counts.
+#[test]
+fn an_attached_codex_session_does_not_bring_its_old_spend() {
+    let dir = workspace("token-attached");
+    let core = Core::default();
+    core.apply_settings(token_settings(10_000, 0));
+    core.attach_codex_session("sess-attached", &dir.to_string_lossy(), Some("old"), None)
+        .expect("attach");
+    let transcript = concat!(
+        r#"{"id":1,"result":{}}"#,
+        "\n",
+        r#"{"id":2,"result":{"thread":{"id":"sess-attached"}}}"#,
+        "\n",
+        r#"{"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"inputTokens":1000,"cachedInputTokens":0,"outputTokens":0},"last":{"inputTokens":30,"cachedInputTokens":0,"outputTokens":10}}}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_codex_holding_launcher(&dir, transcript));
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "continue" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while job_field(&core, "job-01", "tokenSpend") != 40 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "attached spend: {}",
+            core.snapshot()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Two Claude turns whose session cost is 0.01 and then 0.03 leave the job at 0.03.
+#[test]
+fn claude_session_cost_follows_the_accumulated_total() {
+    let dir = workspace("token-cost");
+    let core = Core::default();
+    let first = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"cost-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"one","total_cost_usd":0.01,"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        "\n",
+    );
+    let second = concat!(
+        r#"{"type":"result","is_error":false,"result":"two","total_cost_usd":0.03,"usage":{"input_tokens":1,"output_tokens":1}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_two_part_launcher(&dir, first, 2, second));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["cost"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    assert_eq!(job_field(&core, "job-01", "costUsd"), 0.01);
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "again" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while job_field(&core, "job-01", "costUsd") != 0.03 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cost: {}",
+            core.snapshot()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A subagent message counts, and the same message id counts once.
+#[test]
+fn a_claude_subagent_message_counts_once() {
+    let dir = workspace("token-subagent");
+    let core = Core::default();
+    core.apply_settings(token_settings(10_000, 0));
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"sub-session"}"#,
+        "\n",
+        r#"{"type":"assistant","parent_tool_use_id":"tool-1","message":{"id":"msg-sub","content":[],"usage":{"input_tokens":8,"output_tokens":2}}}"#,
+        "\n",
+        r#"{"type":"assistant","parent_tool_use_id":"tool-1","message":{"id":"msg-sub","content":[{"type":"text","text":"again"}],"usage":{"input_tokens":8,"output_tokens":2}}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_holding_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["sub"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while job_field(&core, "job-01", "tokenSpend") != 10 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "subagent spend: {}",
+            core.snapshot()
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(job_field(&core, "job-01", "tokenSpend"), 10);
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The 80% warning is delivered once, and the worker keeps going.
+#[test]
+fn a_token_warning_is_delivered_once() {
+    let dir = workspace("token-warning");
+    let core = Core::default();
+    core.apply_settings(token_settings(100, 0));
+    let transcript = format!(
+        "{}\n{}\n{}\n",
+        r#"{"type":"system","subtype":"init","session_id":"warn-session"}"#,
+        claude_usage(70, 10),
+        claude_usage(5, 1).replace("msg-5-1", "msg-second"),
+    );
+    core.set_launcher(fake_claude_holding_launcher(&dir, &transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["warn"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    let checked = call(
+        &core,
+        "oc_check",
+        json!({ "wait": true, "timeoutMs": 8000 }),
+    );
+    let warnings = checked["deliveries"]
+        .as_array()
+        .expect("deliveries")
+        .iter()
+        .filter(|delivery| delivery["type"] == "worker_token_warning")
+        .count();
+    assert_eq!(warnings, 1, "{checked}");
+    assert_eq!(job_field(&core, "job-01", "status"), "running");
+    let again = call(
+        &core,
+        "oc_check",
+        json!({ "ack": checked["ack"], "wait": false }),
+    );
+    let again_warnings = again["deliveries"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .filter(|delivery| delivery["type"] == "worker_token_warning")
+        .count();
+    assert_eq!(again_warnings, 0, "{again}");
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Crossing the limit mid-turn stops the worker and keeps what it wrote.
+#[test]
+fn a_mid_turn_token_limit_stops_the_worker_with_its_text() {
+    let dir = workspace("token-stop");
+    let core = Core::default();
+    core.apply_settings(token_settings(20, 0));
+    let transcript = format!(
+        "{}\n{}\n",
+        r#"{"type":"system","subtype":"init","session_id":"stop-session"}"#,
+        claude_usage(15, 10),
+    );
+    core.set_launcher(fake_claude_holding_launcher(&dir, &transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["stop"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "failed",
+        Duration::from_secs(8)
+    ));
+    assert_eq!(job_field(&core, "job-01", "outcome"), "token_limit");
+    assert!(
+        job_field(&core, "job-01", "summary")
+            .as_str()
+            .unwrap_or_default()
+            .contains("wrote this"),
+        "{}",
+        core.snapshot()
+    );
+    let refused = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "more" }),
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Preferences"),
+        "{refused}"
+    );
+    core.apply_settings(token_settings(10_000, 0));
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "more" }),
+    );
+    assert!(sent.get("error").is_none(), "{sent}");
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A turn that ends by itself above the limit keeps its outcome and says it gets no more messages.
+#[test]
+fn a_turn_that_ends_above_the_token_limit_keeps_its_outcome() {
+    let dir = workspace("token-ended");
+    let core = Core::default();
+    core.apply_settings(token_settings(10, 0));
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"ended-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"finished","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["end"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    assert_eq!(job_field(&core, "job-01", "outcome"), "succeeded");
+    assert!(
+        job_field(&core, "job-01", "summary")
+            .as_str()
+            .unwrap_or_default()
+            .contains("will not receive more messages"),
+        "{}",
+        core.snapshot()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The day counter survives clearing history and reopening, and blocks new jobs until it rises.
+#[test]
+fn the_day_limit_survives_clearing_and_reopening() {
+    let dir = workspace("token-day");
+    let core = Core::default();
+    let store = dir.join("orchestrator.json");
+    core.set_store(store.clone());
+    core.apply_settings(token_settings(0, 10));
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"day-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"spent","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["spend"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    let refused = call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["again"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("day token limit"),
+        "{refused}"
+    );
+    let restart = restart_job(&core, "job-01");
+    assert!(
+        restart
+            .as_ref()
+            .err()
+            .is_some_and(|error| error.contains("day token limit")),
+        "{restart:?}"
+    );
+    core.clear_settled_jobs(None);
+    assert_eq!(core.snapshot()["dayTokenSpend"], 16);
+    let restored = Core::default();
+    restored.set_store(store);
+    restored.restore();
+    restored.apply_settings(token_settings(0, 10));
+    assert_eq!(restored.snapshot()["dayTokenSpend"], 16);
+    let still = call(
+        &restored,
+        "oc_delegate",
+        json!({ "tasks": ["again"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(
+        still["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("day token limit"),
+        "{still}"
+    );
+    restored.apply_settings(token_settings(0, 10_000));
+    let allowed = call(
+        &restored,
+        "oc_delegate",
+        json!({ "tasks": ["again"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(allowed.get("error").is_none(), "{allowed}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A follow-up that waited stays queued at the day limit and starts when the day changes.
+#[test]
+fn a_queued_follow_up_starts_when_the_day_changes() {
+    let dir = workspace("token-day-queue");
+    let core = Core::default();
+    core.apply_settings(token_settings(0, 10));
+    let first = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"queue-session"}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg-live","content":[{"type":"text","text":"working"}],"usage":{"input_tokens":2,"output_tokens":1}}}"#,
+        "\n",
+    );
+    let then = concat!(
+        r#"{"type":"result","is_error":false,"result":"spent","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_two_part_launcher(&dir, first, 3, then));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["queue"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "running",
+        Duration::from_secs(5)
+    ));
+    wait_for_session(&core, "job-01");
+    let queued = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "later" }),
+    );
+    assert_eq!(queued["queued"], json!("job-01"), "{queued}");
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(8)
+    ));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(job_field(&core, "job-01", "status"), "done");
+    core.pretend_next_day();
+    assert!(
+        wait_for_status(&core, "job-01", "running", Duration::from_secs(5)),
+        "{}",
+        core.snapshot()
+    );
+    let _ = call(&core, "oc_cancel", json!({ "jobIds": ["job-01"] }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A raise closes the old process of a worker that waited. With no free slot the worker is queued, and
+// that process closing must not settle it.
+#[test]
+fn a_resumed_worker_waits_for_a_slot_while_its_old_process_closes() {
+    let dir = workspace("token-resume-slot");
+    let core = Core::default();
+    let limit = |job: u64| {
+        settings(json!({
+            "roles": [],
+            "maxConcurrent": 1,
+            "defaultTimeoutSeconds": 0,
+            "jobTokenLimit": job
+        }))
+    };
+    core.apply_settings(limit(10));
+    let first = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"slot-session"}"#,
+        "\n",
+    );
+    let then = concat!(
+        r#"{"type":"result","is_error":false,"result":"spent","usage":{"input_tokens":8,"output_tokens":8}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_two_part_launcher(&dir, first, 4, then));
+    let delegate = |task: &str| {
+        call(
+            &core,
+            "oc_delegate",
+            json!({ "tasks": [task], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+        )
+    };
+    let reaches = |job: &str, status: &str| {
+        assert!(
+            wait_for_status(&core, job, status, Duration::from_secs(12)),
+            "{job} never got {status}: {}",
+            core.snapshot()
+        );
+    };
+    delegate("first");
+    reaches("job-01", "running");
+    wait_for_session(&core, "job-01");
+    let sent = call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "later" }),
+    );
+    assert_eq!(sent["queued"], json!("job-01"), "{sent}");
+    reaches("job-01", "done");
+    delegate("second");
+    reaches("job-02", "running");
+
+    core.apply_settings(limit(1_000));
+    for _ in 0..15 {
+        assert_eq!(job_field(&core, "job-01", "status"), "queued");
+        thread::sleep(Duration::from_millis(100));
+    }
+    reaches("job-02", "done");
+    reaches("job-01", "running");
+    let _ = call(
+        &core,
+        "oc_cancel",
+        json!({ "jobIds": ["job-01", "job-02"] }),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// With no limit, status stays as it was. With a limit, spend and limit are visible and a tool cannot set them.
+#[test]
+fn token_limits_show_in_status_only_when_set_and_tools_cannot_change_them() {
+    let dir = workspace("token-status");
+    let core = Core::default();
+    let transcript = concat!(
+        r#"{"type":"system","subtype":"init","session_id":"status-session"}"#,
+        "\n",
+        r#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":3,"output_tokens":2}}"#,
+        "\n",
+    );
+    core.set_launcher(fake_claude_launcher(&dir, transcript));
+    call(
+        &core,
+        "oc_delegate",
+        json!({ "tasks": ["status"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
+    );
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "done",
+        Duration::from_secs(5)
+    ));
+    let bare = call(&core, "oc_status", json!({}));
+    assert!(bare["jobs"][0].get("tokenSpend").is_none(), "{bare}");
+    assert!(bare.get("dayTokenSpend").is_none(), "{bare}");
+
+    core.apply_settings(token_settings(100, 200));
+    let shown = call(&core, "oc_status", json!({}));
+    assert_eq!(shown["jobs"][0]["tokenLimit"], 100, "{shown}");
+    assert_eq!(shown["dayTokenLimit"], 200, "{shown}");
+    let refused = call(
+        &core,
+        "oc_delegate",
+        json!({
+            "tasks": ["nope"],
+            "cwd": dir.to_string_lossy(),
+            "agent": "claude",
+            "jobTokenLimit": 1
+        }),
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Preferences"),
+        "{refused}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -503,10 +503,79 @@ async fn refresh_and_retry_billing(
     }
 }
 
+const CLI_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Reads what `grok usage --json` printed. `None` means the CLI could not say (too old, a route
+/// without plan usage, an unknown shape), so the direct read is tried instead.
+fn parse_cli_usage(success: bool, stdout: &str, stderr: &str) -> Option<GrokUsage> {
+    if !success {
+        return stderr
+            .to_ascii_lowercase()
+            .contains("not signed in")
+            .then(|| empty("no_auth"));
+    }
+    let Ok(payload) = serde_json::from_str::<Value>(stdout.trim()) else {
+        // A deployment that meters its own turns answers in prose and has no plan quota.
+        return stdout
+            .contains("managed by your team")
+            .then(|| empty("unavailable"));
+    };
+    if payload.get("status").and_then(Value::as_str) != Some("ok") {
+        return None;
+    }
+    let used_percent = payload
+        .get("usedPercent")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)?;
+    let label = match payload.get("period").and_then(Value::as_str) {
+        Some("weekly") => "week",
+        Some("monthly") => "month",
+        _ => "period",
+    };
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Some(GrokUsage {
+        status: "ready".into(),
+        subscription_tier: text("plan"),
+        rate_limited: false,
+        windows: vec![GrokUsageWindow {
+            label: label.into(),
+            used_percent,
+            resets_at: text("resetsAt"),
+        }],
+    })
+}
+
+/// Asks the installed Grok CLI, which reads the plan usage with its own sign-in.
+async fn usage_from_cli() -> Option<GrokUsage> {
+    tokio::task::spawn_blocking(|| {
+        let launcher = crate::cli_resolver::find_windows_cli_launcher("grok")?;
+        let mut command = std::process::Command::new(launcher);
+        command.args(["usage", "--json"]);
+        let output = crate::cli_resolver::output_with_timeout(command, CLI_USAGE_TIMEOUT)?;
+        parse_cli_usage(
+            output.success,
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[tauri::command]
 pub async fn get_grok_usage() -> Result<GrokUsage, String> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;
+    if let Some(usage) = usage_from_cli().await {
+        return Ok(usage);
+    }
     let home = match grok_home() {
         Some(home) => home,
         None => return Ok(empty("no_auth")),
@@ -569,6 +638,49 @@ mod tests {
         assert_eq!(usage.status, "ready");
         assert_eq!(usage.windows[0].label, "month");
         assert_eq!(usage.windows[0].used_percent, 25.0);
+    }
+
+    #[test]
+    fn reads_the_plan_usage_the_cli_prints() {
+        let stdout = r#"{
+  "status": "ok",
+  "plan": "Premium",
+  "period": "weekly",
+  "usedPercent": 18.85,
+  "resetsAt": "2026-12-25T20:09:03Z",
+  "payAsYouGo": { "mode": "unlimited", "usedCents": 0 },
+  "partialFailure": null
+}
+"#;
+        let usage = parse_cli_usage(true, stdout, "").unwrap();
+        assert_eq!(usage.status, "ready");
+        assert_eq!(usage.subscription_tier, "Premium");
+        assert_eq!(usage.windows.len(), 1);
+        assert_eq!(usage.windows[0].label, "week");
+        assert_eq!(usage.windows[0].used_percent, 18.85);
+        assert_eq!(usage.windows[0].resets_at, "2026-12-25T20:09:03Z");
+
+        let monthly = r#"{"status":"ok","period":"monthly","usedPercent":0}"#;
+        assert_eq!(
+            parse_cli_usage(true, monthly, "").unwrap().windows[0].label,
+            "month"
+        );
+    }
+
+    #[test]
+    fn a_signed_out_cli_is_no_auth_and_an_unsure_one_defers() {
+        let signed_out = parse_cli_usage(false, "", "Error: You are not signed in.\n").unwrap();
+        assert_eq!(signed_out.status, "no_auth");
+        let team = parse_cli_usage(true, "Usage limits are managed by your team.\n", "").unwrap();
+        assert_eq!(team.status, "unavailable");
+
+        // Each of these leaves the answer to the direct read.
+        let too_old = "Grok's background service can't report usage yet.";
+        assert!(parse_cli_usage(false, "", too_old).is_none());
+        assert!(parse_cli_usage(true, "not json", "").is_none());
+        assert!(parse_cli_usage(true, r#"{"status":"error"}"#, "").is_none());
+        assert!(parse_cli_usage(true, r#"{"status":"ok"}"#, "").is_none());
+        assert!(parse_cli_usage(true, r#"{"status":"ok","usedPercent":-1}"#, "").is_none());
     }
 
     #[test]

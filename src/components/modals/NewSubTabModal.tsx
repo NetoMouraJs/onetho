@@ -9,6 +9,7 @@ import {
 } from '../../lib/agentProviders'
 import { pickDirectory } from '../../lib/dialog'
 import { useT } from '../../lib/i18n'
+import { focusOpenConversation } from '../../lib/openConversation'
 import { isWindows } from '../../lib/platform'
 import { type AgentRuntimeProfile, type AgentType, isShellAgentType } from '../../lib/types'
 import { useProjectsStore } from '../../stores/projectsStore'
@@ -18,6 +19,13 @@ import picker from './agentPicker.module.css'
 import controls from './controls.module.css'
 import { Modal } from './Modal'
 import terminalStyles from './NewTerminalModal.module.css'
+import { CustomAgentRows, ManageCustomAgentsButton } from './ProjectCustomAgentPicker'
+import {
+  CustomAgentsPanel,
+  CustomAgentsPanelFooter,
+  CustomAgentsPanelTitle,
+} from './ProjectCustomAgentsPanel'
+import { useProjectCustomAgents } from './useProjectCustomAgents'
 
 export function NewSubTabModal() {
   const t = useT()
@@ -53,6 +61,21 @@ export function NewSubTabModal() {
     return activeTab?.cwd?.trim() || terminal?.cwd?.trim() || ''
   }, [terminal])
 
+  const custom = useProjectCustomAgents({
+    open,
+    projectId: context?.projectId,
+    cwd,
+    inheritedCwd,
+    setCwd,
+    onSelectedRemoved: () => setType('shell'),
+  })
+  const sessionType = custom.selection?.tab.type ?? type
+
+  const chooseType = (next: AgentType) => {
+    custom.choose(null)
+    setType(next)
+  }
+
   useEffect(() => {
     if (!open) return
     setCwd(inheritedCwd)
@@ -66,8 +89,26 @@ export function NewSubTabModal() {
     setRunAsAdmin(false)
   }
 
+  const dismiss = () => {
+    reset()
+    closeModal()
+  }
+
   const submit = () => {
     if (!context?.projectId || !context?.terminalId) return
+    if (custom.selection) {
+      const { agent, tab } = custom.selection
+      if (!focusOpenConversation(context.projectId, tab)) {
+        createSubTab(context.projectId, context.terminalId, {
+          ...tab,
+          name: agent.label,
+          cwd: cwd.trim() || inheritedCwd,
+          runtimeProfile,
+        })
+      }
+      dismiss()
+      return
+    }
     const flag = resolveUnrestrictedFlag(type)
     const extraArgs = unrestricted[type] && flag ? [flag] : undefined
     createSubTab(context.projectId, context.terminalId, {
@@ -77,8 +118,7 @@ export function NewSubTabModal() {
       runAsAdmin: type === 'shell' && runAsAdmin,
       runtimeProfile,
     })
-    reset()
-    closeModal()
+    dismiss()
   }
 
   const browse = async () => {
@@ -86,13 +126,23 @@ export function NewSubTabModal() {
     if (dir) setCwd(dir)
   }
 
+  if (custom.view) {
+    return (
+      <Modal
+        open={open}
+        onClose={dismiss}
+        title={<CustomAgentsPanelTitle choice={custom} />}
+        footer={<CustomAgentsPanelFooter choice={custom} />}
+      >
+        <CustomAgentsPanel choice={custom} />
+      </Modal>
+    )
+  }
+
   return (
     <Modal
       open={open}
-      onClose={() => {
-        reset()
-        closeModal()
-      }}
+      onClose={dismiss}
       title={t('term.newSubTabTitle')}
       footer={
         <>
@@ -111,16 +161,21 @@ export function NewSubTabModal() {
       }
     >
       <div className={controls.field}>
-        <label className={controls.label}>{t('term.type')}</label>
+        <div className={terminalStyles.fieldLabel}>
+          <label className={`${controls.label} ${terminalStyles.fieldLabelText}`}>
+            {t('term.type')}
+          </label>
+          <ManageCustomAgentsButton choice={custom} />
+        </div>
         <div className={picker.list}>
           {visibleAgents.map((a) => {
-            const active = type === a.type
+            const active = !custom.selection && type === a.type
             return (
               <button
                 key={a.type}
                 type="button"
                 className={`${picker.row} ${active ? picker.rowActive : ''}`}
-                onClick={() => setType(a.type)}
+                onClick={() => chooseType(a.type)}
               >
                 <span className={picker.rowIcon}>
                   <AgentIcon type={a.type} size={18} theme={terminalTheme} />
@@ -133,7 +188,7 @@ export function NewSubTabModal() {
                       className={`${picker.cwdBtn} ${unrestricted[a.type] ? picker.boltActive : ''}`}
                       onClick={(e) => {
                         e.stopPropagation()
-                        setType(a.type)
+                        chooseType(a.type)
                         setUnrestricted((u) => ({ ...u, [a.type]: !u[a.type] }))
                       }}
                       title={
@@ -153,7 +208,7 @@ export function NewSubTabModal() {
                     className={`${picker.cwdBtn} ${active && (cwd || inheritedCwd) ? picker.set : ''}`}
                     onClick={(e) => {
                       e.stopPropagation()
-                      setType(a.type)
+                      chooseType(a.type)
                       void browse()
                     }}
                     title={
@@ -171,9 +226,10 @@ export function NewSubTabModal() {
               </button>
             )
           })}
+          <CustomAgentRows choice={custom} />
         </div>
       </div>
-      {!isShellAgentType(type) ? (
+      {!isShellAgentType(sessionType) ? (
         <div className={controls.field}>
           <label className={controls.label}>{t('term.runtimeProfile')}</label>
           <div className={controls.pillRow}>
@@ -190,13 +246,13 @@ export function NewSubTabModal() {
             ))}
           </div>
           <span className={controls.hint}>
-            {type === 'opencode'
+            {sessionType === 'opencode'
               ? t('term.runtimeProfile.opencodeNote')
               : t(`term.runtimeProfile.${runtimeProfile}.desc`)}
           </span>
         </div>
       ) : null}
-      {isWindows() && type === 'shell' ? (
+      {isWindows() && type === 'shell' && !custom.selection ? (
         <button
           type="button"
           className={`${terminalStyles.permissionToggle} ${runAsAdmin ? terminalStyles.permissionToggleActive : ''}`}

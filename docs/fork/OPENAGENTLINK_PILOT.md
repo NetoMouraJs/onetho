@@ -2,9 +2,14 @@
 
 This proposal covers the Onetho pilot for OpenAgentLink (OAL) milestone 3. Start with one
 managed job, one existing room and one tracked request on Windows loopback. Use Claude as
-Architect and Cursor as Developer. The first release of the pilot shows the exchange and
+Master and Cursor as Slave. The first release of the pilot shows the exchange and
 supports an explicit validation decision. Forwarding to a reviewer is a separate step.
 [OAL roadmap, milestone 3](https://github.com/OwnerCode/oc-open-agent-link/blob/v0.2.0/ROADMAP.md#marco-3--integra%C3%A7%C3%A3o-no-onetho)
+
+**Role rename (post Marco 2.1).** OAL Hub roles are now `master` / `slave` / `reviewer`. Onetho
+stores `masterId` / `slaveId`, calls Timeline with `-Role master`, and accepts exclusive
+`topology: local | lan | off` in `openagentlink.json` (see [OPENAGENTLINK_BACKEND.md](OPENAGENTLINK_BACKEND.md)).
+Rooms recorded with the earlier `architect` / `developer` names can still be linked and read.
 
 ## User flow
 
@@ -18,7 +23,7 @@ reference to the evidence from the same section.
 ```mermaid
 sequenceDiagram
     actor U as Operator
-    participant A as Architect and Developer
+    participant A as Master and Slave
     participant H as OAL Hub
     participant O as Onetho job inspector
 
@@ -85,7 +90,7 @@ new job requires an explicit link for that job. [Restore and job records](../../
 
 | Phase | Work | Exit condition |
 | --- | --- | --- |
-| 1. Confirm the local contract | Provision a dedicated OAL v0.2.0 loopback profile for the trial. Use one room with joined Architect and Developer identities. Confirm authorized timeline access and choose a managed Onetho job and a concrete validation criterion, such as a named test result. | One question and one reply can be correlated with participant IDs using the standalone OAL tools. |
+| 1. Confirm the local contract | Provision a dedicated OAL v0.2.0 loopback profile for the trial. Use one room with joined Master and Slave identities. Confirm authorized timeline access and choose a managed Onetho job and a concrete validation criterion, such as a named test result. | One question and one reply can be correlated with participant IDs using the standalone OAL tools. |
 | 2. Store the link and read the Hub | Add a small backend adapter and the link store. Wire typed Tauri operations into the existing orchestrator boundary. Resolve a job under the active profile and validate the room, question and participant IDs before saving. Handle missing rooms, permission failures, transport failures and write errors. | Fixture tests cover authorization, pagination, duplicate events, failed writes and restart without messages copied into the link store. |
 | 3. Add the inspector section | Render message and receipt states from the timeline. Add manual refresh, an error or stale state, and an explicit validation action with an evidence reference. Export localized strings for EN, pt-BR and zh-CN. | One job shows its own request and replies. An ACK alone leaves validation pending. Only a saved positive decision on an eligible reply completes it. |
 | 4. Run the Windows pilot | Capture the job and message IDs, participant identities, timeline events, local execution state and decision. Restart the Hub and the test Onetho instance independently. Exercise an interrupted or cancelled job, an unauthorized room and replayed pages. | The same exchange and validation decision remain visible after restart. Unauthorized or unrelated data stays outside the job view. |

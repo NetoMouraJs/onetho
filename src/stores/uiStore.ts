@@ -19,8 +19,9 @@ import type {
   OpenRouterUsage,
   RuntimeSnapshot,
 } from '../lib/tauri'
-import type { AgentType } from '../lib/types'
+import type { AgentType, UsageProviderId } from '../lib/types'
 import type { UpdateInfo } from '../lib/updater'
+import { USAGE_PROVIDERS } from '../lib/usageProviders'
 
 /** Ephemeral UI state. Persisted state belongs in `projectsStore`. */
 
@@ -54,6 +55,7 @@ type ModalKind =
   | 'devDiagnostics'
   | 'fsBrowser'
   | 'recentChats'
+  | 'attachCodexSession'
   | 'handoff'
   | 'mcpManager'
   | 'mcpIntro'
@@ -69,6 +71,36 @@ export type MarkdownSidebarTab = { path: string; title: string }
 
 export type MemorySample = MemoryStats & {
   ts: number
+}
+
+/** Why a usage read failed. */
+export type UsageError = 'no_token' | 'unavailable' | 'rate_limited'
+
+/** Where one provider's usage reads stand, apart from the reading itself. */
+export type UsageStatus = {
+  /** A read is on its way. */
+  loading: boolean
+  /** Why the last read failed; null after a successful one. */
+  error: UsageError | null
+  /** When a rate-limited read may be tried again. */
+  retryAt: number | null
+  /** When the reading on screen was taken. */
+  lastReadAt: number | null
+}
+
+const EMPTY_USAGE_STATUS: UsageStatus = {
+  loading: false,
+  error: null,
+  retryAt: null,
+  lastReadAt: null,
+}
+
+const USAGE_PROVIDER_IDS: readonly UsageProviderId[] = USAGE_PROVIDERS.map(({ id }) => id)
+
+function createUsageStatus(): Record<UsageProviderId, UsageStatus> {
+  return Object.fromEntries(
+    USAGE_PROVIDER_IDS.map((provider) => [provider, { ...EMPTY_USAGE_STATUS }]),
+  ) as Record<UsageProviderId, UsageStatus>
 }
 
 export type InAppToast = {
@@ -100,12 +132,7 @@ type UiState = {
   runtimeSnapshot: RuntimeSnapshot | null
   memoryHistory: MemorySample[]
   claudeUsage: ClaudeUsage | null
-  /** Why the last Claude usage read failed; null after a successful one. */
-  claudeUsageError: 'no_token' | 'unavailable' | 'rate_limited' | null
-  /** When a rate-limited Claude usage read may be tried again. */
-  claudeUsageRetryAt: number | null
-  /** A Claude usage read is on its way. */
-  claudeUsageLoading: boolean
+  usageStatus: Record<UsageProviderId, UsageStatus>
   /** Where the Claude reading on screen came from, and when it was taken. */
   claudeUsageSource: { kind: 'session' | 'api'; at: number } | null
   /** Claude account plan for the usage card, from OAuth metadata only. */
@@ -116,9 +143,6 @@ type UiState = {
   antigravityUsage: AntigravityUsage | null
   kimiUsage: KimiUsage | null
   grokUsage: GrokUsage | null
-  /** A Grok usage read is on its way. */
-  grokUsageLoading: boolean
-  grokUsageRetryAt: number | null
   openrouterUsage: OpenRouterUsage | null
 
   focusedTerminalId: string | null
@@ -136,6 +160,15 @@ type UiState = {
   focusRequest: { terminalId: string; ts: number } | null
   /** Pulse that flashes a specific pane so a voice-driven focus is visible. */
   focusFlash: { terminalId: string; ts: number } | null
+  /**
+   * Pulse that asks the orchestration board to select a planner by its pty id (#33).
+   * Detached boards also listen via `orchestrator://focus-planner`.
+   */
+  orchestratorFocusRequest: {
+    boardTerminalId: string
+    plannerPtyId: string
+    ts: number
+  } | null
   activeTerminal: { projectId: string; terminalId: string } | null
   selectedPanes: { projectId: string; terminalId: string }[]
   /** View principal sendo exibida no main. */
@@ -187,11 +220,7 @@ type UiState = {
   setRuntimeSnapshot: (value: RuntimeSnapshot | null) => void
   clearMemoryHistory: () => void
   setClaudeUsage: (value: ClaudeUsage | null) => void
-  setClaudeUsageError: (
-    value: 'no_token' | 'unavailable' | 'rate_limited' | null,
-    retryAt?: number | null,
-  ) => void
-  setClaudeUsageLoading: (value: boolean) => void
+  setUsageStatus: (provider: UsageProviderId, status: Partial<UsageStatus>) => void
   setClaudeUsageSource: (value: { kind: 'session' | 'api'; at: number } | null) => void
   setClaudePlanLabel: (value: string | null) => void
   setCodexUsage: (value: CodexUsage | null) => void
@@ -199,12 +228,11 @@ type UiState = {
   setAntigravityUsage: (value: AntigravityUsage | null) => void
   setKimiUsage: (value: KimiUsage | null) => void
   setGrokUsage: (value: GrokUsage | null) => void
-  setGrokUsageLoading: (value: boolean) => void
-  setGrokUsageRetryAt: (value: number | null) => void
   setOpenRouterUsage: (value: OpenRouterUsage | null) => void
   setFocusedTerminal: (id: string | null) => void
   requestPaneFocus: (terminalId: string) => void
   requestPaneFlash: (terminalId: string) => void
+  requestOrchestratorFocus: (boardTerminalId: string, plannerPtyId: string) => void
   setActiveTerminal: (projectId: string, terminalId: string) => void
   selectPane: (projectId: string, terminalId: string, extend: boolean) => void
   clearPaneSelection: () => void
@@ -253,9 +281,7 @@ export const useUiStore = create<UiState>((set) => ({
   runtimeSnapshot: null,
   memoryHistory: [],
   claudeUsage: null,
-  claudeUsageError: null,
-  claudeUsageRetryAt: null,
-  claudeUsageLoading: false,
+  usageStatus: createUsageStatus(),
   claudeUsageSource: null,
   claudePlanLabel: null,
   codexUsage: null,
@@ -263,14 +289,13 @@ export const useUiStore = create<UiState>((set) => ({
   antigravityUsage: null,
   kimiUsage: null,
   grokUsage: null,
-  grokUsageLoading: false,
-  grokUsageRetryAt: null,
   openrouterUsage: null,
   focusedTerminalId: null,
   keptAlivePaneIds: [],
   mountedPaneIds: [],
   focusRequest: null,
   focusFlash: null,
+  orchestratorFocusRequest: null,
   activeTerminal: null,
   selectedPanes: [],
   activeView: 'workspace',
@@ -323,9 +348,13 @@ export const useUiStore = create<UiState>((set) => ({
         ? { claudeUsage: value }
         : { claudeUsage: null, claudeUsageSource: null, claudePlanLabel: null },
     ),
-  setClaudeUsageError: (value, retryAt = null) =>
-    set({ claudeUsageError: value, claudeUsageRetryAt: retryAt }),
-  setClaudeUsageLoading: (value) => set({ claudeUsageLoading: value }),
+  setUsageStatus: (provider, status) =>
+    set((state) => ({
+      usageStatus: {
+        ...state.usageStatus,
+        [provider]: { ...state.usageStatus[provider], ...status },
+      },
+    })),
   setClaudeUsageSource: (value) => set({ claudeUsageSource: value }),
   setClaudePlanLabel: (value) => set({ claudePlanLabel: value }),
   // A cleared reading has no source left to name.
@@ -335,12 +364,14 @@ export const useUiStore = create<UiState>((set) => ({
   setAntigravityUsage: (value) => set({ antigravityUsage: value }),
   setKimiUsage: (value) => set({ kimiUsage: value }),
   setGrokUsage: (value) => set({ grokUsage: value }),
-  setGrokUsageLoading: (value) => set({ grokUsageLoading: value }),
-  setGrokUsageRetryAt: (value) => set({ grokUsageRetryAt: value }),
   setOpenRouterUsage: (value) => set({ openrouterUsage: value }),
   setFocusedTerminal: (id) => set({ focusedTerminalId: id }),
   requestPaneFocus: (terminalId) => set({ focusRequest: { terminalId, ts: Date.now() } }),
   requestPaneFlash: (terminalId) => set({ focusFlash: { terminalId, ts: Date.now() } }),
+  requestOrchestratorFocus: (boardTerminalId, plannerPtyId) =>
+    set({
+      orchestratorFocusRequest: { boardTerminalId, plannerPtyId, ts: Date.now() },
+    }),
   setActiveTerminal: (projectId, terminalId) => set({ activeTerminal: { projectId, terminalId } }),
   selectPane: (projectId, terminalId, extend) =>
     set((state) => {

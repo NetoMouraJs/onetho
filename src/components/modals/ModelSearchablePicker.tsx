@@ -35,12 +35,16 @@ export function ModelSearchablePicker({
     )
   })
   const fallbackLabel = cleanOptions[0]?.label ?? t('merge.modelSelect', { provider: providerName })
+  const savedOutsideList =
+    value !== '' && !cleanOptions.some((option) => option.id === value)
+      ? [{ id: value, label: value }]
+      : []
 
   return (
     <Dropdown
       value={value}
       onChange={onChange}
-      options={cleanOptions.map((option) => ({
+      options={[...cleanOptions, ...savedOutsideList].map((option) => ({
         value: option.id,
         label: option.label,
         searchText: `${option.label} ${option.id}`,

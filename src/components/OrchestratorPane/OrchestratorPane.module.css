@@ -1100,6 +1100,25 @@
   color: var(--fg-faint);
 }
 
+.askReply {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fg);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+}
+
+.askReply:disabled {
+  opacity: 0.45;
+}
+
 .askActions {
   display: grid;
   grid-template-columns: 1fr 1fr;

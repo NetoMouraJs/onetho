@@ -178,6 +178,7 @@ export type FeatureId =
   | 'mcp'
   | 'playwright'
   | 'orchestrator'
+  | 'openAgentLink'
   | 'prs'
   | 'gsdSync'
   | 'wsl'
@@ -239,6 +240,17 @@ export type SubTab = {
   runtimeProfile?: AgentRuntimeProfile
   /** Route this agent's API traffic through the local 9router proxy. */
   useRouter9?: boolean
+  /** Set on tabs opened from a project custom agent; its arguments are in `extraArgs`. */
+  customLaunch?: TabCustomLaunch
+}
+
+/** Copied from the custom agent on creation, so editing or deleting it leaves open tabs alone. */
+export type TabCustomLaunch = {
+  agentId: string
+  /** Binary that a tab with no agent session (type `shell`) runs instead of a shell. */
+  command?: string
+  /** Path the user typed for the agent's CLI. `type` still decides the session behavior. */
+  launcherPath?: string
 }
 
 export type SessionTitle = {
@@ -429,6 +441,15 @@ export type ProjectGrid = {
   gridLayoutHistory?: GridLayoutHistoryEntry[]
 }
 
+/** A command saved in one project and offered only there. */
+export type ProjectCustomAgent = {
+  id: string
+  label: string
+  /** Full command line as typed by the user. */
+  command: string
+  cwd?: string
+}
+
 export type Project = {
   grids?: ProjectGrid[]
   activeGridId?: string
@@ -494,6 +515,8 @@ export type Project = {
   toolingManifest?: ToolingManifest
   pendingRelocation?: { originalPath: string }
   localOverrides?: ProjectOverrideGroup[]
+  /** Local to this machine: never synced, since session ids and folders are not portable. */
+  customAgents?: ProjectCustomAgent[]
 }
 
 export type ProjectOverrideGroup = 'agents' | 'tooling'
@@ -587,15 +610,19 @@ export type WorkspaceHistoryEntry = {
 }
 
 export type TerminalCreationPreset = {
+  /** Set when a project custom agent was used, since only that project offers it. */
+  projectId?: string
   name: string
   cwd: string
   firstTab: {
     type: AgentType
+    name?: string
     cwd: string
     extraArgs?: string[]
     runAsAdmin?: boolean
     runtimeProfile?: AgentRuntimeProfile
     useRouter9?: boolean
+    customLaunch?: TabCustomLaunch
   }
 }
 
@@ -676,6 +703,8 @@ export type OrchestrationRole = {
   readOnly: boolean
   /** null uses the default budget; 0 lets the worker run without a limit. */
   timeoutSeconds: number | null
+  /** Absent or null uses the general job token limit; 0 lets the worker run without one. */
+  tokenLimit?: number | null
   /**
    * Another role to run instead while this one's provider is past 80% of its quota. A read-only
    * role only falls back to a read-only one.
@@ -723,6 +752,10 @@ export type OrchestrationSettings = {
   maxConcurrent: number
   /** Budget per worker when a call names none; 0 means no limit. */
   defaultTimeoutSeconds: number
+  /** Tokens one job may spend. 0 means no limit. */
+  jobTokenLimit: number
+  /** Tokens every worker may spend in one local day. 0 means no limit. */
+  dayTokenLimit: number
   /** Codex plugin ids (`name@marketplace`) turned off in worker threads. */
   workerDisabledPlugins: string[]
   /** Kind/effort/quota rules that pick a role when the planner leaves the choice to Alethe. */
@@ -906,6 +939,8 @@ export type Preferences = {
   orchestration: OrchestrationSettings
   // UI-only, so it stays out of `orchestration`, which is sent to the Rust core as-is.
   workersOnScreen: boolean
+  /** Starts the OpenAgentLink Hub when Onetho opens. Off until the user opts in. */
+  openAgentLinkHubAutoStart: boolean
   /** Playwright MCP: attach to the shared/pane browser, or launch its own. */
   playwrightBrowserMode: 'shared' | 'dedicated'
   /** Only used when playwrightBrowserMode is 'dedicated'. */
@@ -1069,7 +1104,14 @@ export const DEFAULT_PREFERENCES: Preferences = {
   spotifyClientId: '',
   spotifyClientSecret: '',
   discordRichPresenceEnabled: false,
-  usageAccess: { claude: false, codex: false, antigravity: false, kimi: false, grok: false, openrouter: false },
+  usageAccess: {
+    claude: false,
+    codex: false,
+    antigravity: false,
+    kimi: false,
+    grok: false,
+    openrouter: false,
+  },
   usageShowClaude: true,
   usageShowCodex: true,
   usageShowAntigravity: true,
@@ -1101,6 +1143,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     mcp: true,
     playwright: false,
     orchestrator: false,
+    openAgentLink: false,
     prs: true,
     wsl: true,
     agentsPanel: true,
@@ -1109,6 +1152,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
     roles: [],
     maxConcurrent: 4,
     defaultTimeoutSeconds: 900,
+    jobTokenLimit: 0,
+    dayTokenLimit: 0,
     workerDisabledPlugins: [],
     routing: DEFAULT_ROUTING_SETTINGS,
     skill: {
@@ -1120,6 +1165,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
     },
   },
   workersOnScreen: false,
+  openAgentLinkHubAutoStart: false,
   playwrightBrowserMode: 'shared',
   playwrightDedicatedHeadless: false,
   todoStoragePath: '',
@@ -1192,13 +1238,14 @@ export const GROUP_COLORS = [
   '#10b981',
 ] as const
 
+/** Aliases `claude --model` accepts. Each one tracks the current release of that family. */
+export const CLAUDE_MODEL_ALIASES = ['opus', 'sonnet', 'haiku', 'fable'] as const
+
+const claudeModelLabel = (alias: (typeof CLAUDE_MODEL_ALIASES)[number]) =>
+  `${alias.charAt(0).toUpperCase()}${alias.slice(1)} (Anthropic)`
+
 export const PROVIDER_MODELS: Record<BuiltinAgentType, { id: string; label: string }[]> = {
-  claude: [
-    { id: 'claude-3-7-sonnet', label: 'Claude 3.7 Sonnet (Default)' },
-    { id: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' },
-    { id: 'claude-3-5-haiku', label: 'Claude 3.5 Haiku' },
-    { id: 'claude-3-opus', label: 'Claude 3 Opus' },
-  ],
+  claude: CLAUDE_MODEL_ALIASES.map((id) => ({ id, label: claudeModelLabel(id) })),
   codex: [
     { id: 'gpt-4o', label: 'GPT-4o (Default)' },
     { id: 'o3-mini', label: 'o3-mini (Reasoning)' },

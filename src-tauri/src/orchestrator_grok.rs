@@ -95,7 +95,11 @@ impl Core {
         );
     }
 
-    pub(super) fn send_grok(&self, job_id: &str, message: String) -> Result<Value, String> {
+    pub(super) fn send_grok(
+        &self,
+        job_id: &str,
+        message: super::InboxItem,
+    ) -> Result<Value, String> {
         let response = {
             let mut inner = guard(&self.inner);
             let job = inner
@@ -136,7 +140,11 @@ pub(super) fn pty_id(job_id: &str, serial: u64) -> String {
 /// Prefer `~/.grok/bin/agent-host` over a PATH shim such as Cursor's `grok.ps1` wrapper.
 pub fn find_worker_program() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    let bin = PathBuf::from(home).join(".grok").join("bin");
+    find_worker_program_in(&PathBuf::from(home).join(".grok").join("bin"))
+}
+
+/// Same lookup as [`find_worker_program`], against a folder the caller supplies.
+pub fn find_worker_program_in(bin: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let host = bin.join("agent-host.exe");
@@ -165,7 +173,9 @@ pub fn find_worker_program() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestrator_core::{call_tool, Launcher, Planner, ShellHost};
+    use crate::orchestrator_core::{
+        call_tool, Launcher, Planner, Published, RoomItem, ShellHost, WorkerRooms,
+    };
     use std::fs;
     use std::sync::Mutex;
 
@@ -282,6 +292,60 @@ mod tests {
         }
         let snapshot = core.snapshot().to_string();
         assert!(!snapshot.contains("GROK_TEAM"), "{snapshot}");
+    }
+
+    /// What the program was given: a file on Windows, the command itself elsewhere.
+    fn launched(run: &GrokRun) -> String {
+        if cfg!(windows) {
+            fs::read_to_string(run.dir().join("launch.json")).unwrap()
+        } else {
+            run.command.clone()
+        }
+    }
+
+    #[test]
+    fn messages_for_a_queued_grok_worker_follow_its_task() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{ "name": "review", "agent": "grok", "readOnly": true }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({
+                "tasks": ["Fill the slot", "Read the manual"],
+                "role": "review",
+                "cwd": std::env::temp_dir()
+            }),
+        )
+        .unwrap();
+        for (message, waiting) in [("First note", 1), ("Second note", 2)] {
+            let sent = json!({ "jobId": "job-02", "message": message });
+            let sent = call(&core, None, "oc_send", sent).unwrap();
+            assert_eq!(sent["waiting"], waiting);
+        }
+        complete(&core, "job-01", &shell(&core, "job-01"), "slot free");
+
+        let texts = ["Read the manual", "First note", "Second note"];
+        for (turn, expected) in texts.into_iter().enumerate() {
+            let run = shell(&core, "job-02");
+            let given = launched(&run);
+            for text in texts {
+                assert_eq!(given.contains(text), text == expected, "{turn}: {given}");
+            }
+            let session = (turn > 0).then_some("grok-session");
+            assert_eq!(run.previous_session.as_deref(), session);
+            complete(&core, "job-02", &run, "done");
+        }
+        assert_eq!(core.counts(), (0, 0));
     }
 
     #[test]
@@ -468,6 +532,308 @@ mod tests {
         assert!(guard(&host.stopped).contains(&pty_id("job-01", run.serial)));
     }
 
+    #[cfg(windows)]
+    fn grok_launch_memory(run: &GrokRun) -> (Value, Vec<String>) {
+        let launch: Value =
+            serde_json::from_str(&fs::read_to_string(run.dir().join("launch.json")).unwrap())
+                .unwrap();
+        let arguments = launch["arguments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        (launch["env"].clone(), arguments)
+    }
+
+    fn assert_grok_memory_env(run: &GrokRun, role: &str) {
+        #[cfg(windows)]
+        {
+            let (env, _) = grok_launch_memory(run);
+            assert_eq!(env["AI_MEMORY_HOOK_INJECT"], "none", "{env}");
+            assert_eq!(env["AI_MEMORY_AUTO_HANDOFF"], "off", "{env}");
+            assert_eq!(env["AI_MEMORY_SESSION_ROLE"], role, "{env}");
+            assert_eq!(env["AI_MEMORY_SESSION_LABEL"], "job-01", "{env}");
+        }
+        #[cfg(not(windows))]
+        {
+            let role_pair = format!("AI_MEMORY_SESSION_ROLE={role}");
+            for pair in [
+                "AI_MEMORY_HOOK_INJECT=none",
+                "AI_MEMORY_AUTO_HANDOFF=off",
+                role_pair.as_str(),
+                "AI_MEMORY_SESSION_LABEL=job-01",
+            ] {
+                assert!(run.command.contains(pair), "{}", run.command);
+            }
+        }
+    }
+
+    #[test]
+    fn a_grok_worker_gets_the_ai_memory_variables_on_the_first_turn_and_the_next() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{
+                    "name": "coder-reviewer",
+                    "agent": "grok",
+                    "readOnly": true,
+                    "env": { "GROK_TEAM": "docs" }
+                }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Review"], "role": "coder-reviewer", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+
+        let first = shell(&core, "job-01");
+        assert_grok_memory_env(&first, "reviewer");
+        #[cfg(windows)]
+        {
+            let (env, arguments) = grok_launch_memory(&first);
+            assert_eq!(env["GROK_TEAM"], "docs", "{env}");
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--deny", "MCPTool(ai-memory__*)"]),
+                "{arguments:?}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(first.command.contains("GROK_TEAM=docs"), "{}", first.command);
+            assert!(
+                first.command.contains("'--deny' 'MCPTool(ai-memory__*)'"),
+                "{}",
+                first.command
+            );
+        }
+
+        complete(&core, "job-01", &first, "reviewed");
+        call(
+            &core,
+            None,
+            "oc_send",
+            json!({ "jobId": "job-01", "message": "Again" }),
+        )
+        .unwrap();
+        let second = shell(&core, "job-01");
+        assert_ne!(second.serial, first.serial);
+        assert_grok_memory_env(&second, "reviewer");
+        #[cfg(windows)]
+        {
+            let (_, arguments) = grok_launch_memory(&second);
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--deny", "MCPTool(ai-memory__*)"]),
+                "{arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grok_coder_keeps_todays_arguments_and_is_recorded_as_builder() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{ "name": "coder", "agent": "grok", "readOnly": true }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Write"], "role": "coder", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+        let run = shell(&core, "job-01");
+        assert_grok_memory_env(&run, "builder");
+        #[cfg(windows)]
+        {
+            let (_, arguments) = grok_launch_memory(&run);
+            assert!(
+                !arguments.iter().any(|arg| arg == "MCPTool(ai-memory__*)"),
+                "{arguments:?}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(
+                !run.command.contains("MCPTool(ai-memory__*)"),
+                "{}",
+                run.command
+            );
+        }
+    }
+
+    #[test]
+    fn a_grok_follow_up_held_by_the_token_limit_starts_after_a_raise() {
+        let settings = |limit: u64| {
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "jobTokenLimit": limit,
+                "roles": [{ "name": "review", "agent": "grok", "readOnly": true }]
+            }))
+            .unwrap()
+        };
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.apply_settings(settings(100));
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Review"], "role": "review", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+        let send = |text: &str| {
+            call(
+                &core,
+                None,
+                "oc_send",
+                json!({ "jobId": "job-01", "message": text }),
+            )
+        };
+        send("Follow up").unwrap();
+
+        let first = shell(&core, "job-01");
+        let result = json!({
+            "type": "result",
+            "sessionId": "grok-session",
+            "text": "reviewed",
+            "usage": { "input_tokens": 90, "cache_read_input_tokens": 5000, "output_tokens": 20 }
+        });
+        fs::write(first.result_path(), format!("{result}\n")).unwrap();
+        core.shell_exited(
+            &format!("{SHELL_PREFIX}job-01-{}", first.serial),
+            first.serial,
+            Some(0),
+        );
+
+        let job = core.snapshot()["jobs"][0].clone();
+        assert_eq!(job["status"], "done", "{job}");
+        assert_eq!(job["tokenSpend"], 110, "{job}");
+        assert!(
+            job["summary"].as_str().unwrap().contains("is waiting"),
+            "{job}"
+        );
+        assert!(send("More").unwrap_err().contains("110 of 100"));
+
+        core.apply_settings(settings(1_000));
+        let second = shell(&core, "job-01");
+        assert_ne!(second.serial, first.serial);
+        assert_eq!(second.previous_session.as_deref(), Some("grok-session"));
+    }
+
+    struct SilentRooms;
+
+    impl WorkerRooms for SilentRooms {
+        fn publish(
+            &self,
+            _room: Option<&str>,
+            _job_id: &str,
+            _agent: &str,
+            _request_id: &str,
+            _text: &str,
+        ) -> Result<Published, String> {
+            Ok(Published {
+                room_id: "room-1".into(),
+                message_id: "msg-1".into(),
+            })
+        }
+
+        fn pending(&self, _room_id: &str) -> Result<Vec<RoomItem>, String> {
+            Ok(Vec::new())
+        }
+
+        fn acknowledge(&self, _room_id: &str, _message_id: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_grok_worker_gets_the_ai_memory_and_the_hook_variables_when_rooms_are_on() {
+        let core = Core::default();
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        core.set_worker_rooms(Arc::new(SilentRooms));
+        // No Grok home: the hook file in the user's own folder is left alone.
+        core.set_worker_hooks(Some(9), None, None);
+        core.apply_settings(
+            serde_json::from_value(json!({
+                "maxConcurrent": 1,
+                "defaultTimeoutSeconds": 0,
+                "roles": [{ "name": "plan-reviewer", "agent": "grok", "readOnly": true }]
+            }))
+            .unwrap(),
+        );
+        call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["Review"], "role": "plan-reviewer", "cwd": std::env::temp_dir() }),
+        )
+        .unwrap();
+
+        let first = shell(&core, "job-01");
+        assert_reviewer_with_hook(&first);
+        complete(&core, "job-01", &first, "reviewed");
+        call(
+            &core,
+            None,
+            "oc_send",
+            json!({ "jobId": "job-01", "message": "Again" }),
+        )
+        .unwrap();
+        let second = shell(&core, "job-01");
+        assert_ne!(second.serial, first.serial);
+        assert_reviewer_with_hook(&second);
+    }
+
+    fn assert_reviewer_with_hook(run: &GrokRun) {
+        assert_grok_memory_env(run, "reviewer");
+        #[cfg(windows)]
+        {
+            let (env, arguments) = grok_launch_memory(run);
+            assert_eq!(env["ONETHO_WORKER_HOOK_PORT"], "9");
+            assert!(env["ONETHO_WORKER_HOOK_TOKEN"].is_string());
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--deny", "MCPTool(ai-memory__*)"]),
+                "{arguments:?}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            for part in [
+                "'ONETHO_WORKER_HOOK_PORT=9'",
+                "'ONETHO_WORKER_HOOK_TOKEN=",
+                "'--deny' 'MCPTool(ai-memory__*)'",
+            ] {
+                assert!(run.command.contains(part), "{}", run.command);
+            }
+        }
+    }
+
     #[test]
     fn grok_json_prefers_text_and_session_id_and_requires_success() {
         let records = concat!(
@@ -486,5 +852,45 @@ mod tests {
         )
         .unwrap_err()
         .contains("authentication"));
+    }
+
+    fn grok_bin_fixture(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "onetho-grok-bin-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn grok_bin_with_only_agent_host_exe_is_chosen() {
+        let dir = grok_bin_fixture("host");
+        let host = dir.join("agent-host.exe");
+        fs::write(&host, []).unwrap();
+        assert_eq!(find_worker_program_in(&dir).as_deref(), Some(host.as_path()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn grok_bin_with_only_agent_host_is_chosen() {
+        let dir = grok_bin_fixture("host");
+        let host = dir.join("agent-host");
+        fs::write(&host, []).unwrap();
+        assert_eq!(find_worker_program_in(&dir).as_deref(), Some(host.as_path()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_grok_bin_finds_no_worker_program() {
+        let dir = grok_bin_fixture("empty");
+        assert!(find_worker_program_in(&dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

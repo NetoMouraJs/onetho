@@ -22,19 +22,19 @@ afterEach(() => {
 
 const t: TFunction = (key) => key
 const timestamp = '2026-12-10T12:00:00.000Z'
-const receipt = { eventId: 'ack', participantId: 'architect', timestamp }
+const receipt = { eventId: 'ack', participantId: 'master', timestamp }
 const timeline: OrchestratorOalTimeline = {
   link: {
     roomId: 'room',
     questionId: 'question',
-    architectId: 'architect',
-    developerId: 'developer',
+    masterId: 'master',
+    slaveId: 'slave',
   },
   question: {
     eventId: 'sent-question',
     messageId: 'question',
-    senderId: 'architect',
-    recipientId: 'developer',
+    senderId: 'master',
+    recipientId: 'slave',
     recipientRole: null,
     timestamp,
     sequence: 1,
@@ -44,8 +44,8 @@ const timeline: OrchestratorOalTimeline = {
     {
       eventId: 'sent-reply',
       messageId: 'reply',
-      senderId: 'developer',
-      recipientId: 'architect',
+      senderId: 'slave',
+      recipientId: 'master',
       recipientRole: null,
       timestamp,
       sequence: 2,

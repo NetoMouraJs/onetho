@@ -20,6 +20,7 @@ import { normalizeBrowserUrl } from '../../lib/browserUrl'
 import { noteCodexPaneInput } from '../../lib/codexSessionTracking'
 import { pickFile } from '../../lib/dialog'
 import { getLocale, translate, useT } from '../../lib/i18n'
+import { customLaunchBinary } from '../../lib/projectCustomAgents'
 import { writeScopedStorage } from '../../lib/storageNamespace'
 import {
   findRelativePath,
@@ -29,7 +30,7 @@ import {
   writeClipboardText,
   writePty,
 } from '../../lib/tauri'
-import type { AgentRuntimeProfile, AgentType, Theme } from '../../lib/types'
+import type { AgentRuntimeProfile, AgentType, TabCustomLaunch, Theme } from '../../lib/types'
 import { wslTargetFor } from '../../lib/wsl'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
@@ -53,6 +54,7 @@ export type XTermViewProps = {
   command?: AgentType | null
   cwd?: string | null
   extraArgs?: string[]
+  customLaunch?: TabCustomLaunch
   runAsAdmin?: boolean
 
   initialInput?: string
@@ -92,6 +94,7 @@ export function XTermView({
   command,
   cwd,
   extraArgs,
+  customLaunch,
   runAsAdmin,
   initialInput,
   sessionId,
@@ -371,6 +374,7 @@ export function XTermView({
     command,
     cwd,
     extraArgs,
+    customLaunch,
     runAsAdmin,
     initialInput,
     sessionId,
@@ -447,6 +451,8 @@ export function XTermView({
     [setCliPath],
   )
 
+  // Installing an agent or picking its path does not change a binary the user typed in the command.
+  const typedBinary = customLaunchBinary(customLaunch)
   const bootLabel = memoryWait
     ? t('term.bootMemoryWait', {
         available: Math.round(memoryWait.availableMb),
@@ -489,13 +495,15 @@ export function XTermView({
           <div className={styles.overlayText}>
             {t('xterm.notFoundTitle', { agent: commandNotFound })}
           </div>
-          <AgentInstallButton
-            agent={commandNotFound as AgentType}
-            label={agentLabel(commandNotFound)}
-            onInstalled={() => setRetryKey((value) => value + 1)}
-            cwd={cwd}
-          />
-          {wslTarget ? null : (
+          {typedBinary ? null : (
+            <AgentInstallButton
+              agent={commandNotFound as AgentType}
+              label={agentLabel(commandNotFound)}
+              onInstalled={() => setRetryKey((value) => value + 1)}
+              cwd={cwd}
+            />
+          )}
+          {wslTarget || typedBinary ? null : (
             <button
               type="button"
               className={styles.overlayBtn}

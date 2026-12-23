@@ -17,6 +17,7 @@ import { MainMenu } from './components/MainMenu'
 import { AddBrowserModal } from './components/modals/AddBrowserModal'
 import { AddContentModal } from './components/modals/AddContentModal'
 import { AiUsageModal } from './components/modals/AiUsageModal'
+import { AttachCodexSessionModal } from './components/modals/AttachCodexSessionModal'
 import { EditGroupModal } from './components/modals/EditGroupModal'
 import { EditProjectModal } from './components/modals/EditProjectModal'
 import { FindJumpModal } from './components/modals/FindJumpModal'
@@ -54,8 +55,10 @@ import { useCodexSessionBridge } from './hooks/useCodexSessionBridge'
 import { useCodexUsagePush } from './hooks/useCodexUsagePush'
 import { useDiscordPresence } from './hooks/useDiscordPresence'
 import { useKeybindings } from './hooks/useKeybindings'
+import { useOpenAgentLinkHubAutoStart } from './hooks/useOpenAgentLinkHubAutoStart'
 import { useOpenRouterUsage } from './hooks/useOpenRouterUsage'
 import { useOrchestrationSettingsSync } from './hooks/useOrchestrationSettingsSync'
+import { useOrchestratorJobNotice } from './hooks/useOrchestratorJobNotice'
 import { usePlaybooksSync } from './hooks/usePlaybooksSync'
 import { useRemoteControlService } from './hooks/useRemoteControlService'
 import { useResourceSupervisor } from './hooks/useResourceSupervisor'
@@ -242,6 +245,7 @@ export default function App() {
   useKeybindings()
   useDiscordPresence()
   useOrchestrationSettingsSync()
+  useOrchestratorJobNotice()
   usePlaybooksSync()
   useRemoteControlService()
   useCloseConfirmation()
@@ -265,6 +269,7 @@ export default function App() {
 
   useRouter9AutoStart(hydrated)
   useAiMemoryAutoStart(hydrated)
+  useOpenAgentLinkHubAutoStart(hydrated)
   useCloudSync(hydrated, activeProfileId)
 
   useEffect(() => {
@@ -758,6 +763,7 @@ export default function App() {
           </Suspense>
         ) : null}
         {openModal === 'recentChats' ? <RecentChatsModal /> : null}
+        {openModal === 'attachCodexSession' ? <AttachCodexSessionModal /> : null}
         {openModal === 'handoff' ? <HandoffModal /> : null}
         <McpManagerModal />
         <ContributedModals />

@@ -23,7 +23,7 @@ import {
 import { relaunchAgentPty } from '../../lib/agentRelaunch'
 import { graphifyRepoOf } from '../../lib/claudeMcpConfigs'
 import { externalEditorNameKey, openInExternalEditor } from '../../lib/externalEditor'
-import { pickFile, saveFile } from '../../lib/dialog'
+import { confirmAction, pickFile, saveFile } from '../../lib/dialog'
 import { groupMoveTargets } from '../../lib/groupMoveTargets'
 import { useT } from '../../lib/i18n'
 import { getPtyCwd, openInFileExplorer, readTextFile, writeTextFile } from '../../lib/tauri'
@@ -320,9 +320,9 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
       label: t('ui.sidebar.deleteProject'),
       icon: <Trash2 size={14} />,
       danger: true,
-      onClick: () => {
+      onClick: async () => {
         if (
-          window.confirm(
+          await confirmAction(
             t('ui.sidebar.confirmDeleteProject', {
               name: project.name,
               count: project.terminals.length,
@@ -435,9 +435,9 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
       kind: 'item',
       label: t('ui.sidebar.deleteGroupAndProjects'),
       danger: true,
-      onClick: () => {
+      onClick: async () => {
         if (
-          window.confirm(
+          await confirmAction(
             t('ui.sidebar.confirmDeleteGroupCascade', {
               name: group.name,
               count: group.projectIds.length,
@@ -494,6 +494,7 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
         cwd: activeTab.cwd,
         graphifyRepo: graphifyRepoOf(project, term.cwd),
         runAsAdmin: activeTab.runAsAdmin,
+        customLaunch: activeTab.customLaunch,
       })
       window.dispatchEvent(
         new CustomEvent('alethe:terminal-resize-request', { detail: { ptyId: activeTab.ptyId } }),
@@ -505,8 +506,8 @@ export function createSidebarMenus(deps: SidebarMenuDeps) {
     }
   }
 
-  const confirmAndDeleteTerminal = (projectId: string, term: Terminal) => {
-    if (window.confirm(t('ui.sidebar.confirmDeleteTerminal', { name: term.name }))) {
+  const confirmAndDeleteTerminal = async (projectId: string, term: Terminal) => {
+    if (await confirmAction(t('ui.sidebar.confirmDeleteTerminal', { name: term.name }))) {
       void actions.deleteTerminalWithWorktreeCleanup(projectId, term.id)
     }
   }

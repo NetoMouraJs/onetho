@@ -279,7 +279,13 @@ impl PerTurnRun {
         let output = self.dir.join(self.manifest.output_file);
         let stderr = self.dir.join("stderr.txt");
         let read_only = opening.sandbox == "read-only";
-        let mut env: Vec<(String, String)> = opening.env.to_vec();
+        // Same order as `worker_command`: ai-memory first, then the role, so the role wins a clash.
+        let mut env: Vec<(String, String)> = opening
+            .memory_env
+            .iter()
+            .chain(opening.env.iter())
+            .cloned()
+            .collect();
 
         if self.manifest.permission_prep == PermissionPrep::CursorCliConfig {
             let config_dir = config_dir.ok_or("Cursor permission configuration directory missing")?;
@@ -287,7 +293,8 @@ impl PerTurnRun {
                 format!("cannot create the Cursor session directory: {error}")
             })?;
             let config = config_dir.join("cli-config.json");
-            let config_value = cursor_permission_config(read_only, opening.allow_mcp)?;
+            let config_value =
+                cursor_permission_config(read_only, opening.allow_mcp, ai_memory_no_recall(opening))?;
             fs::write(&config, config_value.to_string())
                 .map_err(|error| format!("cannot write Cursor permission configuration: {error}"))?;
             env.push((
@@ -354,6 +361,7 @@ impl PerTurnRun {
                  foreach ($e in $s.env.PSObject.Properties) {{ Set-Item -LiteralPath \"env:$($e.Name)\" -Value $e.Value }}; \
                  {set_config}$a = @($s.arguments); \
                  $PSNativeCommandArgumentPassing = 'Standard'; \
+                 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
                  $writer = [IO.StreamWriter]::new($s.output); \
                  try {{ & $s.program @a 2> $s.stderr | ForEach-Object {{ $writer.WriteLine([string]$_) }} }} \
                  finally {{ $writer.Dispose() }}; exit $LASTEXITCODE",
@@ -461,7 +469,10 @@ pub fn expand_args(
                 }
             }
             ArgSlot::Prompt => args.push(opening.prompt.into()),
-            ArgSlot::Extra => args.extend(opening.extra_args.iter().cloned()),
+            ArgSlot::Extra => {
+                args.extend(opening.memory_args.iter().cloned());
+                args.extend(opening.extra_args.iter().cloned());
+            }
         }
     }
     args
@@ -685,7 +696,18 @@ pub fn reject_redirected_cursor_launcher(program: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn cursor_permission_config(read_only: bool, allow_mcp: bool) -> Result<Value, String> {
+/// Reviewer and QA lose ai-memory recall. The role recorded for the session is the mapped name.
+fn ai_memory_no_recall(opening: &WorkerOpening<'_>) -> bool {
+    opening.memory_env.iter().any(|(key, value)| {
+        key == "AI_MEMORY_SESSION_ROLE" && (value == "reviewer" || value == "qa")
+    })
+}
+
+pub fn cursor_permission_config(
+    read_only: bool,
+    allow_mcp: bool,
+    no_recall: bool,
+) -> Result<Value, String> {
     let existing = std::env::var_os("CURSOR_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -695,24 +717,31 @@ pub fn cursor_permission_config(read_only: bool, allow_mcp: bool) -> Result<Valu
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                 .map(|root| PathBuf::from(root).join(".cursor"))
         });
-    let mut config = json!({ "version": 1, "editor": { "vimMode": false } });
+    let mut permissions = None;
     if let Some(path) = existing {
         match fs::read_to_string(path.join("cli-config.json")) {
             Ok(contents) => {
                 let current: Value = serde_json::from_str(contents.trim_start_matches('\u{feff}'))
                     .map_err(|_| "Cursor permission configuration is malformed")?;
-                if let Some(permissions) = current.get("permissions") {
-                    config["permissions"] = permissions.clone();
-                }
+                permissions = current.get("permissions").cloned();
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(_) => return Err("cannot read existing Cursor permissions".into()),
         }
     }
-    let permissions = &mut config["permissions"];
-    if permissions.is_null() {
-        *permissions = json!({ "allow": [], "deny": [] });
-    }
+    cursor_worker_permissions(permissions, read_only, allow_mcp, no_recall)
+}
+
+/// The user's own Cursor permissions with the worker's deny rules added.
+fn cursor_worker_permissions(
+    existing: Option<Value>,
+    read_only: bool,
+    allow_mcp: bool,
+    no_recall: bool,
+) -> Result<Value, String> {
+    let mut permissions = existing
+        .filter(|value| !value.is_null())
+        .unwrap_or_else(|| json!({ "allow": [], "deny": [] }));
     let object = permissions
         .as_object_mut()
         .ok_or("invalid Cursor permissions")?;
@@ -737,13 +766,20 @@ pub fn cursor_permission_config(read_only: bool, allow_mcp: bool) -> Result<Valu
     if !allow_mcp {
         rules.push("Mcp(*:*)");
     }
+    if no_recall {
+        rules.push("Mcp(ai-memory:*)");
+    }
     for rule in rules {
         let rule = json!(rule);
         if !deny.contains(&rule) {
             deny.push(rule);
         }
     }
-    Ok(config)
+    Ok(json!({
+        "version": 1,
+        "editor": { "vimMode": false },
+        "permissions": permissions,
+    }))
 }
 
 pub fn pty_id(manifest: &PerTurnManifest, job_id: &str, serial: u64) -> String {
@@ -801,6 +837,8 @@ mod tests {
             extra_args: &["--add-dir".into(), "../docs".into()],
             env: &[],
             allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
         };
         let cursor = expand_args(CURSOR.args_read_only, &opening, opening.resume_thread);
         let sep = cursor.iter().position(|arg| arg == "--").unwrap();
@@ -845,17 +883,17 @@ mod tests {
 
     #[test]
     fn cursor_permission_config_denies_mcp_unless_allowed() {
-        let denied = cursor_permission_config(true, false).unwrap();
+        let denied = cursor_worker_permissions(None, true, false, false).unwrap();
         let deny = denied["permissions"]["deny"].as_array().unwrap();
         assert!(deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
         assert!(deny.iter().any(|rule| rule == "Shell(*)"), "{deny:?}");
 
-        let allowed = cursor_permission_config(true, true).unwrap();
+        let allowed = cursor_worker_permissions(None, true, true, false).unwrap();
         let deny = allowed["permissions"]["deny"].as_array().unwrap();
         assert!(!deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
         assert!(deny.iter().any(|rule| rule == "Write(**)"), "{deny:?}");
 
-        let writable = cursor_permission_config(false, false).unwrap();
+        let writable = cursor_worker_permissions(None, false, false, false).unwrap();
         let deny = writable["permissions"]["deny"].as_array().unwrap();
         assert!(deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
         assert!(
@@ -863,5 +901,309 @@ mod tests {
                 .any(|rule| rule.as_str() == Some("Shell(git push*)")),
             "{deny:?}"
         );
+        assert!(
+            !deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"),
+            "{deny:?}"
+        );
+    }
+
+    #[test]
+    fn cursor_permission_config_denies_ai_memory_for_reviewer_and_qa_and_keeps_existing_rules() {
+        let own = json!({ "allow": ["Shell(ls)"], "deny": ["Read(.env)", "Shell(*)"] });
+
+        let cut = cursor_worker_permissions(Some(own.clone()), true, true, true).unwrap();
+        assert_eq!(
+            cut["permissions"],
+            json!({
+                "allow": ["Shell(ls)"],
+                "deny": ["Read(.env)", "Shell(*)", "Write(**)", "Write(**/*)", "Mcp(ai-memory:*)"]
+            })
+        );
+
+        let allowed = cursor_worker_permissions(Some(own), true, true, false).unwrap();
+        assert_eq!(
+            allowed["permissions"]["deny"],
+            json!(["Read(.env)", "Shell(*)", "Write(**)", "Write(**/*)"])
+        );
+
+        let already = json!({ "deny": ["Mcp(ai-memory:*)"] });
+        let once = cursor_worker_permissions(Some(already), true, true, true).unwrap();
+        assert_eq!(
+            once["permissions"]["deny"],
+            json!(["Mcp(ai-memory:*)", "Write(**)", "Write(**/*)", "Shell(*)"])
+        );
+    }
+
+    #[test]
+    fn a_per_turn_launch_sets_ai_memory_before_the_role_environment() {
+        let memory_env = [
+            ("AI_MEMORY_SESSION_ROLE".into(), "reviewer".into()),
+            ("SHARED".into(), "memory".into()),
+        ];
+        let role_env = [("SHARED".into(), "role".into())];
+        let memory_args = ["--deny".into(), "MCPTool(ai-memory__*)".into()];
+        let opening = WorkerOpening {
+            cwd: ".",
+            prompt: "p",
+            resume_thread: None,
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: None,
+            effort: None,
+            extra_args: &[],
+            env: &role_env,
+            allow_mcp: false,
+            memory_args: &memory_args,
+            memory_env: &memory_env,
+        };
+        let run = PerTurnRun::prepare(&GROK, Path::new("fake-grok.exe"), &opening, None).unwrap();
+        #[cfg(windows)]
+        {
+            let launch: Value =
+                serde_json::from_str(&fs::read_to_string(run.dir().join("launch.json")).unwrap())
+                    .unwrap();
+            assert_eq!(launch["env"]["AI_MEMORY_SESSION_ROLE"], "reviewer");
+            assert_eq!(launch["env"]["SHARED"], "role");
+            let arguments = launch["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--deny", "MCPTool(ai-memory__*)"]),
+                "{arguments:?}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let memory_at = run.command.find("'SHARED=memory'").expect("memory env");
+            let role_at = run.command.find("'SHARED=role'").expect("role env");
+            assert!(memory_at < role_at, "{}", run.command);
+            assert!(
+                run.command.contains("'--deny' 'MCPTool(ai-memory__*)'"),
+                "{}",
+                run.command
+            );
+        }
+    }
+
+    /// Runs a prepared turn in a real shell, as the app does, from a parent that carries ai-memory
+    /// settings of its own.
+    fn run_turn(run: &PerTurnRun) -> (std::process::ExitStatus, String) {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        const WAIT: Duration = Duration::from_secs(60);
+
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            // A fresh windowless console uses the OEM code page, which is where UTF-8 replies break.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let mut command = Command::new("powershell.exe");
+            command
+                .args(["-NoProfile", "-NonInteractive", "-Command", &run.command])
+                .creation_flags(CREATE_NO_WINDOW);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("sh");
+            command.args(["-c", &run.command]);
+            command
+        };
+        let mut child = command
+            .env("AI_MEMORY_HOOK_INJECT", "inherited")
+            .env("AI_MEMORY_SESSION_ROLE", "inherited")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the shell");
+
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("wait for the shell") {
+                break status;
+            }
+            if started.elapsed() > WAIT {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the shell did not finish within {}s", WAIT.as_secs());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut stderr = String::new();
+        if let Some(mut pipe) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+        }
+        (status, stderr)
+    }
+
+    /// A worker CLI that answers with the environment and the arguments it received.
+    fn echo_cli(dir: &Path) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let script = dir.join("echo-cli.ps1");
+            fs::write(
+                &script,
+                "$text = @($env:AI_MEMORY_HOOK_INJECT, $env:AI_MEMORY_AUTO_HANDOFF, \
+                 $env:AI_MEMORY_SESSION_ROLE, $env:AI_MEMORY_SESSION_LABEL, $env:SHARED, \
+                 ($args -join ' ')) -join '|'\r\n\
+                 @{ type = 'result'; subtype = 'success'; sessionId = 'echo'; session_id = 'echo'; \
+                 text = $text; result = $text } | ConvertTo-Json -Compress\r\n\
+                 exit 0\r\n",
+            )
+            .expect("write the fake CLI");
+            script
+        }
+        #[cfg(not(windows))]
+        {
+            let script = dir.join("echo-cli");
+            let body = r#"#!/bin/sh
+text="$AI_MEMORY_HOOK_INJECT|$AI_MEMORY_AUTO_HANDOFF|$AI_MEMORY_SESSION_ROLE|$AI_MEMORY_SESSION_LABEL|$SHARED|$*"
+printf '{"type":"result","subtype":"success","sessionId":"echo","session_id":"echo","text":"%s","result":"%s"}\n' "$text" "$text"
+"#;
+            // Written by another process: a script this one still held open for writing, through a
+            // child forked by a parallel test, could not be executed.
+            let status = std::process::Command::new("sh")
+                .args(["-c", r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#])
+                .arg(&script)
+                .arg(body)
+                .status()
+                .expect("write the fake CLI");
+            assert!(status.success());
+            script
+        }
+    }
+
+    #[test]
+    fn the_worker_process_receives_the_ai_memory_settings_on_the_first_turn_and_the_next() {
+        let dir = std::env::temp_dir().join(format!(
+            "alethe-echo-{}-{}",
+            std::process::id(),
+            NEXT_RUN.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir_all(&dir).expect("script directory");
+        let cli = echo_cli(&dir);
+        let cwd = dir.to_string_lossy();
+        let memory_env = [
+            ("AI_MEMORY_HOOK_INJECT".into(), "none".into()),
+            ("AI_MEMORY_AUTO_HANDOFF".into(), "off".into()),
+            ("AI_MEMORY_SESSION_ROLE".into(), "reviewer".into()),
+            ("AI_MEMORY_SESSION_LABEL".into(), "job-01".into()),
+            ("SHARED".into(), "memory".into()),
+        ];
+        let role_env = [("SHARED".into(), "role".into())];
+        let grok_args = ["--deny".into(), "MCPTool(ai-memory__*)".into()];
+
+        for manifest in [&GROK, &CURSOR] {
+            for resume_thread in [None, Some("echo")] {
+                let opening = WorkerOpening {
+                    cwd: cwd.as_ref(),
+                    prompt: "say hi",
+                    resume_thread,
+                    approval_policy: "never",
+                    sandbox: "read-only",
+                    web_search: false,
+                    model: None,
+                    effort: None,
+                    extra_args: &[],
+                    env: &role_env,
+                    allow_mcp: false,
+                    memory_args: if manifest.agent == "grok" {
+                        &grok_args
+                    } else {
+                        &[]
+                    },
+                    memory_env: &memory_env,
+                };
+                let run = PerTurnRun::prepare(manifest, &cli, &opening, Some(&dir.join("config")))
+                    .expect("prepare the turn");
+                let (status, stderr) = run_turn(&run);
+                let reply = run
+                    .read_result(status.code())
+                    .unwrap_or_else(|error| panic!("{}: {error}; {stderr}", manifest.agent))
+                    .reply;
+                assert!(
+                    reply.starts_with("none|off|reviewer|job-01|role|"),
+                    "{}: {reply}",
+                    manifest.agent
+                );
+                if manifest.agent == "grok" {
+                    assert!(reply.contains("--deny MCPTool(ai-memory__*)"), "{reply}");
+                }
+                assert_eq!(
+                    reply.contains("--resume echo"),
+                    resume_thread.is_some(),
+                    "{reply}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_powershell_keeps_utf8_accents_in_the_grok_reply() {
+        let script_dir = std::env::temp_dir().join(format!(
+            "alethe-grok-utf8-{}-{}",
+            std::process::id(),
+            NEXT_RUN.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir_all(&script_dir).expect("script directory");
+        let script = script_dir.join("emit-grok-json.ps1");
+        let payload = "{\"type\":\"result\",\"sessionId\":\"grok-utf8\",\"text\":\"Saída ação\"}";
+        let byte_list = payload
+            .as_bytes()
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        // The child writes the raw UTF-8 bytes so the parent PowerShell has to decode the pipe.
+        let script_body = format!(
+            "$bytes = [byte[]]({byte_list})\r\n\
+             $b64 = [Convert]::ToBase64String($bytes)\r\n\
+             $inner = '$out = [Console]::OpenStandardOutput(); $bytes = [Convert]::FromBase64String(''' + $b64 + '''); $out.Write($bytes, 0, $bytes.Length); $out.Flush()'\r\n\
+             & powershell.exe -NoProfile -NonInteractive -Command $inner\r\n\
+             exit $LASTEXITCODE\r\n"
+        );
+        fs::write(&script, script_body).expect("write fake Grok CLI");
+
+        let cwd = script_dir.to_string_lossy();
+        let opening = WorkerOpening {
+            cwd: cwd.as_ref(),
+            prompt: "say hi",
+            resume_thread: None,
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: None,
+            effort: None,
+            extra_args: &[],
+            env: &[],
+            allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
+        };
+        let run = PerTurnRun::prepare(&GROK, &script, &opening, None).expect("prepare grok turn");
+
+        let (status, stderr) = run_turn(&run);
+        assert!(
+            status.success(),
+            "powershell.exe exited with {status}: {stderr}"
+        );
+
+        let turn = run
+            .read_result(status.code())
+            .unwrap_or_else(|error| panic!("read_result failed: {error}; stderr: {stderr}"));
+        assert_eq!(turn.reply, "Saída ação");
+        assert_eq!(turn.session, "grok-utf8");
+
+        let _ = fs::remove_dir_all(&script_dir);
     }
 }

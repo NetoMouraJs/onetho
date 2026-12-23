@@ -17,6 +17,8 @@ export const LANE_OF: Record<OrchestratorJob['status'], RunLane> = {
   running: 'running',
   queued: 'queued',
   interrupted: 'interrupted',
+  // Attached sessions need the same user follow-up lane as interrupted workers (#18).
+  attached: 'interrupted',
   failed: 'failed',
   done: 'finished',
   cancelled: 'finished',
@@ -184,12 +186,13 @@ function clean(value: string | null | undefined): string | null {
 
 /**
  * One group per declared planner, plus one per planner id seen on a job but no longer declared,
- * plus a last group for the jobs that carry no planner at all. The backend sends planners in map
- * order, so declared ones are sorted here to keep the tab strip from reshuffling between snapshots.
+ * plus a last group for jobs with no planner. Historical groups can reuse retained registration
+ * metadata. Both sets are sorted by label and id, with declared planners first.
  */
 export function groupPlanners(
   jobs: OrchestratorJob[],
   planners: OrchestratorPlanner[],
+  registrations: readonly OrchestratorPlanner[] = planners,
 ): PlannerGroup[] {
   const buckets = new Map<string, OrchestratorJob[]>()
   for (const job of jobs) {
@@ -199,23 +202,30 @@ export function groupPlanners(
     else buckets.set(key, [job])
   }
 
-  const declared = [...planners].sort(
-    (a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id),
-  )
-  const groups = declared.map((planner) =>
-    toGroup(
-      planner.id,
-      clean(planner.label) ?? planner.id,
-      clean(planner.agent),
-      buckets.get(planner.id) ?? [],
-    ),
-  )
+  const sortByLabel = (a: PlannerGroup, b: PlannerGroup) =>
+    (a.label ?? '').localeCompare(b.label ?? '') || (a.id ?? '').localeCompare(b.id ?? '')
+  const groups = planners
+    .map((planner) =>
+      toGroup(
+        planner.id,
+        clean(planner.label) ?? planner.id,
+        clean(planner.agent),
+        buckets.get(planner.id) ?? [],
+      ),
+    )
+    .sort(sortByLabel)
 
   const known = new Set(planners.map((planner) => planner.id))
+  const registrationById = new Map(registrations.map((planner) => [planner.id, planner]))
+  const historical: PlannerGroup[] = []
   for (const [key, bucket] of buckets) {
     if (key === NO_PLANNER || known.has(key)) continue
-    groups.push(toGroup(key, key, null, bucket))
+    const registration = registrationById.get(key)
+    historical.push(
+      toGroup(key, clean(registration?.label) ?? key, clean(registration?.agent), bucket),
+    )
   }
+  groups.push(...historical.sort(sortByLabel))
 
   const orphans = buckets.get(NO_PLANNER)
   if (orphans) groups.push(toGroup(null, null, null, orphans))
@@ -224,11 +234,13 @@ export function groupPlanners(
 }
 
 /**
- * The planners a board should show first: the ptys of the terminal it is grouped with, its active
- * tab first. Without it, a board opened next to one terminal would show whichever planner sorts
- * first by name (#248).
+ * The grouped terminal's PTYs, active tab first (#248). Null means a standalone board. An empty
+ * array means the grouped terminal has no PTY yet.
  */
-export function boardPlannerIds(project: Project | undefined, boardTerminalId: string): string[] {
+export function boardPlannerIds(
+  project: Project | undefined,
+  boardTerminalId: string,
+): string[] | null {
   const group = project?.paneGroups?.find(
     (entry) => entry.kind === 'orchestration' && entry.paneIds.includes(boardTerminalId),
   )
@@ -237,7 +249,7 @@ export function boardPlannerIds(project: Project | undefined, boardTerminalId: s
   const planner = project?.terminals.find(
     (terminal) => terminal.id === plannerId && terminal.id !== boardTerminalId,
   )
-  if (!planner) return []
+  if (!planner) return null
   const tabs = [...planner.tabs].sort(
     (a, b) => Number(b.id === planner.activeTabId) - Number(a.id === planner.activeTabId),
   )

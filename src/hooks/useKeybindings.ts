@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { APP_SHELL_ID } from '../lib/appShell'
 import { getLocale, translate } from '../lib/i18n'
 import { keybindingsSuspended } from '../lib/keybindingSuspension'
+import { focusOpenConversation } from '../lib/openConversation'
 import {
   MAX_RECENT_PROJECT_TABS,
   selectActiveContainer,
@@ -18,12 +19,7 @@ export function useKeybindings() {
     const onKey = (e: KeyboardEvent) => {
       if (keybindingsSuspended()) return
       if (e.key === 'Escape') {
-        const ui = useUiStore.getState()
-        if (ui.openModal) {
-          e.preventDefault()
-          ui.closeModal()
-          return
-        }
+        if (useUiStore.getState().openModal) return
         const projects = useProjectsStore.getState()
         if (projects.preferences.fullscreenContainerId) {
           e.preventDefault()
@@ -100,11 +96,15 @@ export function useKeybindings() {
         const projects = useProjectsStore.getState()
         const project = selectActiveProject(projects)
         if (!project) return
-        const creation = projects.preferences.lastTerminalCreation
-        if (!creation) {
+        const preset = projects.preferences.lastTerminalCreation
+        const fromOtherProject =
+          preset?.firstTab.customLaunch !== undefined && preset.projectId !== project.id
+        if (!preset || fromOtherProject) {
           useUiStore.getState().openModal_('newTerminal', { projectId: project.id })
           return
         }
+        const { projectId: _projectId, ...creation } = preset
+        if (focusOpenConversation(project.id, creation.firstTab)) return
         void projects
           .createAgentTerminal(project.id, {
             ...creation,
@@ -258,8 +258,22 @@ export function useKeybindings() {
       }
     }
 
+    // A dialog decides first what Escape does: close an open list, ask about unsaved changes or
+    // stay open. This only closes the ones that left the key alone.
+    const onUnhandledEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || keybindingsSuspended()) return
+      const ui = useUiStore.getState()
+      if (!ui.openModal) return
+      e.preventDefault()
+      ui.closeModal()
+    }
+
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onUnhandledEscape)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onUnhandledEscape)
+    }
   }, [])
 
   // Coming back to the app can leave the webview with no focused element, and

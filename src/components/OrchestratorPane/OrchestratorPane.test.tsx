@@ -1,7 +1,21 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { OrchestratorShell } from '../../lib/tauri'
+
 const fixtures = vi.hoisted(() => {
+  const project = {
+    id: 'project-1',
+    defaultCwd: 'C:\\repo',
+    paneGroups: [] as { id: string; kind: 'orchestration'; paneIds: string[] }[],
+    terminals: [
+      {
+        id: 'planner-terminal',
+        activeTabId: 'tab-1',
+        tabs: [{ id: 'tab-1', ptyId: 'planner-pty' as string | null, type: 'codex' }],
+      },
+    ],
+  }
   const job = {
     id: 'job-1',
     plannerId: 'planner-pty',
@@ -30,14 +44,17 @@ const fixtures = vi.hoisted(() => {
     summary: '',
   }
   return {
+    project,
+    projects: [project],
     quotaWarnings: [] as import('../../hooks/useOrchestratorQuotaWarnings').QuotaWarning[],
+    alivePtys: new Set(['planner-pty']),
     snapshot: {
       jobs: [job],
       planners: [{ id: 'planner-pty', label: 'Planner', agent: 'codex' }],
       running: 1,
       queued: 0,
       concurrencyLimit: 4,
-      shells: [],
+      shells: [] as OrchestratorShell[],
       roles: [],
     },
     jobs: vi.fn(),
@@ -52,16 +69,23 @@ const fixtures = vi.hoisted(() => {
 vi.mock('../../hooks/useOrchestratorQuotaWarnings', () => ({
   useOrchestratorQuotaWarnings: () => fixtures.quotaWarnings,
 }))
-vi.mock('../../lib/i18n', () => ({
-  useT: () => (key: string, values?: Record<string, string | number>) =>
-    key === 'orchestrator.percent'
-      ? `${values?.value}%`
-      : values
-        ? `${key} ${Object.values(values).join(' ')}`
-        : key,
-}))
+vi.mock('../../lib/i18n', async () => {
+  const { en } = await import('../../lib/i18n/messages/en')
+  const translate = (key: string, values?: Record<string, string | number>) => {
+    if (
+      key === 'orchestrator.disambiguatedPlanner' ||
+      key === 'orchestrator.disambiguatedPlannerSameAgent'
+    ) {
+      return en[key].replace(/\{(\w+)\}/g, (_, field) => String(values?.[field]))
+    }
+    if (key === 'orchestrator.percent') return `${values?.value}%`
+    return values ? `${key} ${Object.values(values).join(' ')}` : key
+  }
+  return { useT: () => translate }
+})
 vi.mock('../../lib/tauri', () => ({
   listenOrchestratorJobs: fixtures.listen,
+  listenOrchestratorFocusPlanner: vi.fn(async () => () => undefined),
   orchestratorJobs: fixtures.jobs,
   orchestratorAnswer: vi.fn(),
   orchestratorCancelJob: vi.fn(),
@@ -86,15 +110,11 @@ vi.mock('../../stores/nodeCostStore', () => ({
   ),
 }))
 vi.mock('../../stores/projectsStore', () => {
-  const project = {
-    id: 'project-1',
-    defaultCwd: 'C:\\repo',
-    paneGroups: [],
-    terminals: [{ id: 'planner-terminal', tabs: [{ id: 'tab-1', ptyId: 'planner-pty' }] }],
-  }
   const state = {
     preferences: { uiTheme: 'dark', terminalTheme: 'dark', orchestratorShortcuts: [] },
-    projects: [project],
+    get projects() {
+      return fixtures.projects
+    },
     closePane: vi.fn(),
     openTerminalWorkspace: vi.fn(),
     createTerminal: vi.fn(),
@@ -103,12 +123,16 @@ vi.mock('../../stores/projectsStore', () => {
   }
   return { useProjectsStore: (select: (state: unknown) => unknown) => select(state) }
 })
+function terminalsState() {
+  return {
+    byPtyId: Object.fromEntries([...fixtures.alivePtys].map((id) => [id, { alive: true }])),
+  }
+}
 vi.mock('../../stores/terminalsStore', () => ({
   useTerminalsStore: Object.assign(
-    (select: (state: unknown) => unknown) =>
-      select({ byPtyId: { 'planner-pty': { alive: true } } }),
+    (select: (state: unknown) => unknown) => select(terminalsState()),
     {
-      getState: () => ({ byPtyId: { 'planner-pty': { alive: true } } }),
+      getState: terminalsState,
     },
   ),
 }))
@@ -125,7 +149,9 @@ vi.mock('../../stores/uiStore', () => {
 })
 vi.mock('../modals/Modal', () => ({ Modal: () => null }))
 vi.mock('./OrchestratorInspector', () => ({ OrchestratorInspector: () => null }))
-vi.mock('./ShellNode', () => ({ ShellNode: () => null }))
+vi.mock('./ShellNode', () => ({
+  ShellNode: ({ shell }: { shell: OrchestratorShell }) => <span>{shell.name}</span>,
+}))
 vi.mock('./WorkerContextMenu', () => ({ WorkerContextMenu: () => null }))
 vi.mock('../XTermView/terminalWrite', () => ({ writePtyChunked: vi.fn() }))
 
@@ -153,11 +179,291 @@ beforeEach(() => {
 
 afterEach(() => {
   fixtures.quotaWarnings = []
+  fixtures.projects = [fixtures.project]
+  fixtures.alivePtys = new Set(['planner-pty'])
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   resizeCallback = undefined
   fixtures.snapshot.jobs[0].routing = null
+})
+
+const board = (
+  <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />
+)
+
+function plannerShell(name: string, plannerId: string | null, cwd = 'C:\\repo'): OrchestratorShell {
+  return {
+    id: name,
+    name,
+    ptyId: `orchestrator-${name}`,
+    owner: plannerId ? { kind: 'planner', id: plannerId } : null,
+    command: 'npm run dev',
+    cwd,
+    status: 'running',
+    exitCode: null,
+    startedAtMs: 0,
+  }
+}
+
+function groupedWith(ptyId: string | null) {
+  const [other] = fixtures.project.terminals
+  return {
+    ...fixtures.project,
+    paneGroups: [
+      {
+        id: 'group',
+        kind: 'orchestration' as const,
+        paneIds: ['grouped-terminal', 'board-terminal'],
+      },
+    ],
+    terminals: [
+      other,
+      {
+        id: 'grouped-terminal',
+        activeTabId: 'grouped-tab',
+        tabs: [{ id: 'grouped-tab', type: 'claude', ptyId }],
+      },
+    ],
+  }
+}
+
+describe('OrchestratorPane planner ownership', () => {
+  it('keeps foreign work off a standalone board and recovers ownerless and historical work by folder', async () => {
+    fixtures.projects = [
+      fixtures.project,
+      {
+        ...fixtures.project,
+        id: 'project-2',
+        terminals: [
+          {
+            id: 'foreign-terminal',
+            activeTabId: 'foreign-tab',
+            tabs: [{ id: 'foreign-tab', type: 'claude', ptyId: 'foreign-pty' }],
+          },
+        ],
+      },
+    ]
+    const [job] = fixtures.snapshot.jobs
+    fixtures.jobs.mockResolvedValue({
+      ...fixtures.snapshot,
+      planners: [
+        ...fixtures.snapshot.planners,
+        { id: 'foreign-pty', label: 'Foreign planner', agent: 'claude' },
+        { id: 'gone-pty', label: 'Former planner', agent: 'claude' },
+      ],
+      jobs: [
+        { ...job, cwd: 'C:\\elsewhere' },
+        { ...job, id: 'foreign-job', plannerId: 'foreign-pty', spec: 'Foreign job' },
+        {
+          ...job,
+          id: 'old-job',
+          plannerId: 'gone-pty',
+          spec: 'Historical job',
+          cwd: 'c:/REPO/sub',
+        },
+        { ...job, id: 'unowned-job', plannerId: null, spec: 'Ownerless job', cwd: 'c:/REPO' },
+        { ...job, id: 'sibling-job', plannerId: null, spec: 'Sibling job', cwd: 'C:\\repo2' },
+      ],
+      shells: [
+        plannerShell('Own shell', 'planner-pty', 'C:\\elsewhere'),
+        plannerShell('Foreign shell', 'foreign-pty'),
+        plannerShell('Historical shell', 'gone-pty', 'c:/REPO/sub'),
+        plannerShell('Historical shell outside the project', 'gone-pty', 'C:\\repo2'),
+        plannerShell('Ownerless shell', null, 'c:/REPO'),
+        plannerShell('Sibling shell', null, 'C:\\repo2'),
+      ],
+    })
+    render(board)
+
+    await screen.findByText('Build a thing')
+    expect(screen.getByText('Own shell')).toBeVisible()
+    expect(screen.getByText('Historical shell')).toBeVisible()
+    expect(screen.getByText('Ownerless shell')).toBeVisible()
+    expect(screen.queryByText('Foreign shell')).toBeNull()
+    expect(screen.queryByText('Sibling shell')).toBeNull()
+    expect(screen.queryByText('Foreign planner')).toBeNull()
+    expect(screen.getAllByRole('tab')).toHaveLength(3)
+
+    const formerPlanner = screen.getByRole('tab', { name: 'Former planner' })
+    expect(formerPlanner).toHaveTextContent(/^Former planner1$/)
+    fireEvent.click(formerPlanner)
+    expect(screen.getByText('Historical job')).toBeVisible()
+    expect(screen.queryByText('Historical shell outside the project')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'orchestrator.noPlanner' }))
+    expect(screen.getByText('Ownerless job')).toBeVisible()
+    expect(screen.queryByText('Sibling job')).toBeNull()
+    expect(screen.queryByText('Foreign job')).toBeNull()
+  })
+
+  it.each(['pending-pty', null])(
+    'opens on no planner until its own registers (initial PTY: %s)',
+    async (ptyId) => {
+      fixtures.projects = [groupedWith(ptyId)]
+      fixtures.jobs.mockResolvedValue({
+        ...fixtures.snapshot,
+        shells: [plannerShell('Other shell', 'planner-pty'), plannerShell('Folder shell', null)],
+      })
+      const { rerender } = render(board)
+
+      // A shell still running in the folder has to stay within reach while the planner is missing.
+      expect(await screen.findByText('Folder shell')).toBeVisible()
+      expect(screen.getByRole('tab')).toHaveAttribute('aria-selected', 'false')
+      expect(screen.queryByText('Build a thing')).toBeNull()
+      expect(screen.queryByText('Other shell')).toBeNull()
+
+      fixtures.projects = [groupedWith('pending-pty')]
+      rerender(
+        <OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />,
+      )
+      await act(async () => {
+        fixtures.push?.({
+          ...fixtures.snapshot,
+          planners: [
+            ...fixtures.snapshot.planners,
+            { id: 'pending-pty', label: 'Zulu planner', agent: 'claude' },
+          ],
+        })
+      })
+      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Zulu planner')
+      expect(screen.getByText('orchestrator.emptyPlanner')).toBeVisible()
+      expect(screen.queryByText('Build a thing')).toBeNull()
+
+      const otherTab = screen.getByRole('tab', { selected: false })
+      fireEvent.click(otherTab)
+      expect(otherTab).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByText('Build a thing')).toBeVisible()
+    },
+  )
+
+  it.each([false, true])(
+    'keeps the finished work of a planner that is not running (detached: %s)',
+    async (detached) => {
+      fixtures.projects = [groupedWith('stopped-pty')]
+      const [job] = fixtures.snapshot.jobs
+      fixtures.jobs.mockResolvedValue({
+        ...fixtures.snapshot,
+        planners: [
+          ...fixtures.snapshot.planners,
+          { id: 'stopped-pty', label: 'Stopped planner', agent: 'claude' },
+        ],
+        jobs: [
+          job,
+          { ...job, id: 'own-job', plannerId: 'stopped-pty', spec: 'Own result', status: 'done' },
+        ],
+      })
+      render(
+        <OrchestratorPane
+          projectId="project-1"
+          terminal={{ id: 'board-terminal' } as never}
+          detached={detached}
+        />,
+      )
+
+      expect(await screen.findByText('Own result')).toBeVisible()
+      expect(screen.getByRole('tab', { selected: true })).toHaveTextContent('Stopped planner')
+      expect(screen.queryByText('Build a thing')).toBeNull()
+    },
+  )
+
+  it('leaves closed planners of other projects off a board whose project has no folder', async () => {
+    fixtures.projects = [{ ...fixtures.project, defaultCwd: undefined as unknown as string }]
+    const [job] = fixtures.snapshot.jobs
+    fixtures.jobs.mockResolvedValue({
+      ...fixtures.snapshot,
+      planners: [
+        ...fixtures.snapshot.planners,
+        { id: 'gone-pty', label: 'Former planner', agent: 'claude' },
+      ],
+      jobs: [
+        job,
+        { ...job, id: 'old-job', plannerId: 'gone-pty', spec: 'Historical job' },
+        { ...job, id: 'unowned-job', plannerId: null, spec: 'Ownerless job' },
+      ],
+    })
+    render(board)
+
+    await screen.findByText('Build a thing')
+    expect(screen.queryByRole('tab', { name: 'Former planner' })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'orchestrator.noPlanner' })).toBeVisible()
+  })
+
+  it('does not repeat the agent when planners are named after it', async () => {
+    const [terminal] = fixtures.project.terminals
+    fixtures.projects = [
+      {
+        ...fixtures.project,
+        terminals: [
+          {
+            ...terminal,
+            tabs: [...terminal.tabs, { id: 'tab-2', ptyId: 'second', type: 'codex' }],
+          },
+        ],
+      },
+    ]
+    fixtures.jobs.mockResolvedValue({
+      ...fixtures.snapshot,
+      planners: [
+        { id: 'planner-pty', label: 'Codex', agent: 'codex' },
+        { id: 'second', label: 'Codex', agent: 'codex' },
+      ],
+    })
+    render(board)
+
+    const tab = await screen.findByRole('tab', { name: 'planne · Codex' })
+    expect(tab).toHaveAttribute('title', 'planne · Codex')
+    expect(screen.getByRole('tab', { name: 'second · Codex' })).toBeVisible()
+  })
+
+  it('labels same-name live and historical planners consistently across snapshot order changes', async () => {
+    const [terminal] = fixtures.project.terminals
+    fixtures.projects = [
+      {
+        ...fixtures.project,
+        terminals: [
+          {
+            ...terminal,
+            tabs: [...terminal.tabs, { id: 'tab-2', ptyId: 'planner-peer', type: 'codex' }],
+          },
+        ],
+      },
+    ]
+    const [job] = fixtures.snapshot.jobs
+    const planners = [
+      { id: 'planner-pty', label: 'Planner', agent: 'codex' },
+      { id: 'planner-peer', label: 'Planner', agent: 'codex' },
+      { id: 'planner-old', label: 'Planner', agent: 'claude' },
+      { id: 'other-pty', label: 'Unique planner', agent: 'cursor' },
+    ]
+    const jobs = [
+      job,
+      { ...job, id: 'old-job', plannerId: 'planner-old' },
+      { ...job, id: 'other-job', plannerId: 'other-pty' },
+    ]
+    fixtures.jobs.mockResolvedValue({ ...fixtures.snapshot, planners, jobs })
+    render(board)
+    await screen.findAllByRole('tab')
+
+    const labels = () => screen.getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))
+    const before = labels()
+    expect(before).toEqual([
+      'planner-pe · Codex · Planner',
+      'planner-pt · Codex · Planner',
+      'planner-o · Claude Code · Planner',
+      'Unique planner',
+    ])
+    for (const label of before) {
+      expect(screen.getByRole('tab', { name: label ?? '' })).toHaveTextContent(label ?? '')
+    }
+    await act(async () => {
+      fixtures.push?.({
+        ...fixtures.snapshot,
+        planners: [...planners].reverse(),
+        jobs: [...jobs].reverse(),
+      })
+    })
+    expect(labels()).toEqual(before)
+  })
 })
 
 describe('OrchestratorPane quota pills', () => {

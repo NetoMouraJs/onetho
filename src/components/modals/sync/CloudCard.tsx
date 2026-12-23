@@ -2,6 +2,7 @@ import { Cloud, Github, Loader2, LogOut, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { saveFile } from '../../../lib/dialog'
+import { BRAND_COMMAND } from '../../../lib/brand'
 import { useT } from '../../../lib/i18n'
 import { checkRemoteChanges, type RemoteChanges, summarizeResult, syncNow } from '../../../lib/sync'
 import { IMPLEMENTED_SCOPES, type ImplementedScope } from '../../../lib/sync/contract'
@@ -282,7 +283,7 @@ export function CloudCard({ open }: { open: boolean }) {
   const exportAccount = async () => {
     const target = await saveFile({
       title: t('sync.account.export'),
-      defaultPath: 'alethe-cloud-export.json',
+      defaultPath: `${BRAND_COMMAND}-cloud-export.json`,
       filters: [{ name: 'JSON', extensions: ['json'] }],
     })
     if (!target) return

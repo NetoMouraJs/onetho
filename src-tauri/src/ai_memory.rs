@@ -1290,10 +1290,11 @@ mod tests {
     use super::*;
 
     fn version_probe_command(script: &str) -> Command {
+        // Not PowerShell: its cold start took over 30s on a slow CI runner.
         #[cfg(windows)]
-        let mut command = Command::new("powershell.exe");
+        let mut command = Command::new("cmd.exe");
         #[cfg(windows)]
-        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        command.args(["/D", "/C", script]);
         #[cfg(not(windows))]
         let mut command = Command::new("sh");
         #[cfg(not(windows))]
@@ -1302,13 +1303,24 @@ mod tests {
         command
     }
 
+    /// For the probes that must hang: PowerShell sleeps in the process itself, so killing it leaves
+    /// nothing behind.
+    fn hung_probe_command(script: &str) -> Command {
+        #[cfg(windows)]
+        {
+            let mut command = Command::new("powershell.exe");
+            command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+            hide_console(&mut command);
+            command
+        }
+        #[cfg(not(windows))]
+        version_probe_command(script)
+    }
+
     #[test]
     fn version_probe_returns_successful_version_output() {
-        #[cfg(windows)]
-        let script = "[Console]::Out.Write('ai-memory 3.1.1')";
-        #[cfg(not(windows))]
-        let script = "printf 'ai-memory 3.1.1'";
-        // Cold PowerShell on CI can exceed the production 3s probe budget.
+        let script = "echo ai-memory 3.1.1";
+        // A busy CI runner can exceed the production 3s probe budget.
         assert_eq!(
             probe_version_with_timeout(version_probe_command(script), Duration::from_secs(30)),
             Some("ai-memory 3.1.1".to_string())
@@ -1317,7 +1329,7 @@ mod tests {
 
     #[test]
     fn version_probe_rejects_unsuccessful_commands() {
-        // Same Windows cold-start allowance as the successful probe test above.
+        // Same allowance as the successful probe test above.
         assert_eq!(
             probe_version_with_timeout(version_probe_command("exit 1"), Duration::from_secs(30)),
             None
@@ -1332,7 +1344,7 @@ mod tests {
         let script = "printf 'ai-memory 3.1.1'; exec sleep 60";
         let started = std::time::Instant::now();
         assert_eq!(
-            probe_version_with_timeout(version_probe_command(script), Duration::from_millis(200)),
+            probe_version_with_timeout(hung_probe_command(script), Duration::from_millis(200)),
             None
         );
         assert!(started.elapsed() < VERSION_PROBE_TIMEOUT);
@@ -1354,7 +1366,7 @@ mod tests {
         let script = "exec 1>&-; exec sleep 60";
         let started = std::time::Instant::now();
         assert_eq!(
-            probe_version_with_timeout(version_probe_command(script), Duration::from_millis(200)),
+            probe_version_with_timeout(hung_probe_command(script), Duration::from_millis(200)),
             None
         );
         assert!(started.elapsed() < VERSION_PROBE_TIMEOUT);

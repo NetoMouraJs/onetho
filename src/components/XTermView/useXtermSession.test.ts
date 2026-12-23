@@ -8,7 +8,7 @@ import {
   markCodexInitialPromptPasted,
   pendingCodexInitialPrompt,
 } from '../../lib/agentPromptDelivery'
-import { plannerLabelFor } from '../../lib/claudeMcpConfigs'
+import { useKeybindings } from '../../hooks/useKeybindings'
 import { plannerLabelFor } from '../../lib/claudeMcpConfigs'
 import {
   resetCodexSessionTrackingForTests,
@@ -17,6 +17,7 @@ import {
 import { resetSessionClaimsForTests } from '../../lib/sessionDiscovery'
 import { peekSession, saveSession } from '../../lib/sessionResume'
 import * as tauri from '../../lib/tauri'
+import { openAgentLinkTerminalSetup } from '../../lib/tauri/orchestrator'
 import { EMPTY_PROJECTS_FILE } from '../../lib/types'
 import type { AgentHookPayload } from '../../stores/agentCanvasStore'
 import { useProjectsStore } from '../../stores/projectsStore'
@@ -123,6 +124,10 @@ vi.mock('@xterm/addon-webgl', () => ({
 }))
 vi.mock('@xterm/addon-unicode11', () => ({ Unicode11Addon: class {} }))
 vi.mock('../../lib/ptyVisibility', () => ({ usePtyPanelVisible: () => pane.visible }))
+vi.mock('../../lib/tauri/orchestrator', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/tauri/orchestrator')>()),
+  openAgentLinkTerminalSetup: vi.fn(async () => []),
+}))
 vi.mock('../../lib/tauri', async (importOriginal) => ({
   ...(await importOriginal<typeof tauri>()),
   ptyExists: vi.fn(async () => false),
@@ -142,6 +147,7 @@ vi.mock('../../lib/tauri', async (importOriginal) => ({
     }
   }),
   findCliLauncher: vi.fn(async () => 'claude'),
+  createCursorChat: vi.fn(async () => 'minted-chat'),
   claudeSessionExists: vi.fn(async () => true),
   snapshotCodexSessions: vi.fn(async () => []),
   agentHooksSettingsPath: vi.fn(async () => 'hooks.json'),
@@ -391,6 +397,28 @@ describe('Codex terminal session lifecycle', () => {
     expect(tauri.snapshotCodexSessions).not.toHaveBeenCalled()
   })
 
+  it('prepares the enabled OpenAgentLink connector before spawning Codex', async () => {
+    const { input } = codexPane()
+    const { preferences } = useProjectsStore.getState()
+    useProjectsStore.setState({
+      preferences: {
+        ...preferences,
+        enabledFeatures: { ...preferences.enabledFeatures, openAgentLink: true },
+      },
+    })
+    const override = 'mcp_servers.openagentlink={command="node.exe"}'
+    vi.mocked(openAgentLinkTerminalSetup).mockResolvedValueOnce(['-c', override])
+    renderHook(() => useXtermSession(input))
+    await waitFor(() => expect(input.setBootPhase).toHaveBeenCalledWith('ready'))
+    expect(openAgentLinkTerminalSetup).toHaveBeenCalledWith('codex', 'D:/repo', true)
+    expect(tauri.spawnPty).toHaveBeenCalledWith(
+      expect.objectContaining({ extraArgs: expect.arrayContaining(['-c', override]) }),
+    )
+    expect(vi.mocked(openAgentLinkTerminalSetup).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(tauri.spawnPty).mock.invocationCallOrder[0],
+    )
+  })
+
   it('adopts the conversation the watcher reports, then the one created by /new', async () => {
     const { input, tabId } = codexPane()
     renderHook(() => useXtermSession(input))
@@ -485,6 +513,30 @@ describe('pane visibility', () => {
     pane.visible = true
     view.rerender()
     await waitFor(() => expect(tauri.attachPty).toHaveBeenCalledWith('pty-0'))
+  })
+})
+
+describe('app shortcuts with the terminal focused', () => {
+  // The same order as in the app: the window listener first, then the terminal.
+  const press = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+    document.body.dispatchEvent(event)
+    return pane.keyHandler?.(event)
+  }
+
+  it('keeps the keys the app handled from the terminal and sends it the others', async () => {
+    const input = params()
+    renderHook(() => {
+      useKeybindings()
+      useXtermSession(input)
+    })
+    await waitFor(() => expect(input.setBootPhase).toHaveBeenCalledWith('ready'))
+    expect(press({ key: 'Escape' })).toBe(true)
+    expect(press({ key: 'r', ctrlKey: true })).toBe(true)
+    expect(press({ key: 't', ctrlKey: true })).toBe(false)
+    expect(press({ key: 'P', ctrlKey: true, shiftKey: true })).toBe(false)
+    // That opened a dialog, so this Escape is for the dialog.
+    expect(press({ key: 'Escape' })).toBe(false)
   })
 })
 
@@ -684,5 +736,105 @@ describe('fullscreen terminal lifecycle', () => {
 
     expect(terminal.scrollLines).not.toHaveBeenCalled()
     expect(terminal.writes.join('')).not.toContain('\x1b[?1049l')
+  })
+})
+
+describe('project custom agent launch', () => {
+  const uuid = '11111111-1111-4111-8111-111111111111'
+  const spawned = () => vi.mocked(tauri.spawnPty).mock.calls[0][0]
+
+  function customPane(overrides: Partial<ReturnType<typeof params>>): ReturnType<typeof params> {
+    return {
+      ...params(),
+      sessionId: undefined,
+      customLaunch: { agentId: 'a1' },
+      ...overrides,
+    }
+  }
+
+  async function launch(input: ReturnType<typeof params>) {
+    renderHook(() => useXtermSession(input))
+    await waitFor(() => expect(input.setBootPhase).toHaveBeenCalledWith('ready'))
+  }
+
+  it('opens the typed conversation and hands its id to the tab', async () => {
+    const input = customPane({ extraArgs: ['--resume', uuid, '--model', 'opus'] })
+    await launch(input)
+
+    expect(spawned().extraArgs?.slice(0, 4)).toEqual(['--resume', uuid, '--model', 'opus'])
+    expect(spawned().extraArgs).not.toContain('--session-id')
+    expect(input.onSessionIdRef.current).toHaveBeenCalledWith(uuid)
+  })
+
+  it('adopts the conversation of a typed --continue from the hook', async () => {
+    const input = customPane({ extraArgs: ['--continue'] })
+    await launch(input)
+
+    expect(input.onSessionIdRef.current).not.toHaveBeenCalled()
+    act(() => emit('continued-chat'))
+    expect(input.onSessionIdRef.current).toHaveBeenLastCalledWith('continued-chat')
+  })
+
+  it('follows the tab conversation once it has one', async () => {
+    await launch(
+      customPane({
+        sessionId: 'own-chat',
+        extraArgs: ['--continue', '--fork-session', '--verbose'],
+      }),
+    )
+
+    const args = spawned().extraArgs ?? []
+    expect(args.slice(0, 2)).toEqual(['--resume', 'own-chat'])
+    expect(args).toContain('--verbose')
+    expect(args).not.toContain('--continue')
+    expect(args).not.toContain('--fork-session')
+  })
+
+  it('starts fresh, without the typed session, when the tab conversation is gone', async () => {
+    vi.mocked(tauri.claudeSessionExists).mockResolvedValueOnce(false)
+    await launch(customPane({ sessionId: uuid, extraArgs: ['--resume', uuid] }))
+
+    expect(spawned().extraArgs).toContain('--session-id')
+    expect(spawned().extraArgs).not.toContain('--resume')
+  })
+
+  it('does not create a Cursor chat when the command already picks one', async () => {
+    await launch(customPane({ command: 'cursor', extraArgs: ['--continue'] }))
+
+    expect(tauri.createCursorChat).not.toHaveBeenCalled()
+    expect(spawned().extraArgs).toContain('--continue')
+    expect(spawned().extraArgs).not.toContain('--resume')
+  })
+
+  it('runs a plain command without sessions, hooks or the shell from Preferences', async () => {
+    const { preferences } = useProjectsStore.getState()
+    useProjectsStore.setState({ preferences: { ...preferences, shellPath: 'C:/pwsh.exe' } })
+    vi.mocked(tauri.findCliLauncher).mockResolvedValueOnce('C:/node/npm.cmd')
+    await launch(
+      customPane({
+        command: null,
+        extraArgs: ['run', 'dev'],
+        runAsAdmin: true,
+        customLaunch: { agentId: 'a1', command: 'npm' },
+      }),
+    )
+
+    expect(tauri.findCliLauncher).toHaveBeenCalledWith('npm')
+    expect(spawned()).toMatchObject({
+      command: 'npm',
+      launcherOverride: 'C:/node/npm.cmd',
+      extraArgs: ['run', 'dev'],
+      runAsAdmin: false,
+    })
+    expect(peekSession('tab-0')).toBeNull()
+  })
+
+  it('warns instead of opening a shell when the command is not found', async () => {
+    vi.mocked(tauri.findCliLauncher).mockResolvedValueOnce(null)
+    const input = customPane({ command: null, customLaunch: { agentId: 'a1', command: 'nope' } })
+    renderHook(() => useXtermSession(input))
+
+    await waitFor(() => expect(input.setCommandNotFound).toHaveBeenCalledWith('nope'))
+    expect(tauri.spawnPty).not.toHaveBeenCalled()
   })
 })

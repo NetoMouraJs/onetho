@@ -6,10 +6,16 @@ vi.mock('../MarkdownPane/MarkdownRenderer', () => ({
   MarkdownRenderer: ({ content }: { content: string }) => <div>{content}</div>,
 }))
 // Real Tauri glue is unavailable in jsdom; the media strip calls this to build thumbnail `src`s.
-vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path }))
+// The Features page also asks for the OpenAgentLink status, which never answers here.
+vi.mock('@tauri-apps/api/core', () => ({
+  convertFileSrc: (path: string) => path,
+  invoke: () => new Promise(() => undefined),
+}))
 
 import type { TFunction } from '../../lib/i18n'
 import type { OrchestratorJob, OrchestratorShell } from '../../lib/tauri/orchestrator'
+import { useProjectsStore } from '../../stores/projectsStore'
+import { FeaturesPage } from '../modals/preferences/FeaturesPage'
 import { OrchestratorInspector } from './OrchestratorInspector'
 
 afterEach(cleanup)
@@ -73,6 +79,33 @@ const base = {
 }
 
 describe('OrchestratorInspector', () => {
+  it('shows the managed job integration only while OpenAgentLink is enabled in Features', () => {
+    const { enabledFeatures } = useProjectsStore.getState().preferences
+    try {
+      render(
+        <>
+          <FeaturesPage />
+          <OrchestratorInspector {...base} target={{ kind: 'worker', job: job() }} />
+        </>,
+      )
+
+      const feature = screen.getByRole('button', { name: /^OpenAgentLink\b/ })
+      expect(feature.getAttribute('aria-pressed')).toBe('false')
+      expect(screen.queryByText('orchestrator.oal.title')).toBeNull()
+
+      fireEvent.click(feature)
+      expect(feature.getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByText('orchestrator.oal.title')).toBeTruthy()
+
+      fireEvent.click(feature)
+      expect(feature.getAttribute('aria-pressed')).toBe('false')
+      expect(screen.queryByText('orchestrator.oal.title')).toBeNull()
+    } finally {
+      cleanup()
+      useProjectsStore.getState().setPreferences({ enabledFeatures })
+    }
+  })
+
   it('shows a worker\u2019s plan and report, and its diff tab on demand', () => {
     const onLoadDiff = vi.fn()
     render(

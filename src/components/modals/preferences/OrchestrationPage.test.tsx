@@ -18,7 +18,11 @@ vi.mock('../../../lib/tauri/orchestrator', () => ({
 }))
 
 vi.mock('../../../lib/tauri/agents', () => ({
-  discoverProviderModels: vi.fn(async () => [{ id: 'cursor-test', label: 'Cursor Test Model' }]),
+  discoverProviderModels: vi.fn(async (provider: string) =>
+    provider === 'grok'
+      ? [{ id: 'grok-test', label: 'Grok Test Model' }]
+      : [{ id: 'cursor-test', label: 'Cursor Test Model' }],
+  ),
 }))
 
 const reviewer: OrchestrationRole = {
@@ -191,6 +195,83 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     expect(screen.getByRole('option', { name: 'high' })).toBeTruthy()
   })
 
+  it('lists the four Claude aliases on a Claude role', () => {
+    withRoles([
+      {
+        name: 'executor',
+        agent: 'claude',
+        model: null,
+        effort: null,
+        readOnly: false,
+        timeoutSeconds: null,
+      },
+    ])
+    render(<OrchestrationPage />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Model for executor' }))
+    expect(screen.getByRole('option', { name: 'Opus (latest)' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Sonnet (latest)' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'Haiku (latest)' })).toBeTruthy()
+    expect(
+      screen.getByRole('option', { name: 'Fable (latest, may use extra credits)' }),
+    ).toBeTruthy()
+  })
+
+  it('saves the Claude alias chosen for a role', () => {
+    withRoles([
+      {
+        name: 'executor',
+        agent: 'claude',
+        model: null,
+        effort: null,
+        readOnly: false,
+        timeoutSeconds: null,
+      },
+    ])
+    render(<OrchestrationPage />)
+
+    choose('Model for executor', 'Sonnet (latest)')
+    expect(orchestration().roles[0].model).toBe('sonnet')
+  })
+
+  it('keeps a model id typed by hand on a Claude role', () => {
+    withRoles([
+      {
+        name: 'executor',
+        agent: 'claude',
+        model: 'claude-opus-5-5',
+        effort: null,
+        readOnly: false,
+        timeoutSeconds: null,
+      },
+    ])
+    render(<OrchestrationPage />)
+
+    expect(screen.getByRole('button', { name: 'Model for executor' }).textContent).toContain(
+      'claude-opus-5-5',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Model for executor' }))
+    expect(screen.getByRole('option', { name: 'claude-opus-5-5' })).toBeTruthy()
+  })
+
+  it('shows the models the Grok CLI returns', async () => {
+    withRoles([
+      {
+        name: 'scout',
+        agent: 'grok',
+        model: null,
+        effort: null,
+        readOnly: true,
+        timeoutSeconds: null,
+      },
+    ])
+    render(<OrchestrationPage />)
+    await act(async () => {})
+
+    fireEvent.click(screen.getByRole('button', { name: 'Model for scout' }))
+    expect(screen.getByRole('option', { name: 'Grok Test Model' })).toBeTruthy()
+  })
+
   it('offers the efforts Claude Code takes for a Claude role', () => {
     withRoles([
       {
@@ -338,5 +419,35 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     fireEvent.click(screen.getByRole('option', { name: 'Claude Code' }))
     expect(orchestration().roles[2]).toMatchObject({ name: 'reviewer', orchestrator: 'claude' })
     expect(orchestration().roles[0].fallback).toBe('reviewer')
+  })
+
+  it('saves a token limit only on leaving the field, never a half-typed number', () => {
+    withRoles([reviewer])
+    render(<OrchestrationPage />)
+
+    const job = screen.getByRole('spinbutton', { name: /^Token limit per job/ })
+    for (const typed of ['1', '10', '1000000']) {
+      fireEvent.change(job, { target: { value: typed } })
+      expect(orchestration().jobTokenLimit).toBe(0)
+    }
+    fireEvent.blur(job)
+    expect(orchestration().jobTokenLimit).toBe(1_000_000)
+
+    const day = screen.getByRole('spinbutton', { name: /^Token limit per day/ })
+    fireEvent.change(day, { target: { value: '5000000' } })
+    fireEvent.keyDown(day, { key: 'Enter' })
+    expect(orchestration().dayTokenLimit).toBe(5_000_000)
+
+    // Emptied, the general limits keep their value and the role goes back to the general one.
+    fireEvent.change(job, { target: { value: '' } })
+    fireEvent.blur(job)
+    expect(orchestration().jobTokenLimit).toBe(1_000_000)
+    const role = screen.getByRole('spinbutton', { name: 'Token limit for reviewer' })
+    fireEvent.change(role, { target: { value: '2000000' } })
+    fireEvent.blur(role)
+    expect(orchestration().roles[0].tokenLimit).toBe(2_000_000)
+    fireEvent.change(role, { target: { value: '' } })
+    fireEvent.blur(role)
+    expect(orchestration().roles[0].tokenLimit ?? null).toBeNull()
   })
 })

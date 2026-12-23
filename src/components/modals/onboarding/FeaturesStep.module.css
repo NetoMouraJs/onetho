@@ -280,6 +280,12 @@
   color: var(--fg);
 }
 
+.setupWarning {
+  margin: 0 0 8px 40px;
+  color: var(--status-waiting);
+  font-size: 11px;
+}
+
 .empty {
   padding: 26px 0;
   text-align: center;
