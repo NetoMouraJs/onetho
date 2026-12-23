@@ -279,7 +279,13 @@ impl PerTurnRun {
         let output = self.dir.join(self.manifest.output_file);
         let stderr = self.dir.join("stderr.txt");
         let read_only = opening.sandbox == "read-only";
-        let mut env: Vec<(String, String)> = opening.env.to_vec();
+        // Same order as `worker_command`: ai-memory first, then the role, so the role wins a clash.
+        let mut env: Vec<(String, String)> = opening
+            .memory_env
+            .iter()
+            .chain(opening.env.iter())
+            .cloned()
+            .collect();
 
         if self.manifest.permission_prep == PermissionPrep::CursorCliConfig {
             let config_dir = config_dir.ok_or("Cursor permission configuration directory missing")?;
@@ -287,7 +293,8 @@ impl PerTurnRun {
                 format!("cannot create the Cursor session directory: {error}")
             })?;
             let config = config_dir.join("cli-config.json");
-            let config_value = cursor_permission_config(read_only, opening.allow_mcp)?;
+            let config_value =
+                cursor_permission_config(read_only, opening.allow_mcp, ai_memory_no_recall(opening))?;
             fs::write(&config, config_value.to_string())
                 .map_err(|error| format!("cannot write Cursor permission configuration: {error}"))?;
             env.push((
@@ -462,7 +469,10 @@ pub fn expand_args(
                 }
             }
             ArgSlot::Prompt => args.push(opening.prompt.into()),
-            ArgSlot::Extra => args.extend(opening.extra_args.iter().cloned()),
+            ArgSlot::Extra => {
+                args.extend(opening.memory_args.iter().cloned());
+                args.extend(opening.extra_args.iter().cloned());
+            }
         }
     }
     args
@@ -686,7 +696,18 @@ pub fn reject_redirected_cursor_launcher(program: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn cursor_permission_config(read_only: bool, allow_mcp: bool) -> Result<Value, String> {
+/// Reviewer and QA lose ai-memory recall. The role recorded for the session is the mapped name.
+fn ai_memory_no_recall(opening: &WorkerOpening<'_>) -> bool {
+    opening.memory_env.iter().any(|(key, value)| {
+        key == "AI_MEMORY_SESSION_ROLE" && (value == "reviewer" || value == "qa")
+    })
+}
+
+pub fn cursor_permission_config(
+    read_only: bool,
+    allow_mcp: bool,
+    no_recall: bool,
+) -> Result<Value, String> {
     let existing = std::env::var_os("CURSOR_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| {
@@ -737,6 +758,9 @@ pub fn cursor_permission_config(read_only: bool, allow_mcp: bool) -> Result<Valu
     };
     if !allow_mcp {
         rules.push("Mcp(*:*)");
+    }
+    if no_recall {
+        rules.push("Mcp(ai-memory:*)");
     }
     for rule in rules {
         let rule = json!(rule);
@@ -802,6 +826,8 @@ mod tests {
             extra_args: &["--add-dir".into(), "../docs".into()],
             env: &[],
             allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
         };
         let cursor = expand_args(CURSOR.args_read_only, &opening, opening.resume_thread);
         let sep = cursor.iter().position(|arg| arg == "--").unwrap();
@@ -846,17 +872,17 @@ mod tests {
 
     #[test]
     fn cursor_permission_config_denies_mcp_unless_allowed() {
-        let denied = cursor_permission_config(true, false).unwrap();
+        let denied = cursor_permission_config(true, false, false).unwrap();
         let deny = denied["permissions"]["deny"].as_array().unwrap();
         assert!(deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
         assert!(deny.iter().any(|rule| rule == "Shell(*)"), "{deny:?}");
 
-        let allowed = cursor_permission_config(true, true).unwrap();
+        let allowed = cursor_permission_config(true, true, false).unwrap();
         let deny = allowed["permissions"]["deny"].as_array().unwrap();
         assert!(!deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
         assert!(deny.iter().any(|rule| rule == "Write(**)"), "{deny:?}");
 
-        let writable = cursor_permission_config(false, false).unwrap();
+        let writable = cursor_permission_config(false, false, false).unwrap();
         let deny = writable["permissions"]["deny"].as_array().unwrap();
         assert!(deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
         assert!(
@@ -864,6 +890,85 @@ mod tests {
                 .any(|rule| rule.as_str() == Some("Shell(git push*)")),
             "{deny:?}"
         );
+        assert!(
+            !deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"),
+            "{deny:?}"
+        );
+    }
+
+    #[test]
+    fn cursor_permission_config_denies_ai_memory_for_reviewer_and_qa_and_keeps_existing_rules() {
+        let before = cursor_permission_config(true, true, false).unwrap();
+        let before_deny = before["permissions"]["deny"].as_array().unwrap().clone();
+
+        let cut = cursor_permission_config(true, true, true).unwrap();
+        let deny = cut["permissions"]["deny"].as_array().unwrap();
+        assert!(deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"), "{deny:?}");
+        assert!(!deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
+        for rule in &before_deny {
+            assert!(deny.contains(rule), "existing rule dropped: {rule} in {deny:?}");
+        }
+
+        let allowed = cursor_permission_config(true, true, false).unwrap();
+        let deny = allowed["permissions"]["deny"].as_array().unwrap();
+        assert!(!deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"), "{deny:?}");
+    }
+
+    #[test]
+    fn a_per_turn_launch_sets_ai_memory_before_the_role_environment() {
+        let memory_env = [
+            ("AI_MEMORY_SESSION_ROLE".into(), "reviewer".into()),
+            ("SHARED".into(), "memory".into()),
+        ];
+        let role_env = [("SHARED".into(), "role".into())];
+        let memory_args = ["--deny".into(), "MCPTool(ai-memory__*)".into()];
+        let opening = WorkerOpening {
+            cwd: ".",
+            prompt: "p",
+            resume_thread: None,
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: None,
+            effort: None,
+            extra_args: &[],
+            env: &role_env,
+            allow_mcp: false,
+            memory_args: &memory_args,
+            memory_env: &memory_env,
+        };
+        let run = PerTurnRun::prepare(&GROK, Path::new("fake-grok.exe"), &opening, None).unwrap();
+        #[cfg(windows)]
+        {
+            let launch: Value =
+                serde_json::from_str(&fs::read_to_string(run.dir().join("launch.json")).unwrap())
+                    .unwrap();
+            assert_eq!(launch["env"]["AI_MEMORY_SESSION_ROLE"], "reviewer");
+            assert_eq!(launch["env"]["SHARED"], "role");
+            let arguments = launch["arguments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>();
+            assert!(
+                arguments
+                    .windows(2)
+                    .any(|pair| pair == ["--deny", "MCPTool(ai-memory__*)"]),
+                "{arguments:?}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let memory_at = run.command.find("'SHARED=memory'").expect("memory env");
+            let role_at = run.command.find("'SHARED=role'").expect("role env");
+            assert!(memory_at < role_at, "{}", run.command);
+            assert!(
+                run.command.contains("'--deny' 'MCPTool(ai-memory__*)'"),
+                "{}",
+                run.command
+            );
+        }
     }
 
     #[cfg(windows)]
@@ -915,6 +1020,8 @@ mod tests {
             extra_args: &[],
             env: &[],
             allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
         };
         let run = PerTurnRun::prepare(&GROK, &script, &opening, None).expect("prepare grok turn");
 

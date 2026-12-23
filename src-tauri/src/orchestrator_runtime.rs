@@ -80,6 +80,10 @@ pub(super) struct WorkerOpening<'a> {
     pub env: &'a [(String, String)],
     /// Whether the worker may use MCP tools (#74). Cursor/Claude enforce; others reject enable.
     pub allow_mcp: bool,
+    /// Arguments ai-memory adds for this start. Applied before the role's own (#157).
+    pub memory_args: &'a [String],
+    /// Environment ai-memory adds for this start. The role's variables are set after these (#157).
+    pub memory_env: &'a [(String, String)],
 }
 
 type WorkerRequest = (Arc<Mutex<ChildStdin>>, Value);
