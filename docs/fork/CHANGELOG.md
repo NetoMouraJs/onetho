@@ -45,6 +45,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- Workers with the `plan-reviewer`, `coder-reviewer` and `plan-tester` roles no longer
+  have ai-memory tools, so reviews and tests stay independent. Grok and Cursor workers
+  now get the same ai-memory settings as Codex and Claude, with their role and job label
+  ([#157](https://github.com/NetoMouraJs/onetho/issues/157)).
 - The Grok model list shows the models the CLI reports
   ([#141](https://github.com/NetoMouraJs/onetho/issues/141)). Banner lines such as the
   sign-in notice are ignored, and the CLI default is left to the role's own default.

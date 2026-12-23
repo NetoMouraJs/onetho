@@ -2615,7 +2615,9 @@ mod tests {
         }
 
         let agent = std::env::var("ONETHO_LIVE_AGENT").expect("ONETHO_LIVE_AGENT");
-        let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/alethe.exe");
+        // This test runs from the `deps` folder of the same build, wherever that is.
+        let test = std::env::current_exe().unwrap();
+        let exe = test.ancestors().nth(2).unwrap().join("alethe.exe");
         assert!(exe.exists(), "build the app first");
         let core = Core::default();
         let rooms = Arc::new(Rooms::default());
