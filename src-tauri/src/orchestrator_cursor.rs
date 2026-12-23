@@ -670,7 +670,6 @@ mod tests {
             assert_eq!(launch["env"]["CURSOR_TEAM"], "docs", "{}", launch["env"]);
             let deny = cursor_deny(&first);
             assert!(deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"), "{deny:?}");
-            assert!(!deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
         }
 
         complete(&core, "job-01", &first, "tested");
@@ -720,9 +719,9 @@ mod tests {
         assert_cursor_memory_env(&run, "builder");
         #[cfg(windows)]
         {
-            let deny = cursor_deny(&run);
-            assert!(!deny.iter().any(|rule| rule == "Mcp(ai-memory:*)"), "{deny:?}");
-            assert!(!deny.iter().any(|rule| rule == "Mcp(*:*)"), "{deny:?}");
+            // Compared with today's rules: the user's own Cursor file may already deny these.
+            let today = per_turn::cursor_permission_config(true, true, false).unwrap();
+            assert_eq!(json!(cursor_deny(&run)), today["permissions"]["deny"]);
         }
     }
 

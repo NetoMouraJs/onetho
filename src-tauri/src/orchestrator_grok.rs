@@ -651,11 +651,13 @@ mod tests {
     }
 
     #[test]
-    fn a_grok_worker_gets_the_ai_memory_variables_when_rooms_are_on() {
+    fn a_grok_worker_gets_the_ai_memory_and_the_hook_variables_when_rooms_are_on() {
         let core = Core::default();
         core.set_shell_host(Arc::new(RecordingHost::default()));
         core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
         core.set_worker_rooms(Arc::new(SilentRooms));
+        // No Grok home: the hook file in the user's own folder is left alone.
+        core.set_worker_hooks(Some(9), None, None);
         core.apply_settings(
             serde_json::from_value(json!({
                 "maxConcurrent": 1,
@@ -671,11 +673,29 @@ mod tests {
             json!({ "tasks": ["Review"], "role": "plan-reviewer", "cwd": std::env::temp_dir() }),
         )
         .unwrap();
-        let run = shell(&core, "job-01");
-        assert_grok_memory_env(&run, "reviewer");
+
+        let first = shell(&core, "job-01");
+        assert_reviewer_with_hook(&first);
+        complete(&core, "job-01", &first, "reviewed");
+        call(
+            &core,
+            None,
+            "oc_send",
+            json!({ "jobId": "job-01", "message": "Again" }),
+        )
+        .unwrap();
+        let second = shell(&core, "job-01");
+        assert_ne!(second.serial, first.serial);
+        assert_reviewer_with_hook(&second);
+    }
+
+    fn assert_reviewer_with_hook(run: &GrokRun) {
+        assert_grok_memory_env(run, "reviewer");
         #[cfg(windows)]
         {
-            let (_, arguments) = grok_launch_memory(&run);
+            let (env, arguments) = grok_launch_memory(run);
+            assert_eq!(env["ONETHO_WORKER_HOOK_PORT"], "9");
+            assert!(env["ONETHO_WORKER_HOOK_TOKEN"].is_string());
             assert!(
                 arguments
                     .windows(2)
@@ -685,11 +705,13 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            assert!(
-                run.command.contains("'--deny' 'MCPTool(ai-memory__*)'"),
-                "{}",
-                run.command
-            );
+            for part in [
+                "'ONETHO_WORKER_HOOK_PORT=9'",
+                "'ONETHO_WORKER_HOOK_TOKEN=",
+                "'--deny' 'MCPTool(ai-memory__*)'",
+            ] {
+                assert!(run.command.contains(part), "{}", run.command);
+            }
         }
     }
 
