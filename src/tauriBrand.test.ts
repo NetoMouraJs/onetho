@@ -14,6 +14,16 @@ import {
 const source = readFileSync(resolve('src-tauri/tauri.conf.json'), 'utf8')
 const config = JSON.parse(source)
 
+/** The id minisign gives a key, read from its bytes and not from the comment beside them. */
+function keyId(pubkey: string): string {
+  const [, key] = atob(pubkey).trim().split('\n')
+  const id = Array.from(atob(key).slice(2, 10), (char) => char.charCodeAt(0))
+  return id
+    .reverse()
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
 // An upstream merge once replaced these values, and Onetho offered to install Alethe.
 describe('Tauri configuration of the fork', () => {
   it('looks for updates only in the releases of the fork', () => {
@@ -21,6 +31,11 @@ describe('Tauri configuration of the fork', () => {
       `${BRAND_REPOSITORY_URL}/releases/latest/download/latest.json`,
     ])
     expect(source).not.toContain(UPSTREAM_REPOSITORY_URL)
+  })
+
+  // Installed builds only accept updates signed with this key. Changing it strands all of them.
+  it('accepts only updates signed with the key of the fork', () => {
+    expect(keyId(config.plugins.updater.pubkey)).toBe('3fed1b55672884ef')
   })
 
   it('carries the name and author of the fork', () => {
