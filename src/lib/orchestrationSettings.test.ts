@@ -58,6 +58,42 @@ describe('role extras', () => {
     })
   })
 
+  it.each([
+    '--settings',
+    '--settings=x',
+    '--tools',
+    '--allowedTools',
+    '--allowed-tools',
+    '--mcp-config',
+    '--agents',
+    '--plugin-dir',
+    '-x',
+    'loose value',
+  ])('refuses %s on a read-only Claude role', (arg) => {
+    const readOnly = role({ agent: 'claude', readOnly: true, extraArgs: [arg] })
+    expect(roleProfileProblem(readOnly)).toEqual({ kind: 'claudeReadOnlyArg', value: arg })
+    expect(roleProfileProblem({ ...readOnly, readOnly: false })).toBe(null)
+  })
+
+  it('accepts both forms of the permitted Claude arguments and rejects MCP', () => {
+    const readOnly = role({ agent: 'claude', readOnly: true })
+    expect(roleProfileProblem({ ...readOnly, allowMcp: true })).toEqual({
+      kind: 'claudeReadOnlyMcp',
+    })
+    for (const flag of ['--add-dir', '--append-system-prompt']) {
+      expect(roleProfileProblem({ ...readOnly, extraArgs: [flag, 'value'] })).toBe(null)
+      expect(roleProfileProblem({ ...readOnly, extraArgs: [`${flag}=value`] })).toBe(null)
+      expect(roleProfileProblem({ ...readOnly, extraArgs: [flag, 'value', '--tools'] })).toEqual({
+        kind: 'claudeReadOnlyArg',
+        value: '--tools',
+      })
+    }
+    expect(isValidRole(readOnly)).toBe(true)
+    expect(normalizeOrchestrationSettings({ roles: [readOnly] }).roles).toEqual([
+      { ...readOnly, allowMcp: false },
+    ])
+  })
+
   it('keeps the extras of a stored role and drops a role whose extras are malformed', () => {
     const kept = role({
       extraArgs: ['-c', 'x=1'],

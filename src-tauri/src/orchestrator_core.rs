@@ -138,8 +138,7 @@ impl Launcher {
         }
     }
 
-    /// `bypassPermissions`: this stream has no interactive approval channel — a tool call needing
-    /// permission is auto-denied and reported, not paused for an answer.
+    /// The permission mode is chosen from the job's sandbox for each launch.
     pub fn claude_headless(program: PathBuf) -> Self {
         Self {
             kind: "claude".into(),
@@ -151,8 +150,6 @@ impl Launcher {
                 "--output-format".into(),
                 "stream-json".into(),
                 "--verbose".into(),
-                "--permission-mode".into(),
-                "bypassPermissions".into(),
             ],
             env: Vec::new(),
         }
@@ -210,7 +207,7 @@ pub struct Role {
     /// Text put ahead of every task this role runs.
     #[serde(default)]
     pub instructions: Option<String>,
-    /// Whether the worker may use MCP tools (#74). Default false.
+    /// Whether the worker may use MCP tools (#74). Default false; read-only Claude rejects it.
     #[serde(default)]
     pub allow_mcp: bool,
 }
@@ -218,10 +215,35 @@ pub struct Role {
 /// Environment variables Alethe sets on workers itself; a role cannot replace them (#72).
 const RESERVED_WORKER_ENV: [&str; 3] = [PLANNER_ENV, "CURSOR_CONFIG_DIR", "PATH"];
 
-/// Why a role's customization cannot run, if it cannot (#72 / #74): an argument that collides with
-/// a flag the runtime sets, an environment variable Alethe sets itself, or MCP access the runtime
-/// cannot enable yet.
+/// A read-only Claude job may only extend its reading scope and instructions.
+fn claude_read_only_profile_problem(role: &Role) -> Option<String> {
+    if role.allow_mcp {
+        return Some(format!(
+            "role {} cannot enable MCP access for a read-only Claude worker",
+            role.name
+        ));
+    }
+    for (index, arg) in role.extra_args.iter().enumerate() {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+        if (index == 0 || arg.starts_with('-'))
+            && !matches!(flag, "--add-dir" | "--append-system-prompt")
+        {
+            return Some(format!(
+                "role {} cannot pass {arg} to a read-only Claude worker: only --add-dir and --append-system-prompt are allowed",
+                role.name
+            ));
+        }
+    }
+    None
+}
+
+/// Why a role's customization cannot run (#72 / #74).
 fn role_profile_problem(role: &Role) -> Option<String> {
+    if role.agent == "claude" && role.read_only {
+        if let Some(problem) = claude_read_only_profile_problem(role) {
+            return Some(problem);
+        }
+    }
     if role.allow_mcp && role.agent != "cursor" && role.agent != "claude" {
         return Some(format!(
             "role {} cannot enable MCP access: {} workers do not support per-role MCP yet",
@@ -2078,7 +2100,7 @@ fn with_question_tool(mut params: Value) -> Value {
 
 /// The paragraph a worker's first turn carries about asking.
 fn question_brief(agent: &str, sandbox: &str, exe: Option<&Path>, armed: bool) -> Option<String> {
-    if agent == "grok" && sandbox == SANDBOX_READ_ONLY {
+    if matches!(agent, "claude" | "grok") && sandbox == SANDBOX_READ_ONLY {
         return Some(
             "If you cannot continue without a decision that is not yours, end the turn with the question in your final message."
                 .into(),
@@ -2506,13 +2528,23 @@ fn resolve_playbook(
 }
 
 /// What a Claude worker's command line adds to its launcher: the session to resume, if any, and the
-/// model and effort the planner chose.
+/// model and effort the planner chose, with permissions derived from the job's sandbox.
 fn claude_worker_args(
+    sandbox: &str,
     resume_thread: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Vec<String> {
-    let mut args = Vec::new();
+    let mut args = vec!["--permission-mode".to_string()];
+    if sandbox == SANDBOX_READ_ONLY {
+        args.extend([
+            "dontAsk".to_string(),
+            "--tools=Read,Grep,Glob".to_string(),
+            "--allowedTools=Read,Grep,Glob".to_string(),
+        ]);
+    } else {
+        args.push("bypassPermissions".to_string());
+    }
     if let Some(thread_id) = resume_thread {
         args.extend(["--resume".to_string(), thread_id.to_string()]);
     }
@@ -3300,10 +3332,9 @@ impl Core {
             let job = inner.jobs.get(job_id)?;
             (job.agent.clone(), inner.rooms_linked, job.sandbox.clone())
         };
-        let writable_grok = agent == "grok" && sandbox != SANDBOX_READ_ONLY;
-        // Claude and a writable Grok get a token even with rooms off, so they can ask.
-        // A read-only Grok keeps today's hook token, and only while rooms are on.
-        let wants_token = agent == "claude" || writable_grok || (linked && agent == "grok");
+        // Claude and Grok can ask when writable; read-only workers need a token only for rooms.
+        let wants_token =
+            matches!(agent.as_str(), "claude" | "grok") && (linked || sandbox != SANDBOX_READ_ONLY);
         if !wants_token {
             return None;
         }
@@ -4691,6 +4722,7 @@ impl Core {
             let stdin = Arc::clone(&stdin);
             let own_child = Arc::clone(&child);
             thread::spawn(move || {
+                let mut received_message = false;
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
                     if line.trim().is_empty() {
@@ -4699,6 +4731,7 @@ impl Core {
                     let Ok(message) = serde_json::from_str::<Value>(&line) else {
                         continue;
                     };
+                    received_message = true;
                     core.activity.record(
                         &owned_id,
                         &cwd,
@@ -4717,11 +4750,19 @@ impl Core {
                 if !current {
                     return;
                 }
+                let problem = if runtime == WorkerRuntime::Claude
+                    && sandbox == SANDBOX_READ_ONLY
+                    && !received_message
+                {
+                    "Claude worker failed to start in read-only mode; the Claude Code version may be too old"
+                } else {
+                    "worker connection closed"
+                };
                 core.finish(
                     &owned_id,
                     STATUS_FAILED,
                     Some("failed".into()),
-                    "worker connection closed".into(),
+                    problem.into(),
                     true,
                 );
             });
@@ -6572,6 +6613,12 @@ fn profile_of(roles: &[Role], job: &Job) -> Result<WorkerProfile, String> {
     let Some(role) = role_for(roles, &used.name, used.orchestrator.as_deref()) else {
         return Ok(WorkerProfile::default());
     };
+    // The job retains its original sandbox even when its role is edited between turns.
+    if job.agent == "claude" && job.sandbox == SANDBOX_READ_ONLY {
+        if let Some(problem) = claude_read_only_profile_problem(role) {
+            return Err(problem);
+        }
+    }
     match role_profile_problem(role) {
         Some(problem) => Err(problem),
         None => Ok(role.profile()),
@@ -6860,6 +6907,52 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_claude_role_allows_only_reading_scope_and_instructions() {
+        for arg in [
+            "--settings",
+            "--settings=x",
+            "--tools",
+            "--allowedTools",
+            "--allowed-tools",
+            "--mcp-config",
+            "--agents",
+            "--plugin-dir",
+            "-x",
+            "loose value",
+        ] {
+            let mut role = role_from(json!({
+                "name": "r", "agent": "claude", "readOnly": true, "extraArgs": [arg]
+            }));
+            let error = role_profile_problem(&role).expect("read-only argument refused");
+            assert!(
+                error.contains("read-only Claude") && error.contains(arg),
+                "{error}"
+            );
+            role.read_only = false;
+            assert!(role_profile_problem(&role).is_none());
+        }
+        let mcp = role_from(json!({
+            "name": "r", "agent": "claude", "readOnly": true, "allowMcp": true
+        }));
+        assert!(role_profile_problem(&mcp)
+            .expect("MCP refused")
+            .contains("MCP"));
+        for flag in ["--add-dir", "--append-system-prompt"] {
+            for args in [json!([flag, "value"]), json!([format!("{flag}=value")])] {
+                let role = role_from(json!({
+                    "name": "r", "agent": "claude", "readOnly": true, "extraArgs": args
+                }));
+                assert!(role_profile_problem(&role).is_none());
+            }
+            let role = role_from(json!({
+                "name": "r", "agent": "claude", "readOnly": true,
+                "extraArgs": [flag, "value", "--tools"]
+            }));
+            assert!(role_profile_problem(&role).is_some());
+        }
+    }
+
+    #[test]
     fn a_role_with_a_colliding_flag_is_refused_before_any_job_exists() {
         let core = Core::default();
         with_roles(
@@ -6912,6 +7005,59 @@ mod tests {
             restored.profile.map(|profile| profile.name).as_deref(),
             Some("rev")
         );
+    }
+
+    #[test]
+    fn a_claude_read_only_command_keeps_its_tool_restrictions_on_each_launch() {
+        let launcher = Launcher::claude_headless(PathBuf::from("claude"));
+        let (memory_args, memory_env) = ai_memory_worker_launch("claude", None, "job", false);
+        for sandbox in ["workspace-write", SANDBOX_READ_ONLY] {
+            for resume_thread in [None, Some("session-1")] {
+                let opening = WorkerOpening {
+                    cwd: ".",
+                    prompt: "review",
+                    resume_thread,
+                    approval_policy: "never",
+                    sandbox,
+                    web_search: false,
+                    model: None,
+                    effort: None,
+                    extra_args: &[],
+                    env: &[],
+                    allow_mcp: false,
+                    memory_args: &memory_args,
+                    memory_env: &memory_env,
+                };
+                let command = worker_command(&launcher, WorkerRuntime::Claude, &opening);
+                let mut expected = vec![
+                    "-p",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--permission-mode",
+                ];
+                if sandbox == SANDBOX_READ_ONLY {
+                    expected.extend([
+                        "dontAsk",
+                        "--tools=Read,Grep,Glob",
+                        "--allowedTools=Read,Grep,Glob",
+                    ]);
+                } else {
+                    expected.push("bypassPermissions");
+                }
+                if let Some(thread) = resume_thread {
+                    expected.extend(["--resume", thread]);
+                }
+                expected.extend(["--disallowedTools", "mcp__*"]);
+                let actual = command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]
@@ -7216,7 +7362,7 @@ pub fn tools() -> Value {
                     "agent": {
                         "type": "string",
                         "enum": ["codex", "claude", "cursor", "grok"],
-                        "description": "Which CLI runs the worker. Defaults to codex. Cursor and Grok support queued follow-ups via oc_send (no mid-run steer) and require an explicit readOnly boolean (or a role that sets it). Writable Cursor/Grok is only allowed through a role with readOnly: false — never by omitting readOnly. A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
+                        "description": "Which CLI runs the worker. Defaults to codex. Cursor and Grok support queued follow-ups via oc_send (no mid-run steer) and require an explicit readOnly boolean (or a role that sets it). Writable Cursor/Grok is only allowed through a role with readOnly: false — never by omitting readOnly. A Claude worker runs without an approval channel and uses bypassPermissions only when writable. It does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
                     },
                     "cwd": { "type": "string", "description": "Working directory. Defaults to your own terminal's folder; pass it when Alethe does not know that folder." },
                     "rules": {
@@ -7256,7 +7402,7 @@ pub fn tools() -> Value {
                     },
                     "readOnly": {
                         "type": "boolean",
-                        "description": "Start the worker read-only. Codex uses a read-only sandbox; Cursor uses Ask mode; Grok uses permission-mode plan. Cursor and Grok require this field (or a role that sets it). Writable Cursor/Grok needs a role with readOnly: false. Cannot be combined with askForApproval, and not available for Claude workers."
+                        "description": "Start the worker read-only. Codex uses a read-only sandbox; Claude allows only Read, Grep and Glob (no commands or MCP); Cursor uses Ask mode; Grok uses permission-mode plan. Cursor and Grok require this field (or a role that sets it). Writable Cursor/Grok needs a role with readOnly: false. Cannot be combined with askForApproval."
                     },
                     "timeoutSeconds": {
                         "type": "number",
@@ -7804,8 +7950,6 @@ fn dispatch_tool(
                 .filter(|value| !value.is_empty())
                 .unwrap_or("codex")
                 .to_string();
-            // The headless Claude launch bypasses permissions. Dropping readOnly silently would
-            // hand a worker meant to only read the right to write.
             let runtime = WorkerRuntime::for_agent(&agent)?;
             let caps = runtime.capabilities();
             if ask && !caps.ask_for_approval {
@@ -8735,7 +8879,7 @@ mod restart_tests {
 
     use super::{
         claude_worker_args, codex_models, disable_plugins, guard, thread_resume_params,
-        thread_start_params, Core, OrchestrationSettings,
+        thread_start_params, Core, OrchestrationSettings, SANDBOX_READ_ONLY,
     };
     use serde_json::json;
 
@@ -8868,8 +9012,15 @@ mod restart_tests {
     #[test]
     fn a_claude_worker_is_launched_on_the_delegated_model() {
         assert_eq!(
-            claude_worker_args(Some("session-1"), Some("claude-sonnet-5-5"), Some("high")),
+            claude_worker_args(
+                "workspace-write",
+                Some("session-1"),
+                Some("claude-sonnet-5-5"),
+                Some("high")
+            ),
             [
+                "--permission-mode",
+                "bypassPermissions",
                 "--resume",
                 "session-1",
                 "--model",
@@ -8878,7 +9029,39 @@ mod restart_tests {
                 "high"
             ]
         );
-        assert!(claude_worker_args(None, None, None).is_empty());
+        assert_eq!(
+            claude_worker_args("workspace-write", None, None, None),
+            ["--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            claude_worker_args(SANDBOX_READ_ONLY, None, None, None),
+            [
+                "--permission-mode",
+                "dontAsk",
+                "--tools=Read,Grep,Glob",
+                "--allowedTools=Read,Grep,Glob"
+            ]
+        );
+        assert_eq!(
+            claude_worker_args(
+                SANDBOX_READ_ONLY,
+                Some("session-1"),
+                Some("claude-sonnet-5-5"),
+                Some("high")
+            ),
+            [
+                "--permission-mode",
+                "dontAsk",
+                "--tools=Read,Grep,Glob",
+                "--allowedTools=Read,Grep,Glob",
+                "--resume",
+                "session-1",
+                "--model",
+                "claude-sonnet-5-5",
+                "--effort",
+                "high"
+            ]
+        );
     }
 
     fn routing_core(settings: Value) -> Core {
@@ -9701,7 +9884,7 @@ mod lifecycle_tests {
                 "resume": true,
                 "steer": true,
                 "answer": false,
-                "readOnly": false,
+                "readOnly": true,
                 "askForApproval": false,
                 "isolate": true,
             })
@@ -9744,7 +9927,7 @@ mod lifecycle_tests {
         let caps = claude.snapshot()["capabilities"].clone();
         assert_eq!(caps["send"], json!(true));
         assert_eq!(caps["steer"], json!(true));
-        assert_eq!(caps["readOnly"], json!(false));
+        assert_eq!(caps["readOnly"], json!(true));
 
         let codex = Job {
             agent: "codex".into(),
@@ -9794,11 +9977,15 @@ mod lifecycle_tests {
                 "tasks": ["review"],
                 "agent": "claude",
                 "readOnly": true,
+                "askForApproval": true,
             })),
             None,
         )
-        .expect_err("claude cannot be read-only");
-        assert_eq!(error, "readOnly is not supported for claude jobs", "{error}");
+        .expect_err("claude cannot ask");
+        assert_eq!(
+            error, "askForApproval is not supported for claude jobs",
+            "{error}"
+        );
 
         let core = core_with(vec![Job {
             id: "job-cursor".into(),
@@ -11969,6 +12156,11 @@ mod lifecycle_tests {
                 agent: "cursor".into(),
                 ..running("cursor")
             },
+            Job {
+                id: "job-05".into(),
+                sandbox: SANDBOX_READ_ONLY.into(),
+                ..running("claude")
+            },
         ]);
         core.set_worker_hooks(Some(9), Some(PathBuf::from("C:/onetho/alethe.exe")), None);
         let claude = core.arm_worker_hook("job-01", &[]).expect("claude");
@@ -11977,6 +12169,8 @@ mod lifecycle_tests {
         assert!(grok.settings.is_none());
         assert!(core.arm_worker_hook("job-03", &[]).is_none());
         assert!(core.arm_worker_hook("job-04", &[]).is_none());
+        assert!(core.arm_worker_hook("job-05", &[]).is_none());
+        assert!(guard(&core.inner).jobs["job-05"].hook_token.is_none());
         let role = core
             .arm_worker_hook("job-01", &["--settings".into(), "role.json".into()])
             .expect("role");
@@ -11998,12 +12192,30 @@ mod lifecycle_tests {
         assert!(!read_only.contains("worker-ask"));
         assert!(question_brief("cursor", "workspace-write", None, false).is_none());
 
-        let (linked, _) = linked_rooms(vec![running("claude")]);
-        linked.set_worker_hooks(Some(9), Some(PathBuf::from("C:/onetho/alethe.exe")), None);
-        let armed = linked.arm_worker_hook("job-01", &[]).expect("rooms on");
-        assert!(armed.settings.is_some());
-        if let Some(path) = armed.settings {
-            let _ = std::fs::remove_file(path);
+        for armed in [false, true] {
+            assert_eq!(
+                question_brief(
+                    "claude",
+                    SANDBOX_READ_ONLY,
+                    Some(Path::new("C:/onetho/alethe.exe")),
+                    armed
+                ),
+                Some(read_only.clone())
+            );
+        }
+
+        for sandbox in ["workspace-write", SANDBOX_READ_ONLY] {
+            let (linked, _) = linked_rooms(vec![Job {
+                sandbox: sandbox.into(),
+                ..running("claude")
+            }]);
+            linked.set_worker_hooks(Some(9), Some(PathBuf::from("C:/onetho/alethe.exe")), None);
+            let armed = linked.arm_worker_hook("job-01", &[]).expect("rooms on");
+            assert!(armed.settings.is_some());
+            assert!(guard(&linked.inner).jobs["job-01"].hook_token.is_some());
+            if let Some(path) = armed.settings {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }

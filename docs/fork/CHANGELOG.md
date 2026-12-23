@@ -8,6 +8,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- Claude roles can run read-only workers that read and search files without writing, running
+  commands (including git and tests), launching subagents, using the web or accessing MCP. Older
+  versions discard read-only Claude roles when loading orchestration settings (#151).
+
 ## [0.1.0] - 2026-12-23
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).

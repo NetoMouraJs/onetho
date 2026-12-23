@@ -2861,10 +2861,9 @@ fn model_options_that_cannot_hold_are_refused_without_creating_a_job() {
     let cwd = dir.to_string_lossy().into_owned();
 
     let cases = [
-        // The headless Claude launch bypasses permissions: dropping readOnly would let it write.
         (
-            "read-only claude worker",
-            json!({ "agent": "claude", "readOnly": true }),
+            "read-only claude worker that asks",
+            json!({ "agent": "claude", "readOnly": true, "askForApproval": true }),
         ),
         (
             "read-only worker that asks",
@@ -3093,6 +3092,135 @@ fn a_claude_worker_keeps_the_effort_it_was_delegated_with() {
     assert_eq!(job["readOnly"], false, "{job}");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_only_claude_job_is_accepted_with_or_without_a_role() {
+    let dir = workspace("claude-read-only");
+    let core = Core::default();
+    core.apply_settings(settings(json!({
+        "roles": [{ "name": "reviewer", "agent": "claude", "readOnly": true }],
+        "maxConcurrent": 4,
+        "defaultTimeoutSeconds": 900
+    })));
+    for options in [
+        json!({ "agent": "claude", "readOnly": true }),
+        json!({ "role": "reviewer" }),
+    ] {
+        let mut arguments = json!({ "tasks": ["review"], "cwd": dir.to_string_lossy() });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(options.as_object().unwrap().clone());
+        let delegated = call(&core, "oc_delegate", arguments);
+        assert_eq!(delegated["accepted"], 1, "{delegated}");
+    }
+    let snapshot = core.snapshot();
+    let jobs = snapshot["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2);
+    for job in jobs {
+        assert_eq!(job["agent"], "claude");
+        assert_eq!(job["readOnly"], true);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_read_only_claude_worker_that_closes_without_messages_explains_the_failure() {
+    let dir = workspace("claude-read-only-eof");
+    let core = Core::default();
+    core.set_launcher(fake_claude_launcher(&dir, ""));
+    let delegated = call(
+        &core,
+        "oc_delegate",
+        json!({
+            "tasks": ["review"], "cwd": dir.to_string_lossy(), "agent": "claude", "readOnly": true
+        }),
+    );
+    assert_eq!(delegated["accepted"], 1, "{delegated}");
+    assert!(wait_for_status(
+        &core,
+        "job-01",
+        "failed",
+        Duration::from_secs(10)
+    ));
+    let summary = job_field(&core, "job-01", "summary");
+    let message = summary.as_str().unwrap();
+    assert!(
+        message.contains("read-only mode") && message.contains("version may be too old"),
+        "{summary}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resuming_a_read_only_claude_job_rejects_writable_role_extras() {
+    for extras in [
+        json!({ "extraArgs": ["--settings", "role.json"] }),
+        json!({ "extraArgs": ["--tools=default"] }),
+        json!({ "extraArgs": ["--allowedTools=Write"] }),
+        json!({ "allowMcp": true }),
+    ] {
+        let dir = workspace("claude-read-only-resume");
+        let core = Core::default();
+        core.set_launcher(fake_claude_launcher(
+            &dir,
+            concat!(
+                r#"{"type":"system","subtype":"init","session_id":"review-session"}"#,
+                "\n",
+                r#"{"type":"result","is_error":false,"result":"REVIEW_DONE"}"#,
+                "\n",
+            ),
+        ));
+        core.apply_settings(settings(json!({
+            "roles": [{ "name": "reviewer", "agent": "claude", "readOnly": true }],
+            "maxConcurrent": 1, "defaultTimeoutSeconds": 900
+        })));
+        let delegated = call(
+            &core,
+            "oc_delegate",
+            json!({
+                "tasks": ["review"], "cwd": dir.to_string_lossy(), "role": "reviewer"
+            }),
+        );
+        assert_eq!(delegated["accepted"], 1, "{delegated}");
+        assert!(wait_for_status(
+            &core,
+            "job-01",
+            "done",
+            Duration::from_secs(10)
+        ));
+        // Release the finished process so the next message must launch a resumed Claude session.
+        let released = call(&core, "oc_release", json!({ "jobIds": ["job-01"] }));
+        assert_eq!(released["released"], json!(["job-01"]), "{released}");
+        let mut role = json!({ "name": "reviewer", "agent": "claude", "readOnly": false });
+        role.as_object_mut()
+            .unwrap()
+            .extend(extras.as_object().unwrap().clone());
+        core.apply_settings(settings(json!({
+            "roles": [role], "maxConcurrent": 1, "defaultTimeoutSeconds": 900
+        })));
+        let sent = call(
+            &core,
+            "oc_send",
+            json!({"jobId": "job-01", "message": "review again"}),
+        );
+        assert_eq!(sent["revived"], "job-01", "{sent}");
+        assert_eq!(sent["resumedThread"], "review-session", "{sent}");
+        assert!(wait_for_status(
+            &core,
+            "job-01",
+            "failed",
+            Duration::from_secs(10)
+        ));
+        assert_eq!(job_field(&core, "job-01", "readOnly"), true);
+        let summary = job_field(&core, "job-01", "summary");
+        assert!(
+            summary.as_str().unwrap().contains("read-only Claude"),
+            "{summary}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // An executor role runs Claude on the model and effort the settings give it.

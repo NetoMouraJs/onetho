@@ -910,7 +910,11 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationCustomModel': '使用“{value}”',
   'prefs.orchestrationClaudeModelLatest': '{name}（最新）',
   'prefs.orchestrationClaudeModelExtra': '{name}（最新，可能消耗额外额度）',
-  'prefs.orchestrationCodexOnly': '仅限 Codex 工作者',
+  'prefs.orchestrationClaudeReadOnly':
+    '仅能读取和搜索文件。无法写入、运行命令（包括 git 和测试）、启动子代理、访问网页或 MCP。',
+  'prefs.orchestrationClaudeReadOnlyArg':
+    '只读 Claude 角色无法传入 {arg}。仅允许 --add-dir 和 --append-system-prompt。',
+  'prefs.orchestrationClaudeReadOnlyMcp': '只读 Claude 角色无法使用 MCP。',
   'prefs.orchestrationCursorReadOnly':
     '默认开启：Ask 模式禁止写入和 Shell。关闭后才是显式可写的 Cursor 工作者（--force；默认绝不用 --yolo）。',
   'prefs.orchestrationGrokReadOnly':
@@ -2530,7 +2534,7 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.modelSourceTitle': '模型：{source}',
   'orchestrator.effortSourceTitle': '推理强度：{source}',
   'orchestrator.readOnly': '只读',
-  'orchestrator.readOnlyTitle': '在只读沙箱中启动：可以读取文件和运行命令，但不能写入',
+  'orchestrator.readOnlyTitle': '以只读权限启动',
   'orchestrator.writable': '可写',
   'orchestrator.writableTitle': '此任务可以在工作目录中写入文件并运行 Shell 命令',
   'orchestrator.status.queued': '等待空位',
