@@ -4512,9 +4512,9 @@ impl Core {
             job.turn_request_id = None;
             // Work that arrived while the worker was down leads; otherwise this is its first turn.
             // Rules ride only on that first turn: a follow-up already has them in its conversation.
-            // With rooms, a restart can bring messages back for a worker that never finished its first
-            // turn: the task still leads and they follow it.
-            let waiting = if batch && job.thread_id.is_none() {
+            // Without a thread there is no conversation yet: the task leads, and what was sent while
+            // the worker waited, or came back with a restart, follows it.
+            let waiting = if job.thread_id.is_none() {
                 None
             } else {
                 job.take_inbox(batch)
