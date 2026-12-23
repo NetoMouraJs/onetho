@@ -1020,6 +1020,8 @@ export const en = {
   'prefs.orchestrationModelsFailed':
     'Could not list the Codex models ({error}). You can still type a model name.',
   'prefs.orchestrationCustomModel': 'Use "{value}"',
+  'prefs.orchestrationClaudeModelLatest': '{name} (latest)',
+  'prefs.orchestrationClaudeModelExtra': '{name} (latest, may use extra credits)',
   'prefs.orchestrationCodexOnly': 'Codex workers only',
   'prefs.orchestrationCursorReadOnly':
     'On by default: Ask mode blocks writes and shell. Turn off for an explicit writable Cursor worker (--force; never --yolo by default).',

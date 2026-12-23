@@ -1230,13 +1230,14 @@ export const GROUP_COLORS = [
   '#10b981',
 ] as const
 
+/** Aliases `claude --model` accepts. Each one tracks the current release of that family. */
+export const CLAUDE_MODEL_ALIASES = ['opus', 'sonnet', 'haiku', 'fable'] as const
+
+const claudeModelLabel = (alias: (typeof CLAUDE_MODEL_ALIASES)[number]) =>
+  `${alias.charAt(0).toUpperCase()}${alias.slice(1)} (Anthropic)`
+
 export const PROVIDER_MODELS: Record<BuiltinAgentType, { id: string; label: string }[]> = {
-  claude: [
-    { id: 'claude-3-7-sonnet', label: 'Claude 3.7 Sonnet (Default)' },
-    { id: 'claude-3-5-sonnet', label: 'Claude 3.5 Sonnet' },
-    { id: 'claude-3-5-haiku', label: 'Claude 3.5 Haiku' },
-    { id: 'claude-3-opus', label: 'Claude 3 Opus' },
-  ],
+  claude: CLAUDE_MODEL_ALIASES.map((id) => ({ id, label: claudeModelLabel(id) })),
   codex: [
     { id: 'gpt-4o', label: 'GPT-4o (Default)' },
     { id: 'o3-mini', label: 'o3-mini (Reasoning)' },

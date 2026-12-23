@@ -1009,9 +1009,30 @@ fn parse_grok_model_ids(stdout: &str) -> Vec<String> {
     ids
 }
 
+fn claude_model_aliases() -> Vec<ModelOption> {
+    [
+        ("opus", "Opus (Anthropic)"),
+        ("sonnet", "Sonnet (Anthropic)"),
+        ("haiku", "Haiku (Anthropic)"),
+        ("fable", "Fable (Anthropic)"),
+    ]
+    .into_iter()
+    .map(|(id, label)| ModelOption {
+        id: id.into(),
+        label: label.into(),
+    })
+    .collect()
+}
+
 fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, String> {
     let mut models = Vec::new();
     let provider_lower = provider.to_lowercase();
+
+    // `claude models` is not a CLI command. `--model` takes these aliases, which
+    // always point at the current release, so discovery does not look up the binary.
+    if provider_lower == "claude" {
+        return Ok(claude_model_aliases());
+    }
 
     let cmd_name = match provider_lower.as_str() {
         "antigravity" | "agy" => "agy",
@@ -1100,43 +1121,6 @@ fn discover_provider_models_inner(provider: String) -> Result<Vec<ModelOption>, 
                         });
                     }
                 }
-            }
-        }
-        "claude" => {
-            if let Some(output) = list_models_output(&bin_path) {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                for line in stdout.lines() {
-                    let trimmed = line.trim();
-                    let id = trimmed
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or(trimmed)
-                        .to_string();
-                    if is_valid_model_id(&id) {
-                        models.push(ModelOption {
-                            label: format!("{id} (Claude CLI)"),
-                            id,
-                        });
-                    }
-                }
-            }
-            if models.is_empty() {
-                models.push(ModelOption {
-                    id: "claude-3-7-sonnet".into(),
-                    label: "Claude 3.7 Sonnet (Anthropic)".into(),
-                });
-                models.push(ModelOption {
-                    id: "claude-3-5-sonnet".into(),
-                    label: "Claude 3.5 Sonnet (Anthropic)".into(),
-                });
-                models.push(ModelOption {
-                    id: "claude-3-5-haiku".into(),
-                    label: "Claude 3.5 Haiku (Anthropic)".into(),
-                });
-                models.push(ModelOption {
-                    id: "claude-3-opus".into(),
-                    label: "Claude 3 Opus (Anthropic)".into(),
-                });
             }
         }
         "codex" => {
@@ -1396,6 +1380,13 @@ mod tests {
         };
         let builder = command_builder_for_terminal(None, Some(shell), &[], None, false).unwrap();
         assert_eq!(builder.get_argv()[1], "-NoLogo");
+    }
+
+    #[test]
+    fn claude_models_are_the_cli_aliases_in_order() {
+        let models = discover_provider_models_inner("claude".into()).unwrap();
+        let ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["opus", "sonnet", "haiku", "fable"]);
     }
 
     #[test]

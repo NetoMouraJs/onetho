@@ -10,6 +10,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- Role settings and the project model list offer the Claude aliases `opus`,
+  `sonnet`, `haiku` and `fable`. Each alias follows the current release of that
+  family
+  ([#152](https://github.com/NetoMouraJs/onetho/issues/152)).
 - A worker that cannot continue without a decision can ask the planner, wait, and
   carry on in the same turn. Codex asks with `ask_orchestrator`; Claude and a
   writable Grok use `worker-ask`. The planner answers with `oc_send`, and the
@@ -45,6 +49,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- Editing a project no longer runs `claude models`, which the Claude CLI does
+  not provide
+  ([#153](https://github.com/NetoMouraJs/onetho/issues/153)).
 - Claude sessions opened in Onetho can be resumed in the background after the app has
   closed ([#159](https://github.com/NetoMouraJs/onetho/issues/159)). Onetho deleted the
   settings file those sessions still point to; it now empties it, and removes emptied
