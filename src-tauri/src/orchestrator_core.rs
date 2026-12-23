@@ -45,6 +45,9 @@ use cursor::{CursorCompletion, CursorRun};
 mod grok;
 use grok::{GrokCompletion, GrokRun};
 pub use grok::find_worker_program as find_grok_worker_program;
+// The standalone MCP binary and the core tests compile this file without the model list.
+#[allow(unused_imports)]
+pub use per_turn::reject_redirected_cursor_launcher;
 pub use rules::{default_rule_sets, find_set, rules_block, unknown_set_error, RuleSet, GENERAL_ID};
 
 /// Completion of a one-process-per-turn worker (Cursor or Grok).

@@ -140,7 +140,11 @@ pub(super) fn pty_id(job_id: &str, serial: u64) -> String {
 /// Prefer `~/.grok/bin/agent-host` over a PATH shim such as Cursor's `grok.ps1` wrapper.
 pub fn find_worker_program() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    let bin = PathBuf::from(home).join(".grok").join("bin");
+    find_worker_program_in(&PathBuf::from(home).join(".grok").join("bin"))
+}
+
+/// Same lookup as [`find_worker_program`], against a folder the caller supplies.
+pub fn find_worker_program_in(bin: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let host = bin.join("agent-host.exe");
@@ -733,5 +737,45 @@ mod tests {
         )
         .unwrap_err()
         .contains("authentication"));
+    }
+
+    fn grok_bin_fixture(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "onetho-grok-bin-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn grok_bin_with_only_agent_host_exe_is_chosen() {
+        let dir = grok_bin_fixture("host");
+        let host = dir.join("agent-host.exe");
+        fs::write(&host, []).unwrap();
+        assert_eq!(find_worker_program_in(&dir).as_deref(), Some(host.as_path()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn grok_bin_with_only_agent_host_is_chosen() {
+        let dir = grok_bin_fixture("host");
+        let host = dir.join("agent-host");
+        fs::write(&host, []).unwrap();
+        assert_eq!(find_worker_program_in(&dir).as_deref(), Some(host.as_path()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_grok_bin_finds_no_worker_program() {
+        let dir = grok_bin_fixture("empty");
+        assert!(find_worker_program_in(&dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
