@@ -1789,6 +1789,30 @@ export const en = {
     'The orchestration board shows only the work of its own project, and cards of finished subagents can be removed.',
   'whatsNew.fork.v010.note34':
     'Escape closes an open list before its dialog, and shortcuts such as Ctrl+T are no longer also sent to the terminal.',
+  'whatsNew.fork.v010.note35':
+    'Workers can have a token limit per job, per role and per day, set in Preferences. At the limit they stop and say so. Off by default.',
+  'whatsNew.fork.v010.note36':
+    'A worker that needs a decision asks the planner and waits. The board shows the question, with a field to answer it.',
+  'whatsNew.fork.v010.note37':
+    'A planner is told when one of its jobs finishes or blocks, without having to keep checking.',
+  'whatsNew.fork.v010.note38':
+    'Pilot: messages to workers can go through OpenAgentLink rooms, so they survive a restart and can arrive during the turn. Off by default.',
+  'whatsNew.fork.v010.note39':
+    'Preferences has an OpenAgentLink page that shows whether the setup is ready and can start and stop its Hub.',
+  'whatsNew.fork.v010.note40':
+    'A planner can stop the shells it opened, and no longer takes over one that belongs to another planner.',
+  'whatsNew.fork.v010.note41':
+    'Orchestration roles offer the Claude models opus, sonnet, haiku and fable, and the Grok list shows the models its program reports.',
+  'whatsNew.fork.v010.note42':
+    'Claude sessions opened in Onetho can be resumed after the app closes.',
+  'whatsNew.fork.v010.note43':
+    'Reviewer and tester workers no longer have ai-memory tools, so their work stays independent.',
+  'whatsNew.fork.v010.note44':
+    'A message sent to a Grok or Cursor worker still in the queue no longer replaces its task, and their replies keep accents on Windows.',
+  'whatsNew.fork.v010.note45':
+    'The Grok usage card shows your plan and how much of it you used, and every provider shows loading and errors the same way.',
+  'whatsNew.fork.v010.note46':
+    'Codex and Grok terminals with an OpenAgentLink role now load its tools on Windows.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',
