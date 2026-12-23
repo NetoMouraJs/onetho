@@ -13,7 +13,7 @@ import {
   MAX_TOKEN_LIMIT,
   pluginIds,
 } from '../../../lib/orchestrationSettings'
-import { type DiscoveredModel,discoverProviderModels } from '../../../lib/tauri/agents'
+import { type DiscoveredModel, discoverProviderModels } from '../../../lib/tauri/agents'
 import { type CodexModelOption, orchestratorCodexModels } from '../../../lib/tauri/orchestrator'
 import { isLightTheme, useAppliedTheme } from '../../../lib/themes'
 import type {
