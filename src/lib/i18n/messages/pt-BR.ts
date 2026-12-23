@@ -1828,6 +1828,30 @@ export const ptBR: Record<MessageKey, string> = {
     'O quadro de orquestração mostra só o trabalho do próprio projeto, e os cartões de subagentes concluídos podem ser removidos.',
   'whatsNew.fork.v010.note34':
     'Escape fecha a lista aberta antes do diálogo, e atalhos como Ctrl+T não são mais enviados também ao terminal.',
+  'whatsNew.fork.v010.note35':
+    'Os workers podem ter um limite de tokens por job, por papel e por dia, definido nas Preferências. No limite, eles param e avisam. Desligado por padrão.',
+  'whatsNew.fork.v010.note36':
+    'Um worker que precisa de uma decisão pergunta ao planner e espera. O quadro mostra a pergunta, com um campo para responder.',
+  'whatsNew.fork.v010.note37':
+    'O planner é avisado quando um de seus jobs termina ou fica bloqueado, sem precisar ficar verificando.',
+  'whatsNew.fork.v010.note38':
+    'Piloto: as mensagens para os workers podem passar por salas do OpenAgentLink, para sobreviver a um reinício e chegar durante o turno. Desligado por padrão.',
+  'whatsNew.fork.v010.note39':
+    'As Preferências têm uma página do OpenAgentLink que mostra se a configuração está pronta e pode iniciar e parar o Hub.',
+  'whatsNew.fork.v010.note40':
+    'Um planner pode parar os shells que abriu e não assume mais um que pertence a outro planner.',
+  'whatsNew.fork.v010.note41':
+    'Os papéis de orquestração oferecem os modelos Claude opus, sonnet, haiku e fable, e a lista do Grok mostra os modelos que o programa dele informa.',
+  'whatsNew.fork.v010.note42':
+    'As sessões do Claude abertas no Onetho podem ser retomadas depois que o aplicativo fecha.',
+  'whatsNew.fork.v010.note43':
+    'Os workers de revisão e de teste não têm mais as ferramentas do ai-memory, para que o trabalho deles seja independente.',
+  'whatsNew.fork.v010.note44':
+    'Uma mensagem enviada a um worker Grok ou Cursor ainda na fila não substitui mais a tarefa dele, e as respostas mantêm os acentos no Windows.',
+  'whatsNew.fork.v010.note45':
+    'O cartão de uso do Grok mostra seu plano e quanto dele você usou, e todos os provedores mostram carregamento e erros da mesma forma.',
+  'whatsNew.fork.v010.note46':
+    'Os terminais do Codex e do Grok com um papel do OpenAgentLink agora carregam as ferramentas dele no Windows.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',

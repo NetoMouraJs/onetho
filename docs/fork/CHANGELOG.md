@@ -8,90 +8,7 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
-### Added
-
-- Preferences can set a token limit per job and per local day, off by default.
-  A role can set its own job limit. At 80% the planner is warned once; at the
-  limit the worker stops with `token_limit`, and a send to that job is refused
-  until the limit is raised. The day limit refuses new jobs and new turns, and
-  work already waiting starts when the day changes or the limit is raised
-  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
-- Role settings and the project model list offer the Claude aliases `opus`,
-  `sonnet`, `haiku` and `fable`. Each alias follows the current release of that
-  family
-  ([#152](https://github.com/NetoMouraJs/onetho/issues/152)).
-- A worker that cannot continue without a decision can ask the planner, wait, and
-  carry on in the same turn. Codex asks with `ask_orchestrator`; Claude and a
-  writable Grok use `worker-ask`. The planner answers with `oc_send`, and the
-  board shows the question with a reply field
-  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
-- A Claude or Grok planner can run the `worker-wait` command from `oc_delegate` in the
-  background and be woken when one of its jobs finishes or blocks, without staying in
-  `oc_check`. Other planners get a toast in Onetho. The command prints only job ids and
-  states; the report is still read with `oc_check`
-  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
-- Optional OpenAgentLink worker rooms for `oc_send`: when enabled in
-  `openagentlink.json`, messages are stored in a dedicated Hub before delivery and
-  survive a restart; the option stays off by default. With rooms on, a message can
-  reach Claude and Grok during the current turn, up to 8,000 characters, and Codex
-  through the turn already running
-  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
-- Preferences can start and stop the configured OpenAgentLink Hub in a board
-  terminal owned by Onetho. A custom Hub data folder leaves Start unavailable,
-  and Start with Onetho stays off until it is turned on
-  ([#136](https://github.com/NetoMouraJs/onetho/issues/136)).
-- A planner can stop a shell it opened with `oc_stop_shell`. Opening the same
-  command again reuses a running shell only when that planner may own it; a shell
-  whose planner is still there stays with its owner
-  ([#137](https://github.com/NetoMouraJs/onetho/issues/137)).
-- Preferences has an OpenAgentLink page that shows whether setup is ready and
-  saves the profile configuration. The Features row links to that page and warns
-  while the option is on and setup is not ready
-  ([#130](https://github.com/NetoMouraJs/onetho/issues/130)).
-
-### Changed
-
-- Usage cards now show consistent loading, retry and unavailable states for every provider (#14).
-
-### Fixed
-
-- A message sent to a Grok or Cursor worker that is still waiting for a slot no
-  longer replaces its task. The worker starts with the task and gets the message in
-  the next turn
-  ([#149](https://github.com/NetoMouraJs/onetho/issues/149)).
-- A Claude worker that runs several turns now keeps the session cost the CLI
-  reports, instead of adding each turn's accumulated cost again
-  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
-- The Grok model list asks the same program the Grok worker starts, including
-  `agent-host` when that is the installed launcher. The Cursor model list stays
-  empty, without running the launcher, when Cursor was redirected to Grok
-  ([#154](https://github.com/NetoMouraJs/onetho/issues/154)).
-- Editing a project no longer runs `claude models`, which the Claude CLI does
-  not provide
-  ([#153](https://github.com/NetoMouraJs/onetho/issues/153)).
-- Claude sessions opened in Onetho can be resumed in the background after the app has
-  closed ([#159](https://github.com/NetoMouraJs/onetho/issues/159)). Onetho deleted the
-  settings file those sessions still point to; it now empties it, and removes emptied
-  files after 30 days.
-- Workers with the `plan-reviewer`, `coder-reviewer` and `plan-tester` roles no longer
-  have ai-memory tools, so reviews and tests stay independent. Grok and Cursor workers
-  now get the same ai-memory settings as Codex and Claude, with their role and job label
-  ([#157](https://github.com/NetoMouraJs/onetho/issues/157)).
-- The Grok model list shows the models the CLI reports
-  ([#141](https://github.com/NetoMouraJs/onetho/issues/141)). Banner lines such as the
-  sign-in notice are ignored, and the CLI default is left to the role's own default.
-- Replies of Grok and Cursor workers keep accented characters on Windows
-  ([#142](https://github.com/NetoMouraJs/onetho/issues/142)). The PowerShell wrapper now
-  reads the CLI stdout as UTF-8, so text such as "Saída" is no longer stored garbled.
-- Codex and Grok terminals with an OpenAgentLink role load the connector on Windows
-  ([#126](https://github.com/NetoMouraJs/onetho/issues/126)). Its path was written in a form
-  Node.js cannot open, so the agent started without the OpenAgentLink tools.
-- The Grok usage card shows your plan and how much of it you used
-  ([#128](https://github.com/NetoMouraJs/onetho/issues/128)). Onetho now asks the Grok CLI
-  (`grok usage --json`), which reads it with its own sign-in, and only falls back to reading the
-  usage service itself when the CLI cannot answer.
-
-## [0.1.0] - 2026-12-19
+## [0.1.0] - 2026-12-23
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
 
@@ -179,6 +96,44 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   receipt acknowledgements in the worker inspector, and record a validation decision with an
   evidence reference. The Windows pilot (phase 4) and forwarding a reply to a reviewer (phase 5)
   are not in this cut.
+- Preferences can set a token limit per job and per local day, off by default.
+  A role can set its own job limit. At 80% the planner is warned once; at the
+  limit the worker stops with `token_limit`, and a send to that job is refused
+  until the limit is raised. The day limit refuses new jobs and new turns, and
+  work already waiting starts when the day changes or the limit is raised
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
+- Role settings and the project model list offer the Claude aliases `opus`,
+  `sonnet`, `haiku` and `fable`. Each alias follows the current release of that
+  family
+  ([#152](https://github.com/NetoMouraJs/onetho/issues/152)).
+- A worker that cannot continue without a decision can ask the planner, wait, and
+  carry on in the same turn. Codex asks with `ask_orchestrator`; Claude and a
+  writable Grok use `worker-ask`. The planner answers with `oc_send`, and the
+  board shows the question with a reply field
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
+- A Claude or Grok planner can run the `worker-wait` command from `oc_delegate` in the
+  background and be woken when one of its jobs finishes or blocks, without staying in
+  `oc_check`. Other planners get a toast in Onetho. The command prints only job ids and
+  states; the report is still read with `oc_check`
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
+- Optional OpenAgentLink worker rooms for `oc_send`: when enabled in
+  `openagentlink.json`, messages are stored in a dedicated Hub before delivery and
+  survive a restart; the option stays off by default. With rooms on, a message can
+  reach Claude and Grok during the current turn, up to 8,000 characters, and Codex
+  through the turn already running
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
+- Preferences can start and stop the configured OpenAgentLink Hub in a board
+  terminal owned by Onetho. A custom Hub data folder leaves Start unavailable,
+  and Start with Onetho stays off until it is turned on
+  ([#136](https://github.com/NetoMouraJs/onetho/issues/136)).
+- A planner can stop a shell it opened with `oc_stop_shell`. Opening the same
+  command again reuses a running shell only when that planner may own it; a shell
+  whose planner is still there stays with its owner
+  ([#137](https://github.com/NetoMouraJs/onetho/issues/137)).
+- Preferences has an OpenAgentLink page that shows whether setup is ready and
+  saves the profile configuration. The Features row links to that page and warns
+  while the option is on and setup is not ready
+  ([#130](https://github.com/NetoMouraJs/onetho/issues/130)).
 
 ### Changed
 
@@ -212,6 +167,7 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
 - The orchestration MCP server is registered as `onetho`, and its tools use the `oc_` prefix (for
   example `onetho.oc_shell_output`). Calls that still use the `alethe_*` names keep working
   ([#68](https://github.com/NetoMouraJs/onetho/issues/68)).
+- Usage cards now show consistent loading, retry and unavailable states for every provider (#14).
 
 ### Fixed
 
@@ -260,3 +216,38 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   the same name are told apart by a short id.
 - Shortcuts the app handles, such as `Ctrl+T`, are no longer also sent to the focused terminal
   ([#114](https://github.com/NetoMouraJs/onetho/issues/114)).
+- A message sent to a Grok or Cursor worker that is still waiting for a slot no
+  longer replaces its task. The worker starts with the task and gets the message in
+  the next turn
+  ([#149](https://github.com/NetoMouraJs/onetho/issues/149)).
+- A Claude worker that runs several turns now keeps the session cost the CLI
+  reports, instead of adding each turn's accumulated cost again
+  ([#145](https://github.com/NetoMouraJs/onetho/issues/145)).
+- The Grok model list asks the same program the Grok worker starts, including
+  `agent-host` when that is the installed launcher. The Cursor model list stays
+  empty, without running the launcher, when Cursor was redirected to Grok
+  ([#154](https://github.com/NetoMouraJs/onetho/issues/154)).
+- Editing a project no longer runs `claude models`, which the Claude CLI does
+  not provide
+  ([#153](https://github.com/NetoMouraJs/onetho/issues/153)).
+- Claude sessions opened in Onetho can be resumed in the background after the app has
+  closed ([#159](https://github.com/NetoMouraJs/onetho/issues/159)). Onetho deleted the
+  settings file those sessions still point to; it now empties it, and removes emptied
+  files after 30 days.
+- Workers with the `plan-reviewer`, `coder-reviewer` and `plan-tester` roles no longer
+  have ai-memory tools, so reviews and tests stay independent. Grok and Cursor workers
+  now get the same ai-memory settings as Codex and Claude, with their role and job label
+  ([#157](https://github.com/NetoMouraJs/onetho/issues/157)).
+- The Grok model list shows the models the CLI reports
+  ([#141](https://github.com/NetoMouraJs/onetho/issues/141)). Banner lines such as the
+  sign-in notice are ignored, and the CLI default is left to the role's own default.
+- Replies of Grok and Cursor workers keep accented characters on Windows
+  ([#142](https://github.com/NetoMouraJs/onetho/issues/142)). The PowerShell wrapper now
+  reads the CLI stdout as UTF-8, so text such as "Saída" is no longer stored garbled.
+- Codex and Grok terminals with an OpenAgentLink role load the connector on Windows
+  ([#126](https://github.com/NetoMouraJs/onetho/issues/126)). Its path was written in a form
+  Node.js cannot open, so the agent started without the OpenAgentLink tools.
+- The Grok usage card shows your plan and how much of it you used
+  ([#128](https://github.com/NetoMouraJs/onetho/issues/128)). Onetho now asks the Grok CLI
+  (`grok usage --json`), which reads it with its own sign-in, and only falls back to reading the
+  usage service itself when the CLI cannot answer.

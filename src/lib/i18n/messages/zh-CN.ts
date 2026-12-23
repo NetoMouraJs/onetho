@@ -1510,6 +1510,27 @@ export const zhCN: Record<MessageKey, string> = {
   'whatsNew.fork.v010.note33': '编排看板只显示所属项目的工作，并且可以移除已完成子代理的卡片。',
   'whatsNew.fork.v010.note34':
     '按 Escape 会先关闭打开的列表，再关闭对话框；Ctrl+T 等快捷键不再同时发送到终端。',
+  'whatsNew.fork.v010.note35':
+    '可在偏好设置中为工作代理设置每个任务、每个角色和每天的令牌上限。达到上限时会停止并告知。默认关闭。',
+  'whatsNew.fork.v010.note36':
+    '需要决定的工作代理会向规划者提问并等待。看板会显示问题，并提供回复输入框。',
+  'whatsNew.fork.v010.note37': '规划者的任务完成或受阻时会收到通知，无需反复检查。',
+  'whatsNew.fork.v010.note38':
+    '试点：发给工作代理的消息可以通过 OpenAgentLink 房间传递，重启后不会丢失，并可在回合进行中送达。默认关闭。',
+  'whatsNew.fork.v010.note39':
+    '偏好设置新增 OpenAgentLink 页面，显示配置是否就绪，并可启动和停止其 Hub。',
+  'whatsNew.fork.v010.note40':
+    '规划者可以停止自己打开的 Shell，并且不再接管属于其他规划者的 Shell。',
+  'whatsNew.fork.v010.note41':
+    '编排角色提供 Claude 模型 opus、sonnet、haiku 和 fable，Grok 列表显示其程序报告的模型。',
+  'whatsNew.fork.v010.note42': '在 Onetho 中打开的 Claude 会话在应用关闭后可以恢复。',
+  'whatsNew.fork.v010.note43': '审查和测试工作代理不再拥有 ai-memory 工具，因此其工作保持独立。',
+  'whatsNew.fork.v010.note44':
+    '发给仍在排队的 Grok 或 Cursor 工作代理的消息不再取代其任务，并且在 Windows 上其回复会保留重音字符。',
+  'whatsNew.fork.v010.note45':
+    'Grok 用量卡片显示你的套餐及已用量，所有提供商以相同方式显示加载和错误状态。',
+  'whatsNew.fork.v010.note46':
+    '带有 OpenAgentLink 角色的 Codex 和 Grok 终端现在可在 Windows 上加载其工具。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',
