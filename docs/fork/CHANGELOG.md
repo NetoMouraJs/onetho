@@ -171,6 +171,9 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
 
 ### Fixed
 
+- Onetho no longer offers Alethe releases as updates. A merge from upstream had replaced
+  the update address, the window title and the publisher with those of Alethe
+  ([#168](https://github.com/NetoMouraJs/onetho/issues/168)).
 - Codex respects `CODEX_HOME`, keeps session titles in sync (including `/rename` from the Codex
   state DB, without injected `# AGENTS.md instructions…` blocks as the name), and caches session
   reads so panes open faster.
