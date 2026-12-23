@@ -42,7 +42,8 @@ const closeCoordinator = createCloseCoordinator({
       cancelLabel: translate(locale, 'appClose.cancel'),
     })
   },
-  confirmFallback: () => window.confirm(translate(getLocale(), 'appClose.message')),
+  // With no way left to ask, closing beats a window that cannot be closed.
+  confirmFallback: () => true,
   beforeClose: flushProjectsState,
   destroyWindow: () => appWindow.destroy(),
   quitApp: () => quitApp(),

@@ -75,7 +75,30 @@ export default tseslint.config(
           ],
         },
       ],
+      // The dialog plugin makes the global confirm() async, so `if (confirm(...))` never asks.
+      'no-restricted-globals': [
+        'error',
+        {
+          name: 'confirm',
+          message:
+            'Use confirmAction() from lib/dialog.ts: in the app this returns a promise, always truthy.',
+        },
+      ],
+      'no-restricted-properties': [
+        'error',
+        {
+          object: 'window',
+          property: 'confirm',
+          message:
+            'Use confirmAction() from lib/dialog.ts: in the app this returns a promise, always truthy.',
+        },
+      ],
     },
+  },
+  {
+    // The one place that may fall back to the browser's own confirm(), outside Tauri.
+    files: ['src/lib/dialog.ts'],
+    rules: { 'no-restricted-properties': 'off' },
   },
   {
     // IPC wrappers: the only files allowed to call invoke() directly.

@@ -3,7 +3,7 @@ import { useState } from 'react'
 
 import { cliPathMatchesAgent } from '../../../lib/agentCliPath'
 import { agentLabel, resolveAgentCliCommand } from '../../../lib/agentProviders'
-import { pickFile } from '../../../lib/dialog'
+import { confirmAction, pickFile } from '../../../lib/dialog'
 import { useT, useTDynamic } from '../../../lib/i18n'
 import { isWindows } from '../../../lib/platform'
 import { countLiveResumablePanes, resetLastSession } from '../../../lib/resetLastSession'
@@ -104,7 +104,7 @@ export function TerminalPage({ enabledCount }: { enabledCount: number }) {
       return
     }
 
-    if (count > 1 && !window.confirm(t('prefs.resetSessionConfirm', { count }))) return
+    if (count > 1 && !(await confirmAction(t('prefs.resetSessionConfirm', { count })))) return
     setResetting(true)
     try {
       const { resumed, total } = await resetLastSession()
