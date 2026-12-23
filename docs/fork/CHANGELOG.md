@@ -45,6 +45,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- Claude sessions opened in Onetho can be resumed in the background after the app has
+  closed ([#159](https://github.com/NetoMouraJs/onetho/issues/159)). Onetho deleted the
+  settings file those sessions still point to; it now empties it, and removes emptied
+  files after 30 days.
 - Workers with the `plan-reviewer`, `coder-reviewer` and `plan-tester` roles no longer
   have ai-memory tools, so reviews and tests stay independent. Grok and Cursor workers
   now get the same ai-memory settings as Codex and Claude, with their role and job label
