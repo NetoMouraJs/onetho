@@ -8,6 +8,13 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- A stdio bridge lets external Claude sessions connect to a running Onetho with
+  their own planner identity and recover the connection when Onetho restarts.
+  Workers cannot use the bridge to delegate
+  ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
+
 ## [0.1.0] - 2026-12-23
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
