@@ -879,33 +879,69 @@ fn set_external_bridge(
     Ok(status)
 }
 
-fn external_bridge_source(repo: String) -> Result<McpSource, String> {
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ExternalBridgeState {
+    status: ExternalBridgeStatus,
+    root: String,
+}
+
+struct ExternalBridgeChange<'a> {
+    expected_root: &'a str,
+    enabled: bool,
+    backups: Option<&'a Path>,
+}
+
+fn is_onetho_task_folder(root: &str) -> bool {
+    let path = root.replace('\\', "/").to_ascii_lowercase();
+    path.contains("/.alethe/worktrees/") || path.contains("/.alethe/merge-envs/")
+}
+
+fn external_bridge_request(
+    repo: String,
+    config: PathBuf,
+    command: &Path,
+    args: &[String],
+    change: Option<ExternalBridgeChange<'_>>,
+) -> Result<ExternalBridgeState, String> {
     let repo = repo_path(Some(repo))
         .filter(|path| path.is_absolute())
         .ok_or("unsupported_scope")?;
-    let key = crate::git_control::external_project_key(&repo.to_string_lossy())?;
-    let mut source = pick_source(
-        McpAgent::Claude,
-        McpScope::Project,
-        Some(&repo),
-        EXTERNAL_BRIDGE_NAME,
-        Some(McpSourceKind::Local),
-        true,
-    )?;
-    source.project_key = Some(key);
-    Ok(source)
+    if matches!(repo.try_exists(), Ok(false)) {
+        return Err("external_bridge_folder_missing".into());
+    }
+    let root = crate::git_control::external_project_key(&repo.to_string_lossy())?;
+    let source = McpSource {
+        path: config,
+        kind: McpSourceKind::Local,
+        project_key: Some(root.clone()),
+    };
+    let status = if let Some(change) = change {
+        if root != change.expected_root {
+            return Err("external_bridge_root_changed".into());
+        }
+        if change.enabled && is_onetho_task_folder(&root) {
+            return Err("external_bridge_task_copy".into());
+        }
+        set_external_bridge(&source, command, args, change.enabled, change.backups)?
+    } else {
+        let raw = read_bridge_source(&source)?;
+        external_bridge_status(raw.as_deref(), &source, command, args)?
+    };
+    Ok(ExternalBridgeState { status, root })
+}
+
+fn external_bridge_config() -> Result<PathBuf, String> {
+    crate::mcp_agents::mcp_home(&[".claude.json"]).ok_or_else(|| "unsupported_scope".into())
 }
 
 #[tauri::command]
 pub async fn mcp_external_bridge_status(
     app: tauri::AppHandle,
     repo: String,
-) -> Result<ExternalBridgeStatus, String> {
+) -> Result<ExternalBridgeState, String> {
     let (command, args) = crate::agent_events::external_bridge_command(&app)?;
     tokio::task::spawn_blocking(move || {
-        let source = external_bridge_source(repo)?;
-        let raw = read_bridge_source(&source)?;
-        external_bridge_status(raw.as_deref(), &source, &command, &args)
+        external_bridge_request(repo, external_bridge_config()?, &command, &args, None)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -916,16 +952,20 @@ pub async fn mcp_set_external_bridge(
     app: tauri::AppHandle,
     repo: String,
     enabled: bool,
-) -> Result<ExternalBridgeStatus, String> {
+    expected_root: String,
+) -> Result<ExternalBridgeState, String> {
     let (command, args) = crate::agent_events::external_bridge_command(&app)?;
     tokio::task::spawn_blocking(move || {
-        let source = external_bridge_source(repo)?;
-        set_external_bridge(
-            &source,
+        external_bridge_request(
+            repo,
+            external_bridge_config()?,
             &command,
             &args,
-            enabled,
-            backup_dir(&app).as_deref(),
+            Some(ExternalBridgeChange {
+                expected_root: &expected_root,
+                enabled,
+                backups: backup_dir(&app).as_deref(),
+            }),
         )
     })
     .await
@@ -1379,6 +1419,215 @@ name = "gate"
         ));
         fs::write(&command, b"fixture").unwrap();
         (command, vec!["--connect".into(), tag.into()])
+    }
+
+    #[test]
+    fn mcp_external_bridge_rejects_a_changed_root_before_writing() {
+        use crate::git_control::checked_output;
+        let dir = scratch("external-root-change");
+        let a = dir.join("A");
+        let b = a.join("B");
+        fs::create_dir_all(&b).unwrap();
+        checked_output(&a, &["init"]).unwrap();
+        let config = dir.join(".claude.json");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let request = |change| {
+            external_bridge_request(
+                b.to_string_lossy().into_owned(),
+                config.clone(),
+                &command,
+                &args,
+                change,
+            )
+        };
+        let shown = request(None).unwrap();
+        assert_eq!(
+            shown.root,
+            crate::git_control::external_project_key(a.to_str().unwrap()).unwrap()
+        );
+        checked_output(&b, &["init"]).unwrap();
+        let current = request(None).unwrap();
+        assert_ne!(shown.root, current.root);
+        let original = serde_json::json!({
+            "projects": {
+                (&shown.root): {"trusted": true},
+                (&current.root): {"trusted": false}
+            }
+        })
+        .to_string();
+        fs::write(&config, &original).unwrap();
+        let backups = dir.join("backups");
+        let change = |root| {
+            Some(ExternalBridgeChange {
+                expected_root: root,
+                enabled: true,
+                backups: Some(&backups),
+            })
+        };
+        assert_eq!(
+            request(change(&shown.root)),
+            Err("external_bridge_root_changed".into())
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        assert!(!backups.exists());
+        let enabled = request(change(&current.root)).unwrap();
+        assert_eq!(enabled.status, ExternalBridgeStatus::Enabled);
+        assert_eq!(enabled, request(None).unwrap());
+        let updated: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+        assert_eq!(updated["projects"][&shown.root]["trusted"], true);
+        assert!(updated["projects"][&shown.root].get("mcpServers").is_none());
+    }
+
+    #[test]
+    fn mcp_external_bridge_uses_the_main_root_for_a_saved_worktree() {
+        use crate::git_control::checked_output;
+        let dir = scratch("external-linked");
+        checked_output(&dir, &["init"]).unwrap();
+        checked_output(
+            &dir,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        let saved = dir.join(".alethe/worktrees/task");
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        checked_output(
+            &dir,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                ".alethe/worktrees/task",
+                "HEAD",
+            ],
+        )
+        .unwrap();
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let request = |change| {
+            external_bridge_request(
+                saved.to_string_lossy().into_owned(),
+                dir.join(".claude.json"),
+                &command,
+                &args,
+                change,
+            )
+        };
+        let shown = request(None).unwrap();
+        assert_eq!(
+            shown.root,
+            crate::git_control::external_project_key(dir.to_str().unwrap()).unwrap()
+        );
+        let enabled = request(Some(ExternalBridgeChange {
+            expected_root: &shown.root,
+            enabled: true,
+            backups: None,
+        }))
+        .unwrap();
+        assert_eq!(enabled.status, ExternalBridgeStatus::Enabled);
+        let config: Value =
+            serde_json::from_slice(&fs::read(dir.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(config["projects"].as_object().unwrap().len(), 1);
+        assert!(config["projects"][&shown.root]["mcpServers"]["onetho"].is_object());
+    }
+
+    #[test]
+    fn mcp_external_bridge_blocks_task_copies_but_allows_removal_and_normal_clones() {
+        use crate::git_control::checked_output;
+        let dir = scratch("external-local-copy");
+        let main = dir.join("main");
+        fs::create_dir(&main).unwrap();
+        checked_output(&main, &["init"]).unwrap();
+        let config = dir.join(".claude.json");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let request = |folder: &Path, change: Option<ExternalBridgeChange<'_>>| {
+            external_bridge_request(
+                folder.to_string_lossy().into_owned(),
+                config.clone(),
+                &command,
+                &args,
+                change,
+            )
+        };
+        for segment in ["worktrees", "merge-envs"] {
+            let copies = main.join(".alethe").join(segment);
+            fs::create_dir_all(&copies).unwrap();
+            checked_output(&copies, &["clone", "--local", "../..", "copy"]).unwrap();
+            let copy = copies.join("copy");
+            let shown = request(&copy, None).unwrap();
+            let expected = crate::filesystem::strip_extended_prefix(
+                &copy.canonicalize().unwrap().to_string_lossy(),
+            )
+            .replace('\\', "/");
+            assert_eq!(shown.root, expected);
+            assert_eq!(shown.status, ExternalBridgeStatus::Disabled);
+            let change = |enabled| {
+                Some(ExternalBridgeChange {
+                    expected_root: &shown.root,
+                    enabled,
+                    backups: None,
+                })
+            };
+            let original = r#"{"projects":{},"unchanged":true}"#;
+            fs::write(&config, original).unwrap();
+            assert_eq!(
+                request(&copy, change(true)),
+                Err("external_bridge_task_copy".into())
+            );
+            assert_eq!(fs::read_to_string(&config).unwrap(), original);
+
+            // Simulate a connection saved before task copies were blocked.
+            let source = local_source(config.clone(), &shown.root);
+            set_external_bridge(&source, &command, &args, true, None).unwrap();
+            assert_eq!(
+                request(&copy, None).unwrap().status,
+                ExternalBridgeStatus::Enabled
+            );
+            assert_eq!(request(&copy, change(false)).unwrap(), shown);
+        }
+        checked_output(&dir, &["clone", "--local", "main", "normal"]).unwrap();
+        let normal = dir.join("normal");
+        let shown = request(&normal, None).unwrap();
+        let enabled = request(
+            &normal,
+            Some(ExternalBridgeChange {
+                expected_root: &shown.root,
+                enabled: true,
+                backups: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(enabled.status, ExternalBridgeStatus::Enabled);
+    }
+
+    #[test]
+    fn mcp_external_bridge_reports_a_missing_folder_before_reading_config() {
+        let dir = scratch("external-folder-missing");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let config = dir.join(".claude.json");
+        fs::write(&config, "{").unwrap();
+        let missing = dir.join("missing").to_string_lossy().into_owned();
+        for change in [
+            None,
+            Some(ExternalBridgeChange {
+                expected_root: &missing,
+                enabled: true,
+                backups: None,
+            }),
+        ] {
+            assert_eq!(
+                external_bridge_request(missing.clone(), config.clone(), &command, &args, change),
+                Err("external_bridge_folder_missing".into())
+            );
+        }
+        assert_eq!(fs::read_to_string(&config).unwrap(), "{");
     }
 
     #[test]

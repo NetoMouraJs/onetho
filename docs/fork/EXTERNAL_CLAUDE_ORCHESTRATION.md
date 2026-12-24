@@ -10,6 +10,14 @@ that has jobs, identified by its folder and a short session ID.
 2. Open **Edit project → Agents** and turn on **Orchestration for external Claude sessions**.
 3. Start a new Claude Code session in that project. Keep Onetho open while using the tools.
 
+The switch shows the folder Claude uses as its project key. Check this path before enabling or
+disabling the connection. Onetho resolves the folder again before writing. If the key changed,
+it refuses the write and refreshes the displayed path. Check the new path before trying again.
+
+A saved linked worktree uses the main repository root. If the resolved folder is an Onetho
+working copy under `.alethe/worktrees/` or `.alethe/merge-envs/`, the switch shows the copy and
+only allows disconnecting an existing entry. A missing project folder blocks the switch.
+
 Enabling the switch immediately writes the `onetho` server to Claude's local MCP scope in
 `~/.claude.json`, under `projects.<folder>.mcpServers`. For Git repositories, the key is the
 main repository root, so the switch applies to the whole repository, including worktrees and

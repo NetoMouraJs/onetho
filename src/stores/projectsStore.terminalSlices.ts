@@ -9,6 +9,7 @@ import {
   collectTerminalPtyIds,
   getProjectDefaultCwd,
   getProjectRepoRoot,
+  isOnethoTaskFolder,
   makeDefaultTerminal,
   makeDiffPane,
   makeFilePane,
@@ -78,11 +79,12 @@ export function createTerminalsSlice({
           },
         })
         terminal.gridId = args.gridId
-        // A custom agent or a view of an existing PTY must not redirect future sessions.
+        // Task folders, custom agents and views of existing PTYs must not redirect future sessions.
         const movesProjectFolder =
           !args.worktreeAgentId &&
           !args.firstTab.customLaunch &&
           !args.firstTab.ptyId &&
+          !isOnethoTaskFolder(finalCwd) &&
           Boolean(finalCwd)
         const projects = state.projects.map((p) =>
           p.id === projectId

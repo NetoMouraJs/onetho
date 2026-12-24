@@ -278,6 +278,10 @@ export function getProjectDefaultCwd(
  *  represent the project's main folder" as regular worktrees. */
 const ALETHE_WORKTREES_SEGMENT = /[\\/]\.alethe[\\/](?:worktrees|merge-envs)[\\/]/i
 
+export function isOnethoTaskFolder(cwd: string): boolean {
+  return ALETHE_WORKTREES_SEGMENT.test(cwd)
+}
+
 function deriveRepoRootFromWorktreeCwd(cwd: string): string {
   const match = cwd.match(ALETHE_WORKTREES_SEGMENT)
   if (!match || match.index === undefined) return ''
@@ -305,7 +309,7 @@ export function getProjectRepoRoot(project: Project | null | undefined): string 
   )
   for (const terminal of pure) {
     const cwd = resolveTerminalCwd(terminal)
-    if (cwd) return cwd
+    if (cwd && !isOnethoTaskFolder(cwd)) return cwd
   }
 
   for (const terminal of sorted) {

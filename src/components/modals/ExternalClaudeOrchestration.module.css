@@ -16,3 +16,9 @@
   gap: var(--space-2);
   color: var(--fg);
 }
+
+.root {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  user-select: text;
+}

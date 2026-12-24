@@ -747,6 +747,7 @@ export type OrchestrationSkillSettings = {
 }
 
 export type ExternalBridgeStatus = 'disabled' | 'enabled' | 'otherInstallation' | 'foreign'
+export type ExternalBridgeState = { status: ExternalBridgeStatus; root: string }
 
 export type OrchestrationSettings = {
   roles: OrchestrationRole[]

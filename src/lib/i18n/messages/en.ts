@@ -2158,6 +2158,11 @@ export const en = {
     'Orchestration is disabled in Preferences. This connection cannot be used until it is enabled.',
   'crud.externalClaudeBridgeMissing':
     'The Onetho bridge is missing. Restart Onetho to prepare it again.',
+  'crud.externalClaudeTaskCopy':
+    'This is an Onetho working copy, not the project. You can only turn off an existing connection.',
+  'crud.externalClaudeFolderMissing': 'The saved project folder no longer exists.',
+  'crud.externalClaudeRoot': 'Claude project folder',
+  'crud.externalClaudeRootChanged': 'The folder changed. Check the new path before trying again.',
   'crud.externalClaudeError': 'Could not read or update the local Claude MCP configuration.',
   'crud.editProjectAgentSettingsDesc':
     'Configure how this project creates and validates agent worktrees.',

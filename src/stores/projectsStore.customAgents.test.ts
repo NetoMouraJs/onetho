@@ -2,14 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { relaunchAgentPty } from '../lib/agentRelaunch'
 import { customAgentTab } from '../lib/projectCustomAgents'
-import { worktreeProvision } from '../lib/tauri'
+import { listenEventBus, worktreeProvision } from '../lib/tauri'
+import { getProjectRepoRoot } from '../lib/terminalFactory'
 import { EMPTY_PROJECTS_FILE, type Project, type SubTab } from '../lib/types'
 import { useProjectsStore } from './projectsStore'
 import { migrate } from './projectsStore.migrations'
+import { useSchedulerStore } from './schedulerStore'
 
 vi.mock('../lib/agentRelaunch', () => ({ relaunchAgentPty: vi.fn(async () => ({ args: [] })) }))
 vi.mock('../lib/tauri', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/tauri')>()),
+  listenEventBus: vi.fn(async () => () => {}),
+  publishEvent: vi.fn(async () => {}),
+  getSchedulerTasks: vi.fn(async () => []),
   worktreeProvision: vi.fn(async () => ({ path: 'D:/worktree' })),
   gitInit: vi.fn(async () => undefined),
 }))
@@ -156,6 +161,76 @@ describe('project custom agents in the store', () => {
       cwd: 'D:/worktree',
       sessionId: undefined,
     })
+  })
+})
+
+describe('Onetho task folders', () => {
+  const root = 'D:/repo'
+  const modes = ['gitWorktree', 'localCopy'] as const
+
+  it.each(modes)('keeps the project folder on a scheduled %s task', (mode) => {
+    const project = store().createProject({ name: 'Repo', defaultCwd: root })
+    store().setWorktreeMode(project.id, mode)
+    const cwd = root + '/.alethe/worktrees/' + mode
+    const stop = useSchedulerStore.getState().initListener()
+    try {
+      const notify = vi.mocked(listenEventBus).mock.calls.at(-1)![0]
+      notify({
+        event_type: 'AgentSpawnRequested',
+        timestamp_ms: 0,
+        correlation_id: 'test',
+        task_id: project.id,
+        agent_id: mode,
+        data: { task_id: mode, worktree_path: cwd, task_title: 'Task' },
+      })
+      expect(projectById(project.id).terminals[0].cwd).toBe(cwd)
+      expect(projectById(project.id).defaultCwd).toBe(root)
+    } finally {
+      stop()
+    }
+  })
+
+  describe.each(modes)('%s', (mode) => {
+    it.each([
+      ['review', 'claude', { ephemeralUtility: true }],
+      ['pr-review', 'claude', {}],
+      ['test', 'shell', { ephemeralUtility: true }],
+      ['manual', 'claude', {}],
+    ] as const)('opens %s in the task folder without moving the project', (name, type, flags) => {
+      const project = store().createProject({ name: 'Repo', defaultCwd: root })
+      store().setWorktreeMode(project.id, mode)
+      const cwd = root + '/.alethe/worktrees/' + mode
+      const terminal = store().createTerminal(project.id, {
+        name,
+        cwd,
+        firstTab: { type, cwd, ...(name === 'manual' ? {} : { initialInput: 'Task' }) },
+        ...flags,
+      })
+      expect(terminal).toMatchObject({ cwd, tabs: [{ cwd }] })
+      expect(projectById(project.id).defaultCwd).toBe(root)
+    })
+  })
+
+  it.each(['conflict', 'retry'])('keeps the project folder during merge %s', (name) => {
+    const project = store().createProject({ name: 'Repo', defaultCwd: root })
+    const cwd = 'D:\\repo\\.alethe\\merge-envs\\task'
+    const terminal = store().createTerminal(project.id, {
+      name,
+      cwd,
+      firstTab: { type: 'claude', cwd, initialInput: name },
+      ephemeralConflictAgent: true,
+    })
+    expect(terminal.cwd).toBe(cwd)
+    expect(projectById(project.id).defaultCwd).toBe(root)
+  })
+
+  it('derives the repository when the only terminal is an unmarked local copy', () => {
+    const project = store().createProject({ name: 'Repo' })
+    const cwd = root + '/.alethe/worktrees/copy'
+    store().createTerminal(project.id, { name: 'Copy', cwd, firstTab: { type: 'claude', cwd } })
+    const current = projectById(project.id)
+    expect(current.defaultCwd).toBeFalsy()
+    expect(getProjectRepoRoot(current)).toBe(root)
   })
 })
 

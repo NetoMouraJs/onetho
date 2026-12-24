@@ -2197,6 +2197,12 @@ export const ptBR: Record<MessageKey, string> = {
     'A orquestração está desativada nas Preferências. A conexão só funcionará quando ela for ativada.',
   'crud.externalClaudeBridgeMissing':
     'A ponte do Onetho está ausente. Reinicie o Onetho para prepará-la novamente.',
+  'crud.externalClaudeTaskCopy':
+    'Esta é uma cópia de trabalho do Onetho, não o projeto. Você só pode desativar uma conexão existente.',
+  'crud.externalClaudeFolderMissing': 'A pasta salva do projeto não existe mais.',
+  'crud.externalClaudeRoot': 'Pasta do projeto no Claude',
+  'crud.externalClaudeRootChanged':
+    'A pasta mudou. Confira o novo caminho antes de tentar novamente.',
   'crud.externalClaudeError':
     'Não foi possível ler ou atualizar a configuração MCP local do Claude.',
   'crud.editProjectAgentSettingsDesc':
