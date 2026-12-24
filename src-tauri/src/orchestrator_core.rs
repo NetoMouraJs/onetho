@@ -224,13 +224,23 @@ fn claude_read_only_profile_problem(role: &Role) -> Option<String> {
             role.name
         ));
     }
-    for (index, arg) in role.extra_args.iter().enumerate() {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
-        if (index == 0 || arg.starts_with('-'))
-            && !matches!(flag, "--add-dir" | "--append-system-prompt")
-        {
+    let mut args = role.extra_args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let valid = match arg.split_once('=') {
+            Some(("--add-dir" | "--append-system-prompt", value)) => !value.is_empty(),
+            None if matches!(arg.as_str(), "--add-dir" | "--append-system-prompt") => {
+                let is_value = |value: &str| !value.is_empty() && !value.starts_with('-');
+                let has_value = args.next_if(|value| is_value(value)).is_some();
+                if arg == "--add-dir" {
+                    while args.next_if(|value| is_value(value)).is_some() {}
+                }
+                has_value
+            }
+            _ => false,
+        };
+        if !valid {
             return Some(format!(
-                "role {} cannot pass {arg} to a read-only Claude worker: only --add-dir and --append-system-prompt are allowed",
+                "role {} passed an invalid argument to a read-only Claude worker: {arg}. Only --add-dir and --append-system-prompt are allowed. Each requires a value.",
                 role.name
             ));
         }
@@ -5373,21 +5383,24 @@ impl Core {
         token: &str,
         question: Option<&str>,
     ) -> Result<AskStart, String> {
-        let job_id = self
-            .job_for_hook_token(token)
+        let mut inner = guard(&self.inner);
+        let job = inner
+            .jobs
+            .values_mut()
+            .find(|job| job.hook_token.as_deref() == Some(token))
             .ok_or_else(|| "refused".to_string())?;
+        if job.sandbox == SANDBOX_READ_ONLY && matches!(job.agent.as_str(), "claude" | "grok") {
+            return Err("End the turn with the question in your final message.".into());
+        }
         if let Some(text) = question {
+            let job_id = job.id.clone();
+            drop(inner);
             let id = self.open_question(&job_id, text, QuestionChannel::Command)?;
             return Ok(AskStart::Waiting {
                 question_id: id,
                 waiter: 0,
             });
         }
-        let mut inner = guard(&self.inner);
-        let job = inner
-            .jobs
-            .get_mut(&job_id)
-            .ok_or_else(|| QUESTION_NONE.to_string())?;
         let Some(open) = job.question.as_mut() else {
             return Err(QUESTION_NONE.into());
         };
@@ -6981,18 +6994,36 @@ mod tests {
         assert!(role_profile_problem(&mcp)
             .expect("MCP refused")
             .contains("MCP"));
-        for flag in ["--add-dir", "--append-system-prompt"] {
-            for args in [json!([flag, "value"]), json!([format!("{flag}=value")])] {
-                let role = role_from(json!({
-                    "name": "r", "agent": "claude", "readOnly": true, "extraArgs": args
-                }));
-                assert!(role_profile_problem(&role).is_none());
-            }
+        for (valid, args) in [
+            (true, json!([])),
+            (true, json!(["--add-dir", "a"])),
+            (true, json!(["--add-dir", "a", "b"])),
+            (true, json!(["--add-dir=a"])),
+            (true, json!(["--append-system-prompt", "value"])),
+            (true, json!(["--append-system-prompt=value"])),
+            (true, json!(["--add-dir=-a", "--append-system-prompt=-value"])),
+            (true, json!(["--add-dir", "a", "b", "--append-system-prompt", "value", "--add-dir=c"])),
+            (false, json!(["--add-dir"])),
+            (false, json!(["--append-system-prompt"])),
+            (false, json!(["--add-dir="])),
+            (false, json!(["--append-system-prompt="])),
+            (false, json!(["--add-dir", ""])),
+            (false, json!(["--append-system-prompt", ""])),
+            (false, json!(["--add-dir", "-a"])),
+            (false, json!(["--append-system-prompt", "-value"])),
+            (false, json!(["--add-dir", "--append-system-prompt", "value"])),
+            (false, json!(["--append-system-prompt", "--add-dir", "a"])),
+            (false, json!(["--append-system-prompt", "value", "extra"])),
+            (false, json!(["--append-system-prompt=value", "extra"])),
+            (false, json!(["--add-dir=a", "b"])),
+            (false, json!(["--add-dir", "a", "b", "--tools"])),
+            (false, json!(["--append-system-prompt", "value", "--tools"])),
+            (false, json!(["--add-dir", "a", "--append-system-prompt"])),
+        ] {
             let role = role_from(json!({
-                "name": "r", "agent": "claude", "readOnly": true,
-                "extraArgs": [flag, "value", "--tools"]
+                "name": "r", "agent": "claude", "readOnly": true, "extraArgs": args
             }));
-            assert!(role_profile_problem(&role).is_some());
+            assert_eq!(role_profile_problem(&role).is_none(), valid, "{args}");
         }
     }
 
@@ -11940,6 +11971,42 @@ mod lifecycle_tests {
             .reply_question("job-01", &id, "the second")
             .expect("answered");
         assert_eq!(sent["answered"], "job-01");
+    }
+
+    #[test]
+    fn read_only_room_tokens_deliver_messages_but_cannot_ask() {
+        for agent in ["claude", "grok"] {
+            let (core, _) = hooked(vec![Job {
+                sandbox: SANDBOX_READ_ONLY.into(),
+                ..running(agent)
+            }]);
+            let hook = core.arm_worker_hook("job-01", &[]).expect("room token");
+            core.note_hook_session(&hook.token, "thread-1").unwrap();
+            core.send_message("job-01", "check the docs".into()).unwrap();
+            for question in [Some("which folder?"), None] {
+                let error = core.begin_worker_ask(&hook.token, question).err().unwrap();
+                assert!(error.contains("final message"), "{agent}: {error}");
+            }
+            let snapshot = core.snapshot();
+            assert_eq!(snapshot["jobs"][0]["status"], STATUS_RUNNING);
+            assert!(core.question_waiting("job-01").is_none());
+            let message = core
+                .collect_for_hook(&hook.token, Some("thread-1"), false)
+                .unwrap();
+            assert_eq!(message.as_deref(), Some("check the docs"));
+            core.hook_delivered(&hook.token);
+            guard(&core.inner).jobs.get_mut("job-01").unwrap().teardown();
+        }
+    }
+
+    #[test]
+    fn a_writable_claude_can_ask_with_rooms_on() {
+        let (core, _) = hooked(vec![running("claude")]);
+        let hook = core.arm_worker_hook("job-01", &[]).expect("room token");
+        let started = core.begin_worker_ask(&hook.token, Some("which folder?"));
+        assert!(matches!(started, Ok(AskStart::Waiting { .. })));
+        assert_eq!(core.snapshot()["jobs"][0]["status"], STATUS_BLOCKED);
+        guard(&core.inner).jobs.get_mut("job-01").unwrap().teardown();
     }
 
     #[test]

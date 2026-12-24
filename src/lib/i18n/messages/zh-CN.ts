@@ -913,7 +913,7 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationClaudeReadOnly':
     '仅能读取和搜索文件。无法写入、运行命令（包括 git 和测试）、启动子代理、访问网页或 MCP。',
   'prefs.orchestrationClaudeReadOnlyArg':
-    '只读 Claude 角色无法传入 {arg}。仅允许 --add-dir 和 --append-system-prompt。',
+    '只读 Claude 角色的参数无效：{arg}。仅允许使用 --add-dir 和 --append-system-prompt，每个选项都必须提供一个值。',
   'prefs.orchestrationClaudeReadOnlyMcp': '只读 Claude 角色无法使用 MCP。',
   'prefs.orchestrationCursorReadOnly':
     '默认开启：Ask 模式禁止写入和 Shell。关闭后才是显式可写的 Cursor 工作者（--force；默认绝不用 --yolo）。',

@@ -229,7 +229,10 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
       agent,
       model: null,
       effort: null,
-      readOnly: agent === 'cursor' || agent === 'grok',
+      readOnly:
+        agent === 'cursor' ||
+        agent === 'grok' ||
+        (agent === 'claude' && settings.roles[index].readOnly),
       // MCP enable is only enforced for Cursor and Claude (#74).
       allowMcp: false,
     })

@@ -1033,7 +1033,7 @@ export const en = {
   'prefs.orchestrationClaudeReadOnly':
     'Read and search files only. No writing, commands (including git and tests), subagents, web or MCP.',
   'prefs.orchestrationClaudeReadOnlyArg':
-    'Read-only Claude roles cannot pass {arg}. Only --add-dir and --append-system-prompt are allowed.',
+    'Invalid argument for a read-only Claude role: {arg}. Only --add-dir and --append-system-prompt are allowed. Each requires a value.',
   'prefs.orchestrationClaudeReadOnlyMcp': 'MCP is unavailable for read-only Claude roles.',
   'prefs.orchestrationCursorReadOnly':
     'On by default: Ask mode blocks writes and shell. Turn off for an explicit writable Cursor worker (--force; never --yolo by default).',

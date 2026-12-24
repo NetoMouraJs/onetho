@@ -176,14 +176,23 @@ export function roleSupportsMcpAccess(agent: OrchestrationRole['agent']): boolea
 export function roleProfileProblem(role: OrchestrationRole): RoleProfileProblem | null {
   if (role.agent === 'claude' && role.readOnly) {
     if (role.allowMcp) return { kind: 'claudeReadOnlyMcp' }
-    for (const [index, arg] of (role.extraArgs ?? []).entries()) {
-      const flag = arg.split('=', 1)[0]
-      if (
-        (index === 0 || arg.startsWith('-')) &&
-        flag !== '--add-dir' &&
-        flag !== '--append-system-prompt'
-      ) {
+    const args = role.extraArgs ?? []
+    const isValue = (value: string | undefined) => !!value && !value.startsWith('-')
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]
+      const equals = arg.indexOf('=')
+      const flag = equals < 0 ? arg : arg.slice(0, equals)
+      if (flag !== '--add-dir' && flag !== '--append-system-prompt') {
         return { kind: 'claudeReadOnlyArg', value: arg }
+      }
+      if (equals >= 0) {
+        if (equals === arg.length - 1) return { kind: 'claudeReadOnlyArg', value: arg }
+        continue
+      }
+      if (!isValue(args[index + 1])) return { kind: 'claudeReadOnlyArg', value: arg }
+      index++
+      if (flag === '--add-dir') {
+        while (isValue(args[index + 1])) index++
       }
     }
   }

@@ -1054,7 +1054,7 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationClaudeReadOnly':
     'Apenas lê e pesquisa arquivos. Sem escrita, comandos (incluindo git e testes), subagentes, web ou MCP.',
   'prefs.orchestrationClaudeReadOnlyArg':
-    'Papéis Claude somente leitura não podem usar {arg}. Apenas --add-dir e --append-system-prompt são permitidos.',
+    'Argumento inválido para um papel Claude somente leitura: {arg}. Só são permitidas as opções --add-dir e --append-system-prompt. Cada uma exige um valor.',
   'prefs.orchestrationClaudeReadOnlyMcp': 'MCP indisponível para papéis Claude somente leitura.',
   'prefs.orchestrationCursorReadOnly':
     'Ligado por padrão: o modo Ask bloqueia gravações e shell. Desligue para um worker Cursor gravável explícito (--force; nunca --yolo por padrão).',

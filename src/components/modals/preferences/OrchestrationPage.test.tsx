@@ -367,8 +367,8 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     expect(orchestration().roles[0]).toMatchObject({ agent: 'claude', effort: 'high' })
   })
 
-  it('drops what only Codex has when a role moves to Claude', () => {
-    withRoles([reviewer])
+  it.each([true, false])('keeps readOnly=%s when switching from Codex to Claude', (readOnly) => {
+    withRoles([{ ...reviewer, readOnly }])
     render(<OrchestrationPage />)
 
     choose('Agent for reviewer', 'Claude Code')
@@ -377,8 +377,12 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
       agent: 'claude',
       model: null,
       effort: null,
-      readOnly: false,
+      readOnly,
     })
+    expect(screen.getByRole('switch', { name: /read.only.*reviewer/i })).toHaveAttribute(
+      'aria-checked',
+      String(readOnly),
+    )
   })
 
   it('does not save a rename that takes the name of another role', () => {
