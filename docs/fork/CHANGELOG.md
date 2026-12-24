@@ -16,6 +16,13 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
 - Onetho can download and install signed Windows updates from its own GitHub releases.
 
+### Fixed
+
+- A message sent to a worker that is still waiting is no longer lost when Onetho closes: Restart takes
+  it to the new worker. When a worker fails with messages waiting, its report includes them.
+  Cancelling a worker discards what it had waiting, whichever agent it runs
+  ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).
+
 ## [0.1.0] - 2026-12-23
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
