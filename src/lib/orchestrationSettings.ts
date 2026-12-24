@@ -155,7 +155,7 @@ const OWNED_FLAGS: Record<OrchestrationRole['agent'], readonly string[]> = {
 }
 
 /** Variables Onetho sets on workers itself, compared case-insensitively. */
-const RESERVED_ENV = ['ALETHE_PLANNER', 'CURSOR_CONFIG_DIR', 'PATH']
+const RESERVED_ENV = ['ALETHE_PLANNER', 'CURSOR_CONFIG_DIR', 'PATH', 'ONETHO_WORKER']
 
 export type RoleProfileProblem =
   | { kind: 'flag'; value: string }

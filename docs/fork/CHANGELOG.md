@@ -10,9 +10,14 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
+- A stdio bridge lets external Claude sessions connect to a running Onetho with
+  their own planner identity and recover the connection when Onetho restarts.
+  Workers cannot use the bridge to delegate
+  ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
 - Claude roles can run read-only workers that read and search files without writing, running
   commands (including git and tests), launching subagents, using the web or accessing MCP. Older
-  versions discard read-only Claude roles when loading orchestration settings (#151).
+  versions discard read-only Claude roles when loading orchestration settings
+  ([#151](https://github.com/NetoMouraJs/onetho/issues/151)).
 
 ## [0.1.0] - 2026-12-23
 
