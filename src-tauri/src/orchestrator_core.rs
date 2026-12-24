@@ -11324,7 +11324,9 @@ mod lifecycle_tests {
             assert!(waiting_texts(&reopened).is_empty());
             assert_eq!(guard(&reopened.inner).jobs[&new].status, STATUS_QUEUED);
             if with_rooms {
-                wait_until("confirmed", || guard(&rooms.acked).len() == 1);
+                // Reading the room again and the Restart may both confirm it; that is idempotent.
+                wait_until("confirmed", || !guard(&rooms.acked).is_empty());
+                assert!(guard(&rooms.acked).iter().all(|(_, id)| id == "msg-1"));
             }
 
             let again = core_with(Vec::new());
