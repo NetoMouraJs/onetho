@@ -38,6 +38,7 @@ export function formatJobTokens(
 export function outcomeLabel(outcome: string, t: TFunction): string {
   if (outcome === 'timeout') return t('orchestrator.outcomeTimeout')
   if (outcome === 'token_limit') return t('orchestrator.outcomeTokenLimit')
+  if (outcome === 'usage_limit') return t('orchestrator.outcomeUsageLimit')
   return outcome
 }
 
