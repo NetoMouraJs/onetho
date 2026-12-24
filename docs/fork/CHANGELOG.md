@@ -19,7 +19,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 ### Fixed
 
 - A message sent to a worker that is still waiting is no longer lost when Onetho closes: Restart takes
-  it to the new worker. When a worker fails with messages waiting, its report includes them
+  it to the new worker. When a worker fails with messages waiting, its report includes them.
+  Cancelling a worker discards what it had waiting, whichever agent it runs
   ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).
 
 ## [0.1.0] - 2026-12-23
