@@ -318,7 +318,7 @@ describe('preference normalization', () => {
           writer,
           // Claude takes an effort (`claude --effort`), so this one is kept.
           { ...writer, name: 'thinker', effort: 'high' },
-          // Repairing this would change what it means: a read-only Claude role made writable.
+          // Claude read-only roles retain their permissions when loaded.
           { ...writer, name: 'reader', readOnly: true },
           { ...reviewer, model: null },
           { ...reviewer, name: '-flag' },
@@ -336,7 +336,12 @@ describe('preference normalization', () => {
       jobTokenLimit: 0,
       dayTokenLimit: 0,
       // A stored role without MCP access set is kept with it off.
-      roles: [reviewer, writer, { ...writer, name: 'thinker', effort: 'high' }].map((role) => ({
+      roles: [
+        reviewer,
+        writer,
+        { ...writer, name: 'thinker', effort: 'high' },
+        { ...writer, name: 'reader', readOnly: true },
+      ].map((role) => ({
         ...role,
         allowMcp: false,
       })),

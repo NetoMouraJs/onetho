@@ -162,6 +162,8 @@ export type RoleProfileProblem =
   | { kind: 'env'; value: string }
   | { kind: 'envName'; value: string }
   | { kind: 'mcpUnsupported'; value: OrchestrationRole['agent'] }
+  | { kind: 'claudeReadOnlyArg'; value: string }
+  | { kind: 'claudeReadOnlyMcp' }
 
 /** Agents that can turn MCP access on for a worker (#74). Others reject `allowMcp: true`. */
 export const MCP_ACCESS_AGENTS = ['cursor', 'claude'] as const
@@ -172,6 +174,28 @@ export function roleSupportsMcpAccess(agent: OrchestrationRole['agent']): boolea
 
 /** Why the orchestrator would refuse a role's extra arguments or environment, if it would. */
 export function roleProfileProblem(role: OrchestrationRole): RoleProfileProblem | null {
+  if (role.agent === 'claude' && role.readOnly) {
+    if (role.allowMcp) return { kind: 'claudeReadOnlyMcp' }
+    const args = role.extraArgs ?? []
+    const isValue = (value: string | undefined) => !!value && !value.startsWith('-')
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index]
+      const equals = arg.indexOf('=')
+      const flag = equals < 0 ? arg : arg.slice(0, equals)
+      if (flag !== '--add-dir' && flag !== '--append-system-prompt') {
+        return { kind: 'claudeReadOnlyArg', value: arg }
+      }
+      if (equals >= 0) {
+        if (equals === arg.length - 1) return { kind: 'claudeReadOnlyArg', value: arg }
+        continue
+      }
+      if (!isValue(args[index + 1])) return { kind: 'claudeReadOnlyArg', value: arg }
+      index++
+      if (flag === '--add-dir') {
+        while (isValue(args[index + 1])) index++
+      }
+    }
+  }
   if (role.allowMcp && !roleSupportsMcpAccess(role.agent)) {
     return { kind: 'mcpUnsupported', value: role.agent }
   }
@@ -261,15 +285,14 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
     return false
   }
   if (allowMcp !== undefined && typeof allowMcp !== 'boolean') return false
-  // The headless Claude launch bypasses permissions and has no read-only mode.
-  // Cursor and Grok accept an explicit readOnly toggle (#85); they still reject effort.
+  // Cursor and Grok still reject effort.
   if (agent === 'cursor' || agent === 'grok') return !effort
-  return agent === 'codex' || !readOnly
+  return true
 }
 
 /**
  * Settings read from disk. A role the orchestrator would refuse is dropped rather than repaired:
- * making a read-only Claude role writable, say, would change what it means.
+ * changing a role's agent or permissions would change what it means.
  */
 export function normalizeOrchestrationSettings(raw: unknown): OrchestrationSettings {
   const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
