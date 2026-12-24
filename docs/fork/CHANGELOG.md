@@ -14,6 +14,7 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   their own planner identity and recover the connection when Onetho restarts.
   Workers cannot use the bridge to delegate
   ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
+- Onetho can download and install signed Windows updates from its own GitHub releases.
 
 ### Fixed
 
