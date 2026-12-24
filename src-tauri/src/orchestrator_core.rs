@@ -1676,6 +1676,22 @@ impl Job {
             .extend(sent.into_iter().filter_map(|item| item.room_message_id));
     }
 
+    /// Adds to the report what an ended worker still has waiting, and returns it for the planner.
+    fn report_waiting(&mut self) -> Option<String> {
+        if self.inbox.is_empty() {
+            return None;
+        }
+        let per_turn = matches!(self.agent.as_str(), "cursor" | "grok");
+        let next = if !per_turn && self.thread_id.is_some() {
+            STILL_REACHABLE
+        } else {
+            NOT_REACHABLE
+        };
+        let note = undelivered_note(&self.inbox, next);
+        self.report = format!("{}\n\n{note}", self.report).trim().to_string();
+        Some(note)
+    }
+
     /// Drops what waits on purpose. The room is told too, or a restart would bring it back.
     fn drop_waiting(&mut self) {
         self.held_by_limit = false;
@@ -2972,19 +2988,11 @@ impl Core {
             let id = job.id.clone();
             // Said once: after this the record reads `interrupted`.
             let cut_short = record.get("status").and_then(Value::as_str) != Some(&job.status);
-            let note = (cut_short && !job.inbox.is_empty()).then(|| {
-                let per_turn = matches!(job.agent.as_str(), "cursor" | "grok");
-                let reachable = !per_turn && job.thread_id.is_some();
-                let next = if reachable {
-                    STILL_REACHABLE
-                } else {
-                    NOT_REACHABLE
-                };
-                undelivered_note(&job.inbox, next)
-            });
-            if let Some(note) = &note {
-                job.report = format!("{}\n\n{note}", job.report).trim().to_string();
-            }
+            let note = if cut_short {
+                job.report_waiting()
+            } else {
+                None
+            };
             inner.job_counter = inner.job_counter.max(trailing_number(&id));
             inner.run_counter = inner.run_counter.max(trailing_number(&job.run_id));
             inner.order.push(id.clone());
@@ -3305,6 +3313,7 @@ impl Core {
         if job.status != STATUS_RUNNING
             || is_subagent
             || job.awaiting_steer
+            || job.stopping
             || !job.hook_pending.is_empty()
         {
             return Ok(None);
@@ -3827,6 +3836,9 @@ impl Core {
             job.inbox.push_back(message);
             job.status = STATUS_QUEUED.to_string();
             job.superseded_by = None;
+            // What the last turn left may say this message was waiting, which stops being true.
+            job.reply.clear();
+            job.report.clear();
             inner.enqueue(job_id);
             self.notify(&inner);
             drop(inner);
@@ -5837,15 +5849,35 @@ impl Core {
             self.stop_worker(&job_id, OUTCOME_CANCELLED, "cancelled by the lead");
             // `finish` leaves a worker that had ended, or ends right now, as it is, but its waiting
             // messages are cancelled too. They are confirmed, or a restart would bring them back
-            // from the room.
+            // from the room. One that a new message has already started again keeps that message.
             if let Some(job) = guard(&self.inner).jobs.get_mut(&job_id) {
-                job.drop_waiting();
+                if job.settled() {
+                    job.drop_waiting();
+                }
             }
             self.persist();
             self.confirm_room_messages(&job_id);
             cancelled.push(job_id);
         }
         cancelled
+    }
+
+    /// Restart stopped the worker and could not make a new one, so its messages wait after all.
+    fn report_not_replaced(&self, job_id: &str) {
+        {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get_mut(job_id).filter(|job| job.settled()) else {
+                return;
+            };
+            let outcome = job.outcome.clone();
+            let Some(note) = job.report_waiting() else {
+                return;
+            };
+            inner.push_delivery(DELIVERY_DONE, job_id, outcome, note);
+            self.notify(&inner);
+        }
+        self.persist();
+        self.signal.notify_all();
     }
 
     fn stop_worker(&self, job_id: &str, outcome: &str, text: &str) {
@@ -7849,7 +7881,12 @@ pub fn restart_job(core: &Core, job_id: &str) -> Result<Value, String> {
         &arguments,
         planner.as_deref(),
         Some(job_id),
-    )?;
+    )
+    .inspect_err(|_| {
+        if active {
+            core.report_not_replaced(job_id);
+        }
+    })?;
     core.confirm_room_messages(job_id);
     // The rerun repeats the resolved agent, model and effort, so it keeps the phase it ran for.
     if let Some(tag) = playbook {
@@ -11409,6 +11446,11 @@ mod lifecycle_tests {
         restart_job(&core, "job-01").expect_err("no such role");
         assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_CANCELLED);
         assert_eq!(waiting_texts(&core), ["do this instead"]);
+        let told = last_delivery(&core);
+        assert!(told.ends_with("do this instead"), "{told}");
+        let report = guard(&core.inner).jobs["job-01"].report.clone();
+        assert!(report.starts_with("stopped to start again"), "{report}");
+        assert!(report.ends_with(&told), "{report}");
 
         guard(&core.inner).jobs.get_mut("job-01").expect("job").role = None;
         let new = replacement_of(&core, "job-01");
@@ -11446,6 +11488,7 @@ mod lifecycle_tests {
             done.store(true, Ordering::SeqCst);
             watcher.join().expect("watched")
         });
+        assert!(!seen.is_empty(), "the store was never read");
         assert!(seen.iter().all(|count| *count == 1), "{seen:?}");
         assert_eq!(copies(), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
@@ -11494,6 +11537,56 @@ mod lifecycle_tests {
         assert_eq!(waiting_texts(&core), ["do this instead"]);
         let told = last_delivery(&core);
         assert!(told.ends_with("do this instead"), "{told}");
+    }
+
+    #[test]
+    fn a_message_sent_while_a_worker_is_being_cancelled_is_kept() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        // The store is written after the worker is stopped and before `cancel_jobs` goes on.
+        let writing = guard(&core.store_write_lock);
+        let dir = std::env::temp_dir().join(format!("onetho-170-{}", nanoid::nanoid!(8)));
+        core.set_store(dir.join("orchestrator.json"));
+        thread::scope(|scope| {
+            let cancelling = scope.spawn(|| core.cancel_jobs(&["job-01".into()]));
+            wait_until("stopped", || {
+                guard(&core.inner).jobs["job-01"].status == STATUS_CANCELLED
+            });
+            let sending = scope.spawn(|| core.send_message("job-01", "start again".into()));
+            wait_until("started again", || {
+                guard(&core.inner).jobs["job-01"].status == STATUS_QUEUED
+            });
+            drop(writing);
+            cancelling.join().expect("cancelled");
+            sending.join().expect("no panic").expect("sent");
+        });
+        assert_eq!(waiting_texts(&core), ["start again"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn starting_a_worker_again_clears_the_note_about_what_waited() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_INTERRUPTED)
+        }]);
+        {
+            let mut inner = guard(&core.inner);
+            inner.max_concurrent = 0;
+            let job = inner.jobs.get_mut("job-01").expect("job");
+            job.report_waiting().expect("a note");
+            assert!(!job.report.is_empty());
+        }
+        core.send_message("job-01", "go on".into()).expect("sent");
+        assert_eq!(waiting_texts(&core), ["do this instead", "go on"]);
+        assert!(guard(&core.inner).jobs["job-01"].report.is_empty());
     }
 
     #[test]
