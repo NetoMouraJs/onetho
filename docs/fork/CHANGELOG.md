@@ -18,6 +18,14 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   commands (including git and tests), launching subagents, using the web or accessing MCP. Older
   versions discard read-only Claude roles when loading orchestration settings
   ([#151](https://github.com/NetoMouraJs/onetho/issues/151)).
+- Onetho can download and install signed Windows updates from its own GitHub releases.
+
+### Fixed
+
+- A message sent to a worker that is still waiting is no longer lost when Onetho closes: Restart takes
+  it to the new worker. When a worker fails with messages waiting, its report includes them.
+  Cancelling a worker discards what it had waiting, whichever agent it runs
+  ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).
 
 ## [0.1.0] - 2026-12-23
 
