@@ -1149,6 +1149,9 @@ struct Job {
     /// written; Grok and Cursor run one process per turn, so only once it ends well. Until then a
     /// turn that fails puts them back.
     opening: Vec<InboxItem>,
+    /// Being cancelled or replaced. The worker's own answer to the interrupt changes nothing: it
+    /// must not start a waiting message before the stop is recorded.
+    stopping: bool,
     /// Hook token for this worker process, valid until `teardown`. Memory only: never written to
     /// the job record.
     hook_token: Option<String>,
@@ -1518,6 +1521,7 @@ impl Job {
                 })
                 .unwrap_or_default(),
             opening: Vec::new(),
+            stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
             steering: Vec::new(),
@@ -1688,6 +1692,7 @@ impl Job {
     }
 
     fn teardown(&mut self) {
+        self.stopping = false;
         self.question = None;
         self.hook_token = None;
         self.hook_session = None;
@@ -1788,6 +1793,7 @@ const NO_MORE_MESSAGES: &str =
 const UNDELIVERED_LIMIT: usize = 8_000;
 /// Outcome of a worker that Restart stopped. Its messages wait for the one that replaces it.
 const OUTCOME_REPLACED: &str = "replaced";
+const OUTCOME_CANCELLED: &str = "cancelled";
 /// Outcome of a `DELIVERY_BLOCKED` that is a question; an approval carries `blocked`.
 const OUTCOME_QUESTION: &str = "question";
 
@@ -5352,6 +5358,8 @@ impl Core {
             self.notify(&inner);
             codex
         };
+        // Saved while the worker has not collected it, or closing the app would lose it.
+        self.persist();
         self.signal.notify_all();
         if let Some((stdin, rpc_id, text)) = codex {
             let reply = json!({
@@ -5754,6 +5762,7 @@ impl Core {
                 room_id: None,
                 room_unacked: Vec::new(),
                 opening: Vec::new(),
+                stopping: false,
                 hook_token: None,
                 hook_pending: Vec::new(),
                 steering: Vec::new(),
@@ -5825,20 +5834,15 @@ impl Core {
     pub fn cancel_jobs(&self, job_ids: &[String]) -> Vec<String> {
         let mut cancelled = Vec::new();
         for job_id in job_ids.iter().cloned() {
-            let settled = guard(&self.inner)
-                .jobs
-                .get(&job_id)
-                .is_some_and(Job::settled);
-            self.stop_worker(&job_id, "cancelled", "cancelled by the lead");
-            // `finish` leaves a settled worker as it is, but its waiting messages are cancelled too.
-            // They are confirmed, or a restart would bring them back from the room.
-            if settled {
-                if let Some(job) = guard(&self.inner).jobs.get_mut(&job_id) {
-                    job.drop_waiting();
-                }
-                self.persist();
-                self.confirm_room_messages(&job_id);
+            self.stop_worker(&job_id, OUTCOME_CANCELLED, "cancelled by the lead");
+            // `finish` leaves a worker that had ended, or ends right now, as it is, but its waiting
+            // messages are cancelled too. They are confirmed, or a restart would bring them back
+            // from the room.
+            if let Some(job) = guard(&self.inner).jobs.get_mut(&job_id) {
+                job.drop_waiting();
             }
+            self.persist();
+            self.confirm_room_messages(&job_id);
             cancelled.push(job_id);
         }
         cancelled
@@ -5847,6 +5851,9 @@ impl Core {
     fn stop_worker(&self, job_id: &str, outcome: &str, text: &str) {
         let staged = {
             let mut inner = guard(&self.inner);
+            if let Some(job) = inner.jobs.get_mut(job_id) {
+                job.stopping = !job.settled();
+            }
             inner
                 .jobs
                 .get(job_id)
@@ -6344,7 +6351,7 @@ impl Core {
             let Some(job) = inner.jobs.get_mut(job_id) else {
                 return;
             };
-            if job.settled() {
+            if job.settled() || (job.stopping && !terminal) {
                 return;
             }
             match &completion {
@@ -6450,7 +6457,8 @@ impl Core {
                 notes.push(MESSAGE_WAITING);
             }
             let per_turn = matches!(job.agent.as_str(), "cursor" | "grok");
-            if status == STATUS_CANCELLED && outcome.as_deref() != Some(OUTCOME_REPLACED) {
+            // Not every interrupted turn is a cancelled worker: a correction interrupts too.
+            if outcome.as_deref() == Some(OUTCOME_CANCELLED) {
                 job.drop_waiting();
                 owes_room = !job.room_unacked.is_empty();
             }
@@ -8329,6 +8337,7 @@ fn dispatch_tool_with(
                             room_id: None,
                             room_unacked: Vec::new(),
                             opening: Vec::new(),
+                            stopping: false,
                             hook_token: None,
                             hook_pending: Vec::new(),
                             steering: Vec::new(),
@@ -8816,6 +8825,7 @@ mod restart_tests {
             room_id: None,
             room_unacked: Vec::new(),
             opening: Vec::new(),
+            stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
             steering: Vec::new(),
@@ -11484,6 +11494,67 @@ mod lifecycle_tests {
         assert_eq!(waiting_texts(&core), ["do this instead"]);
         let told = last_delivery(&core);
         assert!(told.ends_with("do this instead"), "{told}");
+    }
+
+    #[test]
+    fn the_answer_to_an_interrupt_neither_drops_nor_sends_what_waits() {
+        let interrupted = json!({
+            "method": "turn/completed",
+            "params": { "turn": { "status": "interrupted" } }
+        });
+        for stopping in [true, false] {
+            let (mut child, stdin) = holding_stdin();
+            let core = core_with(vec![Job {
+                agent: "codex".into(),
+                thread_id: Some("thread-1".into()),
+                stdin: Some(Arc::clone(&stdin)),
+                inbox: waiting_message(),
+                stopping,
+                ..limited(0, STATUS_RUNNING)
+            }]);
+            guard(&core.inner).max_concurrent = 0;
+            core.on_codex_message("job-01", &stdin, "", &interrupted);
+            assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_RUNNING);
+            if stopping {
+                // The stop comes next and decides what happens to the message.
+                assert_eq!(waiting_texts(&core), ["do this instead"]);
+                let new = replacement_of(&core, "job-01");
+                assert_eq!(waiting_texts_of(&core, &new), ["do this instead"]);
+                assert!(!guard(&core.inner).jobs["job-01"].stopping);
+            } else {
+                assert!(waiting_texts(&core).is_empty(), "it went out");
+                assert_eq!(guard(&core.inner).jobs["job-01"].turn, 1);
+            }
+            kill_tree(&mut child);
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn an_answer_is_written_to_the_store_before_the_worker_collects_it() {
+        let dir = std::env::temp_dir().join(format!("onetho-170-{}", nanoid::nanoid!(8)));
+        let store = dir.join("orchestrator.json");
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            question: Some(WorkerQuestion {
+                id: "q-1".into(),
+                text: "which one?".into(),
+                channel: QuestionChannel::Command,
+                asked_at_ms: now_ms(),
+                answer: None,
+                seen: true,
+                waiter: 0,
+            }),
+            ..limited(0, STATUS_BLOCKED)
+        }]);
+        core.set_store(store.clone());
+        core.reply_question("job-01", "q-1", "the second")
+            .expect("answered");
+        let reopened = core_with(Vec::new());
+        reopened.set_store(store);
+        reopened.restore();
+        assert_eq!(waiting_texts(&reopened), ["the second"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
