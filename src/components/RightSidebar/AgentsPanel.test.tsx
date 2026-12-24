@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { recordClaudeLaunch } from '../../lib/claudeMcpConfigs'
+import * as git from '../../lib/tauri/git'
 import {
   listenOrchestratorJobs,
   orchestratorAnswer,
@@ -84,6 +85,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   recordClaudeLaunch('pty-planner', false)
 })
 
@@ -269,6 +271,41 @@ describe('AgentsPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'All' }))
     expect(await screen.findByText('Someone else')).toBeTruthy()
+  })
+
+  it('labels external sessions in the registered project without a closed terminal warning', async () => {
+    const store = useProjectsStore.getState()
+    const lookup = vi.spyOn(git, 'gitExternalRepositoryRoot')
+    let resolve!: (root: string) => void
+    lookup.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done
+      }),
+    )
+    lookup.mockImplementation(async (path) => path)
+    store.createProject({ name: 'Repo', defaultCwd: 'C:/repo' })
+    store.createProject({ name: 'Other', defaultCwd: 'C:/other' })
+    vi.mocked(orchestratorJobs).mockResolvedValue({
+      ...snapshot([job({ plannerId: 'session-one', cwd: 'C:/other' })]),
+      planners: [
+        { id: 'session-one', label: 'Claude session', agent: 'claude', cwd: 'C:/repo-feature' },
+      ],
+    })
+    render(<AgentsPanel />)
+    expect(await screen.findByRole('region', { name: 'No project' })).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Other' })).toBeNull()
+    await act(async () => resolve('C:/repo'))
+    const repo = await screen.findByRole('region', { name: 'Repo' })
+    const header = within(repo).getByRole('button', { name: /Claude session/ })
+    expect(header).toHaveTextContent('Outside Onetho')
+    expect(header).toHaveAttribute('title', 'Outside Onetho')
+    expect(header).not.toHaveTextContent('Closed terminal')
+    expect(header).not.toHaveAttribute(
+      'title',
+      'The terminal this planner ran in is no longer open',
+    )
+    expect(within(repo).getByText('Refactor the parser')).toBeVisible()
+    expect(screen.queryByRole('region', { name: 'Other' })).toBeNull()
   })
 
   it('groups workers under their project and planner, with finished ones folded away', async () => {

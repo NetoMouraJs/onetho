@@ -286,7 +286,9 @@ function deriveRepoRootFromWorktreeCwd(cwd: string): string {
 
 export function getProjectRepoRoot(project: Project | null | undefined): string {
   if (!project) return ''
-  const sorted = [...project.terminals].sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
+  const sorted = project.terminals
+    .filter((terminal) => terminal.kind !== 'worker')
+    .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
 
   // `gsdSyncViewer`/`ephemeralConflictAgent`/`ephemeralUtility` never count as
   // "pure": their cwd IS the agent's worktree (they just lack

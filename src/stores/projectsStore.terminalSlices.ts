@@ -78,9 +78,12 @@ export function createTerminalsSlice({
           },
         })
         terminal.gridId = args.gridId
-        // A custom agent's folder is its own; the project's later sessions do not follow it.
+        // A custom agent or a view of an existing PTY must not redirect future sessions.
         const movesProjectFolder =
-          !args.worktreeAgentId && !args.firstTab.customLaunch && Boolean(finalCwd)
+          !args.worktreeAgentId &&
+          !args.firstTab.customLaunch &&
+          !args.firstTab.ptyId &&
+          Boolean(finalCwd)
         const projects = state.projects.map((p) =>
           p.id === projectId
             ? {

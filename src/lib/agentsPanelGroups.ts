@@ -1,3 +1,4 @@
+import { externalProjectFor, isExternalPlanner } from './externalPlannerProject'
 import { LANE_OF } from './orchestratorRuns'
 import { normalizeCwd } from './paths'
 import type {
@@ -105,6 +106,8 @@ export function groupAgentJobs(
   projects: readonly Project[],
   planners: readonly OrchestratorPlanner[],
   activeProjectId: string | null,
+  resolveExternalProject = (planner: OrchestratorPlanner | undefined, cwd: string) =>
+    externalProjectFor(projects, planner, cwd, new Map()),
 ): AgentsProjectGroup[] {
   const byPty = indexPlannerTerminals(projects)
   const declared = new Map(planners.map((planner) => [planner.id, planner]))
@@ -115,7 +118,10 @@ export function groupAgentJobs(
 
   for (const job of jobs) {
     const located = job.plannerId ? byPty.get(job.plannerId) : undefined
-    const project = located?.project ?? projectForCwd(projects, job.cwd)
+    const project =
+      job.plannerId && isExternalPlanner(job.plannerId)
+        ? (resolveExternalProject(declared.get(job.plannerId), job.cwd) ?? null)
+        : (located?.project ?? projectForCwd(projects, job.cwd))
     const projectKey = project?.id ?? NO_PROJECT_KEY
     let bucket = buckets.get(projectKey)
     if (!bucket) {

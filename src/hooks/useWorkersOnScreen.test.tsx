@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as git from '../lib/tauri/git'
 import type { OrchestratorJob, OrchestratorSnapshot } from '../lib/tauri/orchestrator'
 
 const bridge = vi.hoisted(() => ({
@@ -126,9 +127,86 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   bridge.push = undefined
+  vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('useWorkersOnScreen', () => {
+  it('rechecks a waiting worker when a pending project is removed and opens it once', async () => {
+    const { appId, otherId } = setup()
+    const pending = store().createProject({ name: 'Pending', defaultCwd: 'C:/pending' })
+    showOnly(otherId)
+    await start([])
+    let resolve!: (root: string) => void
+    const delayed = new Promise<string>((done) => {
+      resolve = done
+    })
+    const lookup = vi
+      .spyOn(git, 'gitExternalRepositoryRoot')
+      .mockImplementation(async (path) => (path === 'C:/pending' ? delayed : 'C:/app'))
+    const snapshot = {
+      ...snapshotOf(job('waiting', { plannerId: 'session-removal', cwd: 'C:/other' })),
+      planners: [{ id: 'session-removal', label: 'Outside', agent: 'claude', cwd: 'C:/worktree' }],
+    }
+    await act(async () => bridge.push?.(snapshot))
+    expect(lookup).toHaveBeenCalledWith('C:/pending')
+    expect(workers(appId)).toHaveLength(0)
+    expect(workers(otherId)).toHaveLength(0)
+    await act(async () => store().deleteProject(pending.id))
+    expect(workers(appId).map((pane) => pane.workerJobId)).toEqual(['waiting'])
+    expect(workers(otherId)).toHaveLength(0)
+    await act(async () => resolve('C:/pending'))
+    await act(async () => store().createProject({ name: 'New', defaultCwd: 'C:/new' }))
+    expect(workers(appId)).toHaveLength(1)
+  })
+
+  it('waits for the repository before opening a single worker outside the active project', async () => {
+    const { appId, otherId } = setup()
+    showOnly(otherId)
+    await start([])
+    let resolve!: (root: string) => void
+    const delayed = new Promise<string>((done) => {
+      resolve = done
+    })
+    const lookup = vi
+      .spyOn(git, 'gitExternalRepositoryRoot')
+      .mockImplementation(async (path) => (path === 'C:/app-feature' ? delayed : path))
+    const snapshot = {
+      ...snapshotOf(job('delayed', { plannerId: 'session-linked', cwd: 'C:/other' })),
+      planners: [
+        { id: 'session-linked', label: 'Outside', agent: 'claude', cwd: 'C:/app-feature' },
+      ],
+    }
+    await act(async () => bridge.push?.(snapshot))
+    expect(lookup).toHaveBeenCalledWith('C:/app-feature')
+    expect(workers(appId)).toHaveLength(0)
+    expect(workers(otherId)).toHaveLength(0)
+    await act(async () => resolve('C:/app'))
+    await waitFor(() => expect(workers(appId)).toHaveLength(1))
+    await act(async () => bridge.push?.({ ...snapshot }))
+    expect(workers(appId).map((pane) => pane.workerJobId)).toEqual(['delayed'])
+    expect(workers(otherId)).toHaveLength(0)
+  })
+
+  it('opens external workers in their project and never falls back to the active project', async () => {
+    const { appId, otherId } = setup()
+    vi.spyOn(git, 'gitExternalRepositoryRoot').mockResolvedValue(null)
+    showOnly(otherId)
+    await start([])
+    await act(async () => {
+      bridge.push?.({
+        ...snapshotOf(
+          job('external', { plannerId: 'session-one', cwd: 'C:/other' }),
+          job('missing', { plannerId: 'session-missing', cwd: 'C:/unowned' }),
+        ),
+        planners: [{ id: 'session-one', label: 'Outside', agent: 'claude', cwd: 'C:/app' }],
+      })
+    })
+    await waitFor(() =>
+      expect(workers(appId).map((pane) => pane.workerJobId)).toEqual(['external']),
+    )
+    expect(workers(otherId)).toHaveLength(0)
+  })
   it('opens a pane beside the planner for each new job, never for the ones already there', async () => {
     const { appId, planner } = setup()
     await start([job('job-01')])
@@ -183,6 +261,23 @@ describe('useWorkersOnScreen', () => {
 
     expect(workers(appId)).toHaveLength(1)
     await waitFor(() => expect(workers(appId)).toHaveLength(0), { timeout: 3_000 })
+  })
+
+  it('only looks up external repositories while workers on screen is enabled', async () => {
+    setup({ enabled: false })
+    const lookup = vi.spyOn(git, 'gitExternalRepositoryRoot').mockResolvedValue(null)
+    await start([])
+    await act(async () => {
+      bridge.push?.({
+        ...snapshotOf(job('external', { plannerId: 'session-disabled' })),
+        planners: [
+          { id: 'session-disabled', label: 'Outside', agent: 'claude', cwd: 'C:/disabled' },
+        ],
+      })
+    })
+    expect(lookup).not.toHaveBeenCalled()
+    await act(async () => store().setPreferences({ workersOnScreen: true }))
+    expect(lookup).toHaveBeenCalledOnce()
   })
 
   it('opens nothing while the mode is off, and ignores what was running when it turns on', async () => {

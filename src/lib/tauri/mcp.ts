@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 
-import type { McpAgent, McpAgentSnapshot, McpCapability, McpScope, McpSourceKind } from '../types'
+import type {
+  ExternalBridgeStatus,
+  McpAgent,
+  McpAgentSnapshot,
+  McpCapability,
+  McpScope,
+  McpSourceKind,
+} from '../types'
 
 export type McpConfigPath = {
   agent: McpAgent
@@ -31,6 +38,17 @@ export async function mcpConfigPaths(
 
 export async function mcpCapabilities(): Promise<McpCapability[]> {
   return invoke<McpCapability[]>('mcp_capabilities')
+}
+
+export function mcpExternalBridgeStatus(repo: string): Promise<ExternalBridgeStatus> {
+  return invoke('mcp_external_bridge_status', { repo })
+}
+
+export function mcpSetExternalBridge(
+  repo: string,
+  enabled: boolean,
+): Promise<ExternalBridgeStatus> {
+  return invoke('mcp_set_external_bridge', { repo, enabled })
 }
 
 export type McpEnvInput = {

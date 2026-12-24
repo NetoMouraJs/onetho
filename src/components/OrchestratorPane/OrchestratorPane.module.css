@@ -280,6 +280,10 @@
   font-weight: 700;
 }
 
+.tab[data-external='true'] {
+  max-width: none;
+}
+
 .tab[data-state='blocked'] {
   color: var(--fg-muted);
 }
@@ -300,6 +304,12 @@
   min-width: 0;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.externalPlanner {
+  color: var(--fg-muted);
+  font-size: 10px;
+  flex: none;
 }
 
 .tabCount {

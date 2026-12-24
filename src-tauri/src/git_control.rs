@@ -146,7 +146,10 @@ pub(crate) fn git_process(cwd: &str, args: &[&str]) -> Command {
 }
 
 pub(crate) fn git_command(cwd: &Path, args: &[&str]) -> Result<Output, String> {
-    let mut command = git_process(&cwd.to_string_lossy(), args);
+    git_output(cwd, git_process(&cwd.to_string_lossy(), args))
+}
+
+fn git_output(cwd: &Path, mut command: Command) -> Result<Output, String> {
     command.current_dir(cwd);
     hide_console(&mut command);
     command.output().map_err(|error| {
@@ -225,8 +228,15 @@ fn resolve_input_directory(path: &str) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn checked_output(cwd: &Path, args: &[&str]) -> Result<Output, String> {
+    checked_git_output(cwd, || git_command(cwd, args))
+}
+
+fn checked_git_output(
+    cwd: &Path,
+    run: impl Fn() -> Result<Output, String>,
+) -> Result<Output, String> {
     with_lock_awareness(cwd, || {
-        let output = git_command(cwd, args)?;
+        let output = run()?;
         if output.status.success() {
             return Ok(output);
         }
@@ -275,6 +285,94 @@ pub(crate) fn main_repository_root(path: &str) -> Result<PathBuf, String> {
         .parent()
         .map(|p| p.to_path_buf())
         .ok_or_else(|| "not_a_git_repository".to_string())
+}
+
+fn external_git(cwd: &Path, args: &[&str]) -> Result<Output, String> {
+    let mut command = git_process(&cwd.to_string_lossy(), args);
+    command.env("LC_ALL", "C");
+    git_output(cwd, command)
+}
+
+fn is_missing_repository(stderr: &str) -> bool {
+    stderr.contains("not a git repository (or any of the parent directories)")
+        || stderr.contains("not a git repository (or any parent up to mount point")
+}
+
+/// Repository identity for external sessions, including submodules and bare repositories.
+pub(crate) fn external_repository_root(path: &str) -> Result<Option<PathBuf>, String> {
+    let cwd = Path::new(path)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !cwd.is_dir() {
+        return Err("directory_not_found".into());
+    }
+    let output = external_git(
+        &cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if is_missing_repository(&stderr) {
+            return Ok(None);
+        }
+        return Err(format!("git_command_failed:{}", stderr.trim()));
+    }
+    let common = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let root = if common.file_name().is_some_and(|name| name == ".git") {
+        common
+            .parent()
+            .ok_or("invalid_repository_root")?
+            .to_path_buf()
+    } else {
+        let git_dir = format!("--git-dir={}", frontend_path(&common));
+        let bare = checked_git_output(&cwd, || {
+            external_git(&cwd, &[&git_dir, "rev-parse", "--is-bare-repository"])
+        })?;
+        if String::from_utf8_lossy(&bare.stdout).trim() == "true" {
+            common
+        } else {
+            // Submodule administration lives under the superproject's .git/modules directory.
+            let top = checked_git_output(&cwd, || {
+                external_git(&cwd, &["rev-parse", "--show-toplevel"])
+            })?;
+            PathBuf::from(String::from_utf8_lossy(&top.stdout).trim())
+                .canonicalize()
+                .map_err(|error| error.to_string())?
+        }
+    };
+    Ok(Some(root))
+}
+
+pub(crate) fn external_project_key(path: &str) -> Result<String, String> {
+    let root = match external_repository_root(path)? {
+        Some(root) => root,
+        None => Path::new(path)
+            .canonicalize()
+            .map_err(|error| error.to_string())?,
+    };
+    let mut key = frontend_path(&root);
+    // Claude preserves the case of the drive letter from the session's opening path.
+    let input = crate::filesystem::strip_extended_prefix(path);
+    if input.as_bytes().get(1) == Some(&b':')
+        && key.as_bytes().get(1) == Some(&b':')
+        && input[..1].eq_ignore_ascii_case(&key[..1])
+    {
+        key.replace_range(..1, &input[..1]);
+    }
+    if cfg!(windows) {
+        key = key.replace('\\', "/");
+    }
+    Ok(key)
+}
+
+#[tauri::command]
+pub async fn git_external_repository_root(path: String) -> Result<Option<String>, String> {
+    run_blocking("git_external_repository_root", move || {
+        external_repository_root(&path).map(|root| root.map(|root| frontend_path(&root)))
+    })
+    .await
 }
 
 fn frontend_path(path: &Path) -> String {
@@ -1328,6 +1426,149 @@ mod tests {
         assert_ne!(from_worktree, toplevel_from_worktree);
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn external_repository_distinguishes_missing_and_invalid_git_directories() {
+        assert!(is_missing_repository(
+            "fatal: not a git repository (or any parent up to mount point /mnt)"
+        ));
+        assert!(!is_missing_repository(
+            "fatal: not a git repository: /missing"
+        ));
+    }
+
+    #[test]
+    fn external_repository_lookup_overrides_the_inherited_locale() {
+        // Keep the foreign locale confined to this test process.
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "git_control::tests::git_control_external_project_key_resolves_repository_layouts",
+            ])
+            .env("LC_ALL", "fr_FR.UTF-8")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+    }
+
+    #[test]
+    fn git_control_external_project_key_resolves_repository_layouts() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = std::env::temp_dir().join(format!("alethe-external-repo-{suffix}"));
+        let main = scratch.join("Repo");
+        let plain = scratch.join("Plain");
+        fs::create_dir_all(main.join("sub")).unwrap();
+        fs::create_dir_all(plain.join("sub")).unwrap();
+        checked_output(&main, &["init", "-b", "main"]).unwrap();
+        checked_output(
+            &main,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "base",
+            ],
+        )
+        .unwrap();
+        let wt = scratch.join("Linked");
+        checked_output(
+            &main,
+            &["worktree", "add", "--detach", wt.to_str().unwrap(), "HEAD"],
+        )
+        .unwrap();
+        let root = external_project_key(main.to_str().unwrap()).unwrap();
+        assert_eq!(
+            external_project_key(main.join("sub/../sub").to_str().unwrap()).unwrap(),
+            root
+        );
+        assert_eq!(external_project_key(wt.to_str().unwrap()).unwrap(), root);
+        let broken = scratch.join("Broken");
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join(".git"), "gitdir: missing").unwrap();
+        assert!(external_project_key(broken.to_str().unwrap()).is_err());
+
+        let plain_key = external_project_key(plain.join("sub/..").to_str().unwrap()).unwrap();
+        assert_eq!(
+            plain_key,
+            frontend_path(&plain.canonicalize().unwrap()).replace('\\', "/")
+        );
+        let superproject = scratch.join("Super");
+        fs::create_dir(&superproject).unwrap();
+        checked_output(&superproject, &["init", "-b", "main"]).unwrap();
+        checked_output(
+            &superproject,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                main.to_str().unwrap(),
+                "module",
+            ],
+        )
+        .unwrap();
+        let module = superproject.join("module");
+        assert_eq!(
+            external_repository_root(module.to_str().unwrap()).unwrap(),
+            Some(module.canonicalize().unwrap())
+        );
+        for (bare, expected) in [
+            (scratch.join("Bare.git"), scratch.join("Bare.git")),
+            (scratch.join("Hidden/.git"), scratch.join("Hidden")),
+        ] {
+            fs::create_dir_all(bare.parent().unwrap()).unwrap();
+            checked_output(
+                &scratch,
+                &[
+                    "clone",
+                    "--bare",
+                    main.to_str().unwrap(),
+                    bare.to_str().unwrap(),
+                ],
+            )
+            .unwrap();
+            let bare_wt = scratch.join(if bare.ends_with(".git") {
+                "HiddenWt"
+            } else {
+                "BareWt"
+            });
+            checked_output(
+                &bare,
+                &[
+                    "worktree",
+                    "add",
+                    "--detach",
+                    bare_wt.to_str().unwrap(),
+                    "HEAD",
+                ],
+            )
+            .unwrap();
+            assert_eq!(
+                external_repository_root(bare_wt.to_str().unwrap()).unwrap(),
+                Some(expected.canonicalize().unwrap())
+            );
+        }
+        #[cfg(windows)]
+        {
+            let mut lower = main.to_string_lossy().to_string();
+            lower.replace_range(..1, &lower[..1].to_ascii_lowercase());
+            let key = external_project_key(&lower).unwrap();
+            assert!(key.starts_with(&lower[..1]));
+            assert_eq!(&key[1..], &root[1..]);
+        }
+        fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

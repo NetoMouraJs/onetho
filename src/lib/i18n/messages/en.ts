@@ -2142,6 +2142,19 @@ export const en = {
   'crud.editProjectWorktrees': 'Worktrees',
   'crud.editProjectMerge': 'Merge',
   'crud.editProjectAgentSettings': 'Agent settings',
+  'crud.externalClaudeOrchestration': 'Orchestration for external Claude sessions',
+  'crud.externalClaudeOrchestrationDesc':
+    'Only new Claude sessions pick up this change. It covers the whole Git repository, including worktrees and other projects within it. Keep Onetho open. Workers can write files and use quota.',
+  'crud.externalClaudeNoFolder': 'Set a project folder first.',
+  'crud.externalClaudeForeign':
+    'An onetho MCP entry already exists here and is not managed by this bridge. It will be left untouched.',
+  'crud.externalClaudeOtherInstallation':
+    'The entry points to another Onetho installation. Turn this on to use this installation instead.',
+  'crud.externalClaudePreferencesDisabled':
+    'Orchestration is disabled in Preferences. This connection cannot be used until it is enabled.',
+  'crud.externalClaudeBridgeMissing':
+    'The Onetho bridge is missing. Restart Onetho to prepare it again.',
+  'crud.externalClaudeError': 'Could not read or update the local Claude MCP configuration.',
   'crud.editProjectAgentSettingsDesc':
     'Configure how this project creates and validates agent worktrees.',
   'crud.editProjectWorktreeMode': 'Default worktree mode',
@@ -2914,6 +2927,7 @@ export const en = {
   'orchestrator.runCount': '{count} runs',
   'orchestrator.selectRun': 'Open this run and bring it into view',
   'orchestrator.plannerEyebrow': 'planner',
+  'orchestrator.externalPlanner': 'Outside Onetho',
   'orchestrator.plannerNodeTitle': 'Open the terminal this planner runs in',
   'orchestrator.plannerGone': 'The terminal this planner ran in is no longer open',
   'orchestrator.plannerInMainWindow': "Open this planner's terminal from the main window",

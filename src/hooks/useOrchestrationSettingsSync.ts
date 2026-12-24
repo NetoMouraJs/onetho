@@ -13,20 +13,23 @@ import { useUiStore } from '../stores/uiStore'
 export function useOrchestrationSettingsSync(): void {
   const hydrated = useProjectsStore((state) => state.hydrated)
   const settings = useProjectsStore((state) => state.preferences.orchestration)
+  const enabled = useProjectsStore((state) => state.preferences.enabledFeatures.orchestrator)
   const pushToast = useUiStore((state) => state.pushToast)
 
   useEffect(() => {
     // Before the saved file is read these are only the defaults.
     if (!hydrated) return
     // A role still being edited into shape is left out rather than handed to planners half-made.
-    orchestratorApplySettings(normalizeOrchestrationSettings(settings)).catch((error: unknown) => {
-      // Otherwise planners would quietly keep the previous roles, such as a writable one the
-      // person just made read-only. The next change sends everything again.
-      const locale = useProjectsStore.getState().preferences.language
-      pushToast({
-        title: translate(locale, 'orchestrator.settingsNotApplied'),
-        body: translate(locale, 'orchestrator.settingsNotAppliedBody', { error: String(error) }),
-      })
-    })
-  }, [hydrated, settings, pushToast])
+    orchestratorApplySettings(normalizeOrchestrationSettings(settings), enabled).catch(
+      (error: unknown) => {
+        // Otherwise planners would quietly keep the previous roles, such as a writable one the
+        // person just made read-only. The next change sends everything again.
+        const locale = useProjectsStore.getState().preferences.language
+        pushToast({
+          title: translate(locale, 'orchestrator.settingsNotApplied'),
+          body: translate(locale, 'orchestrator.settingsNotAppliedBody', { error: String(error) }),
+        })
+      },
+    )
+  }, [hydrated, settings, enabled, pushToast])
 }

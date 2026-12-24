@@ -85,6 +85,21 @@ describe('project custom agents in the store', () => {
     expect(projectById(project.id).terminals).toEqual(before)
   })
 
+  it('keeps the project folder for an existing shell but moves it for a new shell', () => {
+    const project = store().createProject({ name: 'Repo', defaultCwd: 'D:/repo' })
+    const cwd = 'D:/elsewhere'
+    const view = store().createTerminal(project.id, {
+      name: 'Existing shell',
+      cwd,
+      firstTab: { type: 'shell', cwd, ptyId: 'orchestrator-shell-1' },
+    })
+    expect(view.tabs[0].ptyId).toBe('orchestrator-shell-1')
+    expect(view.cwd).toBe(cwd)
+    expect(projectById(project.id).defaultCwd).toBe('D:/repo')
+    store().createTerminal(project.id, { name: 'New shell', cwd, firstTab: { type: 'shell', cwd } })
+    expect(projectById(project.id).defaultCwd).toBe(cwd)
+  })
+
   it.each([
     ['keeps the folder of the project for a custom agent', 'claude --model opus', 'D:/repo'],
     ['moves it for a built-in agent, as before', null, 'D:/elsewhere'],
