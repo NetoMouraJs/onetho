@@ -696,7 +696,7 @@ export type OrchestrationRole = {
   /** Reasoning effort, as the chosen CLI names it; null keeps the CLI's setting. */
   effort: string | null
   /**
-   * Read-only sandbox / ask-mode for Codex, Cursor and Grok. Always false for Claude.
+   * Read-only mode for each runtime. Claude allows only Read, Grep and Glob.
    * Cursor and Grok default to true when the agent is first chosen; writable requires an
    * explicit toggle (#85).
    */
@@ -724,8 +724,8 @@ export type OrchestrationRole = {
   /**
    * Whether the worker may use MCP tools (#74). Default false keeps today's restrictive Cursor
    * read-only deny of `Mcp(*:*)` and avoids `--approve-mcps` by surprise. Cursor and Claude enforce
-   * this at launch; enabling it for Grok or Codex is refused until those runtimes grow a verified
-   * path. Named MCP server allowlists are deferred.
+   * this at launch. Read-only Claude roles cannot enable MCP. Enabling it for Grok or Codex is
+   * refused until those runtimes grow a verified path. Named MCP server allowlists are deferred.
    */
   allowMcp?: boolean
 }

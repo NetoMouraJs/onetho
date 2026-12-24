@@ -32,7 +32,8 @@ export function RoleExtras({
 }) {
   const t = useT()
   const allowMcp = role.allowMcp === true
-  const mcpSupported = roleSupportsMcpAccess(role.agent)
+  const claudeReadOnly = role.agent === 'claude' && role.readOnly
+  const mcpSupported = roleSupportsMcpAccess(role.agent) && !claudeReadOnly
   const customized =
     (role.extraArgs?.length ?? 0) > 0 ||
     Object.keys(role.env ?? {}).length > 0 ||
@@ -121,22 +122,26 @@ export function RoleExtras({
               aria-label={t('prefs.orchestrationAllowMcpFor', { name: label })}
               disabled={!mcpSupported}
               title={
-                role.agent === 'cursor'
-                  ? t('prefs.orchestrationAllowMcpCursor')
-                  : role.agent === 'claude'
-                    ? t('prefs.orchestrationAllowMcpClaude')
-                    : t('prefs.orchestrationAllowMcpUnsupported', {
-                        agent: agentLabel(role.agent),
-                      })
+                claudeReadOnly
+                  ? t('prefs.orchestrationClaudeReadOnlyMcp')
+                  : role.agent === 'cursor'
+                    ? t('prefs.orchestrationAllowMcpCursor')
+                    : role.agent === 'claude'
+                      ? t('prefs.orchestrationAllowMcpClaude')
+                      : t('prefs.orchestrationAllowMcpUnsupported', {
+                          agent: agentLabel(role.agent),
+                        })
               }
               onClick={() => onSave({ allowMcp: !allowMcp })}
             />
             <span className={`${controls.hint} ${styles.mcpHint}`}>
-              {mcpSupported
-                ? t('prefs.orchestrationAllowMcpHint')
-                : t('prefs.orchestrationAllowMcpUnsupported', {
-                    agent: agentLabel(role.agent),
-                  })}
+              {claudeReadOnly
+                ? t('prefs.orchestrationClaudeReadOnlyMcp')
+                : mcpSupported
+                  ? t('prefs.orchestrationAllowMcpHint')
+                  : t('prefs.orchestrationAllowMcpUnsupported', {
+                      agent: agentLabel(role.agent),
+                    })}
             </span>
           </div>
           {invalidLines.length > 0 ? (
@@ -157,7 +162,11 @@ export function RoleExtras({
                     ? t('prefs.orchestrationAllowMcpUnsupported', {
                         agent: agentLabel(problem.value),
                       })
-                    : t('prefs.orchestrationInvalidEnvName', { name: problem.value })}
+                    : problem.kind === 'claudeReadOnlyArg'
+                      ? t('prefs.orchestrationClaudeReadOnlyArg', { arg: problem.value })
+                      : problem.kind === 'claudeReadOnlyMcp'
+                        ? t('prefs.orchestrationClaudeReadOnlyMcp')
+                        : t('prefs.orchestrationInvalidEnvName', { name: problem.value })}
             </p>
           ) : null}
         </div>

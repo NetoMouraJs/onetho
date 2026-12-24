@@ -1051,7 +1051,11 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
   'prefs.orchestrationClaudeModelLatest': '{name} (mais recente)',
   'prefs.orchestrationClaudeModelExtra': '{name} (mais recente, pode usar créditos extra)',
-  'prefs.orchestrationCodexOnly': 'Só para workers Codex',
+  'prefs.orchestrationClaudeReadOnly':
+    'Apenas lê e pesquisa arquivos. Sem escrita, comandos (incluindo git e testes), subagentes, web ou MCP.',
+  'prefs.orchestrationClaudeReadOnlyArg':
+    'Argumento inválido para um papel Claude somente leitura: {arg}. Só são permitidas as opções --add-dir e --append-system-prompt. Cada uma exige um valor.',
+  'prefs.orchestrationClaudeReadOnlyMcp': 'MCP indisponível para papéis Claude somente leitura.',
   'prefs.orchestrationCursorReadOnly':
     'Ligado por padrão: o modo Ask bloqueia gravações e shell. Desligue para um worker Cursor gravável explícito (--force; nunca --yolo por padrão).',
   'prefs.orchestrationGrokReadOnly':
@@ -2925,8 +2929,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.modelSourceTitle': 'Modelo: {source}',
   'orchestrator.effortSourceTitle': 'Esforço: {source}',
   'orchestrator.readOnly': 'somente leitura',
-  'orchestrator.readOnlyTitle':
-    'Iniciado em sandbox somente leitura: lê arquivos e roda comandos, mas não escreve',
+  'orchestrator.readOnlyTitle': 'Iniciado com permissões somente leitura',
   'orchestrator.writable': 'gravável',
   'orchestrator.writableTitle':
     'Este job pode gravar arquivos e executar comandos de shell no diretório de trabalho',
