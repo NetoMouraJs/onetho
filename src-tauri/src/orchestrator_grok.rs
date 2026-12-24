@@ -82,7 +82,7 @@ impl Core {
         };
         let (status, outcome, text, turn) = match run.read_result(code) {
             Ok(turn) => (STATUS_DONE, "succeeded", turn.reply.clone(), Some(turn)),
-            Err(error) => (STATUS_FAILED, "failed", error, None),
+            Err(failure) => (STATUS_FAILED, failure.outcome(), failure.message, None),
         };
         self.finish_turn_with_completion(
             job_id,

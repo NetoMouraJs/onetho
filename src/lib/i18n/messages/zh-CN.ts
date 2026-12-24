@@ -2516,6 +2516,7 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.dayTokensTitle': '工作者今天已使用 {spent} / {limit} 个 token',
   'orchestrator.outcomeTimeout': '已在时间上限处停止',
   'orchestrator.outcomeTokenLimit': '已在 token 上限处停止',
+  'orchestrator.outcomeUsageLimit': '配额已用完',
   'orchestrator.costTitle': '该工作人员报告的会话费用',
   'orchestrator.noPrice': '无价格',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} 个令牌在此规划会话中',

@@ -26,6 +26,9 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   it to the new worker. When a worker fails with messages waiting, its report includes them.
   Cancelling a worker discards what it had waiting, whichever agent it runs
   ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).
+- A Grok worker that fails because the account has no quota left says so, with the time it resets,
+  instead of pointing at the installation and the login. Other Grok and Cursor failures show what the
+  CLI said ([#173](https://github.com/NetoMouraJs/onetho/issues/173)).
 
 ## [0.1.0] - 2026-12-23
 

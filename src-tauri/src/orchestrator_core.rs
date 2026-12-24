@@ -1842,6 +1842,8 @@ const UNDELIVERED_LIMIT: usize = 8_000;
 /// Outcome of a worker that Restart stopped. Its messages wait for the one that replaces it.
 const OUTCOME_REPLACED: &str = "replaced";
 const OUTCOME_CANCELLED: &str = "cancelled";
+/// The agent's account has no quota left.
+const OUTCOME_USAGE_LIMIT: &str = "usage_limit";
 /// Outcome of a `DELIVERY_BLOCKED` that is a question; an approval carries `blocked`.
 const OUTCOME_QUESTION: &str = "question";
 

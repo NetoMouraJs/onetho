@@ -2849,6 +2849,7 @@ export const en = {
   'orchestrator.dayTokensTitle': 'Workers have used {spent} of {limit} tokens today',
   'orchestrator.outcomeTimeout': 'Stopped at the time limit',
   'orchestrator.outcomeTokenLimit': 'Stopped at the token limit',
+  'orchestrator.outcomeUsageLimit': 'No quota left',
   'orchestrator.costTitle': 'Session cost reported by this worker',
   'orchestrator.noPrice': 'no price',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens in this planner session',
