@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { readableError } from '../../lib/errors'
+import { confirmAction } from '../../lib/dialog'
 import { type MessageKey, useT } from '../../lib/i18n'
 import {
   getPtyCwd,
@@ -153,7 +154,7 @@ export function GitControl({ projectId, cwd, ptyId, terminalName }: GitControlPr
     }
     if (status.staged.length === 0) {
       if (allStageable.length === 0) return
-      if (!window.confirm(t('git.confirm.stageAllCommit'))) return
+      if (!(await confirmAction(t('git.confirm.stageAllCommit')))) return
     }
     await run(async () => {
       if (status.staged.length === 0) await gitStage(status.repoRoot, allStageable)
@@ -405,8 +406,8 @@ function ChangeGroup({
   if (items.length === 0) return null
   const paths = uniquePaths(items)
   const primaryTitle = kind === 'staged' ? t('git.unstageAll') : t('git.stageAll')
-  const confirmDiscard = (selected: string[]) => {
-    if (onDiscard && window.confirm(t('git.confirm.discard', { count: selected.length })))
+  const confirmDiscard = async (selected: string[]) => {
+    if (onDiscard && (await confirmAction(t('git.confirm.discard', { count: selected.length }))))
       onDiscard(selected)
   }
   return (

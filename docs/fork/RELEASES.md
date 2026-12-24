@@ -58,12 +58,50 @@ When `dev` holds what the candidate should deliver:
    It creates `release/X.Y.Z-rcNN`, writes the version into the five places it lives
    (`package.json`, `package-lock.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
    `src-tauri/Cargo.lock`), commits `chore(release): vX.Y.Z-rcNN` and **pushes that branch only**.
-3. **Build the installer** from the release branch (see [Local build](#local-build)). The file name
+3. **Prepare the candidate and build the installer** from the release branch.
+
+   **3.1 Release notes.** Add `docs/fork/releases/vX.Y.Z-rcNN.md` with the changes delivered by
+   this candidate (see [format](releases/README.md)). Commit and push the notes on the release
+   branch. The workflow uses this file for both the GitHub release body and the update dialog.
+
+   **3.2 Local build.** See [Local build](#local-build). The file name
    carries the version: `Onetho_X.Y.Z-rcNN_x64-setup.exe`.
+
+   **3.3 Signed rehearsal.** Once the release branch is on origin and contains Onetho's updater
+   public key, run the workflow in rehearsal mode (see [Signing](#signing)).
+
+   ```powershell
+   npm run release:publish -- --rehearsal --dry-run
+   npm run release:publish -- --rehearsal
+   # Or explicitly select the pushed release branch:
+   npm run release:publish -- --rehearsal release/0.2.0-rc01
+   ```
+
+   The workflow runs CI, builds and signs the Windows x64 NSIS installer, applies the notes and
+   verifies the uploaded updater manifest. A successful rehearsal stays a draft with a
+   `rehearsal-v<version>-<run_id>` tag. If the notes are missing, the rehearsal warns and uses
+   a generic body. A dry run prints the dispatch command without contacting GitHub.
 4. **Try it.** Fix what is wrong in the release branch and build again.
 5. **Merge into `main`** through a pull request, with a merge commit.
 6. **Tag it**, on an up-to-date `main`: `npm run release tag`.
-7. **Merge `main` back into `dev`** and delete the release branch. The tag keeps its history.
+7. **Publish the signed release**, from the tagged version:
+
+   ```powershell
+   npm run release:publish                         # tag from package.json
+   npm run release:publish -- v0.2.0-rc01          # explicit tag
+   ```
+
+   The tag must already exist on origin, its commit must be in `main`, and the tagged source
+   must contain its notes. The workflow publishes only after all checks pass. The Actions UI
+   also supports manual dispatch; select the tag and enable the `publish` input explicitly.
+   The default is a rehearsal. A failed run removes its own draft if it created one.
+
+   Until 0.1.0 final, publish candidates as regular releases (`prerelease: false`) because
+   the updater reads `releases/latest`, which excludes GitHub pre-releases. The workflow marks
+   the verified release as latest. Windows delivery uses NSIS because MSI cannot represent
+   versions with the `-rcNN` suffix.
+8. **Verify the installed update** as described below, then merge `main` back into `dev`
+   and delete the release branch. The tag keeps its history.
 
 An urgent fix to a delivered version follows the same steps from `main`: there, `npm run release rc`
 (or `patch`) opens `hotfix/<version>` instead.
@@ -85,13 +123,34 @@ When the milestone has no open issues left:
 npm run release final    # on main: X.Y.Z-rcNN -> X.Y.Z, opens release/X.Y.Z
 ```
 
-It starts from `main`, where the last candidate is, so nothing untried gets in. Follow steps 3 to 7
-above, then close the milestone (on GitHub, or
+It starts from `main`, where the last candidate is, so nothing untried gets in. Follow steps 3 to 8
+above, using `docs/fork/releases/vX.Y.Z.md` for the final notes, then close the milestone (on GitHub, or
 `gh api -X PATCH repos/NetoMouraJs/onetho/milestones/<number> -f state=closed`).
 
-Publishing the installers as a GitHub release with automatic updates (`npm run release:publish`)
-waits for the fork's own updater key and for Actions on the fork (#6). The MSI that workflow builds
-rejects versions with a suffix, so candidates stay local builds until then.
+## Signing
+
+The updater public key is in `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`.
+Keep the corresponding private key and its password in the password manager and in the GitHub
+repository's Actions secrets:
+
+- `TAURI_SIGNING_PRIVATE_KEY`
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+
+Only the signing step receives those secrets. If the private key is lost, existing installations
+cannot verify updates signed with a replacement key. Users will have to reinstall manually.
+
+## Verify the installed update
+
+Use an older installed NSIS build that already trusts the Onetho public key and uses the fork's
+update endpoint. After publication:
+
+1. On GitHub, confirm the release is latest, published, and has the NSIS installer and `latest.json`.
+2. In Onetho, open Preferences → About and select Check for updates.
+3. Confirm the offered version and notes match the published release. Install the update and allow
+   the app to restart.
+4. Confirm Preferences → About reports the new version and that the app opens normally.
+
+For the first signed update, perform this check with rc08 installed and rc09 published.
 
 ## Upstream base
 
@@ -109,8 +168,9 @@ upstream" in the [README](README.md)).
 ## Local build
 
 Windows, from the repository root, with the Visual Studio C++ tools installed. `vcvarsall.bat` needs
-`vswhere.exe` on the `PATH`. Until the updater has the fork's own key (#6), the updater artifacts
-have to be turned off, through a config file kept outside the repository:
+`vswhere.exe` on the `PATH`. Local builds remain unsigned because the private key is reserved
+for the release workflow and password manager. Disable updater artifacts through a config file
+kept outside the repository:
 
 ```powershell
 '{ "bundle": { "createUpdaterArtifacts": false } }' | Set-Content $env:USERPROFILE\onetho-local-build.json

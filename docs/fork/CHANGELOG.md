@@ -15,6 +15,7 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   names on the project's board, and the connection recovers when Onetho restarts. Orchestration
   must be enabled in Preferences
   ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
+- Onetho can download and install signed Windows updates from its own GitHub releases.
 
 ## [0.1.0] - 2026-12-23
 
@@ -179,6 +180,13 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
 
 ### Fixed
 
+- Onetho no longer offers Alethe releases as updates. A merge from upstream had replaced
+  the update address, the window title and the publisher with those of Alethe
+  ([#168](https://github.com/NetoMouraJs/onetho/issues/168)).
+- Onetho accepts only updates signed with its own key, no longer the ones Alethe signs
+  ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
+- Deleting, resetting, discarding and the other destructive actions ask for confirmation again; they
+  ran at once, without the question ([#174](https://github.com/NetoMouraJs/onetho/issues/174)).
 - Codex respects `CODEX_HOME`, keeps session titles in sync (including `/rename` from the Codex
   state DB, without injected `# AGENTS.md instructions…` blocks as the name), and caches session
   reads so panes open faster.
