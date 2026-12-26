@@ -26,6 +26,7 @@ const STARTING: &str = "Onetho is starting. The tool call was not sent; try agai
 enum PostError {
     Unavailable,
     Starting,
+    OrchestrationDisabled,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -145,6 +146,12 @@ impl Bridge {
         })();
         let mut response = reply.unwrap_or_else(|error| match error {
             PostError::Starting => local_reply(line, id, method, Some(STARTING)),
+            PostError::OrchestrationDisabled => local_reply(
+                line,
+                id,
+                method,
+                Some(crate::orchestrator_core::EXTERNAL_ORCHESTRATION_DISABLED),
+            ),
             PostError::Unavailable => local_reply(line, id, method, None),
         });
         {
@@ -280,6 +287,7 @@ fn read_response(mut reader: impl BufRead) -> Result<Vec<u8>, PostError> {
     match line.split_whitespace().nth(1) {
         Some("200") => {}
         Some("503") => return Err(PostError::Starting),
+        Some("403") => return Err(PostError::OrchestrationDisabled),
         _ => return Err(PostError::Unavailable),
     }
     let mut length = None;
@@ -540,8 +548,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn starting_bridge_does_not_send_a_tool_call_until_registration_succeeds() {
+    fn refused_registration_recovers(status: u16, message: &str) {
         let fixture = Fixture::new();
         let server = fixture.open(TOKEN);
         let (repeat, repeat_rx) = std::sync::mpsc::channel();
@@ -549,7 +556,7 @@ mod tests {
             let (request, body) = receive(&server, TOKEN);
             assert_eq!(request.url(), "/planner");
             assert_eq!(body["id"], "session-abcdef123456");
-            request.respond(Response::empty(503)).unwrap();
+            request.respond(Response::empty(status)).unwrap();
             repeat_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             let (request, body) = receive(&server, TOKEN);
             registration(request, &body);
@@ -560,10 +567,23 @@ mod tests {
         });
         let refused = call(&fixture.bridge, 1, "tools/call");
         assert_eq!(refused["result"]["isError"], true);
-        assert_eq!(refused["result"]["content"][0]["text"], STARTING);
+        assert_eq!(refused["result"]["content"][0]["text"], message);
         repeat.send(()).unwrap();
         assert_eq!(call(&fixture.bridge, 2, "tools/call")["result"]["content"][0]["text"], "ok");
         handler.join().unwrap();
+    }
+
+    #[test]
+    fn starting_bridge_does_not_send_a_tool_call_until_registration_succeeds() {
+        refused_registration_recovers(503, STARTING);
+    }
+
+    #[test]
+    fn disabled_bridge_reports_preferences_and_recovers() {
+        refused_registration_recovers(
+            403,
+            crate::orchestrator_core::EXTERNAL_ORCHESTRATION_DISABLED,
+        );
     }
 
     #[test]

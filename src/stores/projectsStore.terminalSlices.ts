@@ -9,6 +9,7 @@ import {
   collectTerminalPtyIds,
   getProjectDefaultCwd,
   getProjectRepoRoot,
+  isOnethoTaskFolder,
   makeDefaultTerminal,
   makeDiffPane,
   makeFilePane,
@@ -78,9 +79,13 @@ export function createTerminalsSlice({
           },
         })
         terminal.gridId = args.gridId
-        // A custom agent's folder is its own; the project's later sessions do not follow it.
+        // Task folders, custom agents and views of existing PTYs must not redirect future sessions.
         const movesProjectFolder =
-          !args.worktreeAgentId && !args.firstTab.customLaunch && Boolean(finalCwd)
+          !args.worktreeAgentId &&
+          !args.firstTab.customLaunch &&
+          !args.firstTab.ptyId &&
+          !isOnethoTaskFolder(finalCwd) &&
+          Boolean(finalCwd)
         const projects = state.projects.map((p) =>
           p.id === projectId
             ? {
