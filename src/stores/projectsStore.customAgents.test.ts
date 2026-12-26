@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { relaunchAgentPty } from '../lib/agentRelaunch'
 import { customAgentTab } from '../lib/projectCustomAgents'
-import { listenEventBus, worktreeProvision } from '../lib/tauri'
+import { gitInit, listenEventBus, worktreeProvision } from '../lib/tauri'
 import { getProjectRepoRoot } from '../lib/terminalFactory'
 import { EMPTY_PROJECTS_FILE, type Project, type SubTab } from '../lib/types'
 import { useProjectsStore } from './projectsStore'
@@ -26,6 +26,7 @@ const projectById = (id: string) => store().projects.find((project) => project.i
 beforeEach(() => {
   vi.mocked(relaunchAgentPty).mockClear()
   vi.mocked(worktreeProvision).mockClear()
+  vi.mocked(gitInit).mockClear()
   useProjectsStore.setState({ ...structuredClone(EMPTY_PROJECTS_FILE), hydrated: false })
 })
 
@@ -224,13 +225,14 @@ describe('Onetho task folders', () => {
     expect(projectById(project.id).defaultCwd).toBe(root)
   })
 
-  it('derives the repository when the only terminal is an unmarked local copy', () => {
+  // The outside sessions switch shows this folder as a copy and refuses to connect it.
+  it('does not guess the repository of an unmarked local copy', () => {
     const project = store().createProject({ name: 'Repo' })
     const cwd = root + '/.alethe/worktrees/copy'
     store().createTerminal(project.id, { name: 'Copy', cwd, firstTab: { type: 'claude', cwd } })
     const current = projectById(project.id)
     expect(current.defaultCwd).toBeFalsy()
-    expect(getProjectRepoRoot(current)).toBe(root)
+    expect(getProjectRepoRoot(current)).toBe(cwd)
   })
 })
 
@@ -257,6 +259,23 @@ describe('a new session in a project with automatic worktrees', () => {
     expect(worktreeProvision).not.toHaveBeenCalled()
     expect(terminal.worktreeAgentId).toBeUndefined()
     expect(terminal).toMatchObject({ cwd: 'D:/repo', tabs: [{ cwd: 'D:/repo' }] })
+  })
+
+  // The folder above may not be a repository, and `gitInit` would create one there.
+  it('never leaves a repository the user keeps under a task folder path', async () => {
+    const cwd = 'D:/Lab/.alethe/worktrees/Client'
+    const project = store().createProject({ name: 'Client', defaultCwd: cwd })
+    store().createTerminal(project.id, { name: 'Shell', cwd, firstTab: { type: 'shell', cwd } })
+    store().setAutoWorktree(project.id, true)
+
+    await store().createAgentTerminal(project.id, {
+      name: 'Claude',
+      cwd,
+      firstTab: { type: 'claude', cwd },
+    })
+
+    expect(vi.mocked(gitInit).mock.calls).toEqual([[cwd]])
+    expect(worktreeProvision).toHaveBeenCalledWith(cwd, expect.any(String), 'gitWorktree')
   })
 
   it.each([

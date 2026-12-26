@@ -309,7 +309,7 @@ export function getProjectRepoRoot(project: Project | null | undefined): string 
   )
   for (const terminal of pure) {
     const cwd = resolveTerminalCwd(terminal)
-    if (cwd && !isOnethoTaskFolder(cwd)) return cwd
+    if (cwd) return cwd
   }
 
   for (const terminal of sorted) {
