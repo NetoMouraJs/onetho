@@ -8,6 +8,7 @@ import {
   CLAUDE_EFFORTS,
   CLAUDE_MODEL_ALIASES,
   CODEX_EFFORTS,
+  grokEfforts,
   isOrchestrationName,
   MAX_CONCURRENT_LIMITS,
   MAX_TIMEOUT_SECONDS,
@@ -188,7 +189,13 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
   const saveSkill = (patch: Partial<OrchestrationSkillSettings>) =>
     save({ skill: { ...settings.skill, ...patch } })
 
-  const effortsOf = (model: string | null): string[] => {
+  const effortsOf = (
+    agent: OrchestrationRole['agent'],
+    model: string | null,
+  ): readonly string[] => {
+    if (agent === 'cursor') return []
+    if (agent === 'claude') return CLAUDE_EFFORTS
+    if (agent === 'grok') return grokEfforts(model)
     const listed = models ?? []
     // Codex has not answered, or could not: its common efforts, instead of none at all.
     if (listed.length === 0) return [...CODEX_EFFORTS]
@@ -240,8 +247,7 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
   const setModel = (index: number, role: OrchestrationRole, value: string) => {
     if (value !== '' && !isOrchestrationName(value)) return
     const model = value || null
-    const efforts: readonly string[] =
-      role.agent === 'codex' ? effortsOf(model) : role.agent === 'claude' ? CLAUDE_EFFORTS : []
+    const efforts = effortsOf(role.agent, model)
     const effort = role.effort && efforts.includes(role.effort) ? role.effort : null
     saveRole(index, { model, effort })
   }
@@ -545,11 +551,10 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                     agent: agentLabel(role.orchestrator),
                   })
                 : name
-              const codex = role.agent === 'codex'
               const cursor = role.agent === 'cursor'
               const grok = role.agent === 'grok'
               const claude = role.agent === 'claude'
-              const noEffort = cursor || grok
+              const efforts = effortsOf(role.agent, role.model)
               const draft =
                 nameDraft && nameDraft.index === index && nameDraft.base === role.name
                   ? nameDraft.text
@@ -616,15 +621,13 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                     <Dropdown
                       value={role.effort ?? ''}
                       ariaLabel={t('prefs.orchestrationEffortFor', { name: label })}
-                      disabled={noEffort}
+                      disabled={cursor || (grok && efforts.length === 0 && !role.effort)}
                       options={[
                         { value: '', label: t('prefs.orchestrationModelDefault') },
-                        ...(codex ? effortsOf(role.model) : noEffort ? [] : CLAUDE_EFFORTS).map(
-                          (effort) => ({
-                            value: effort,
-                            label: effort,
-                          }),
-                        ),
+                        ...efforts.map((effort) => ({
+                          value: effort,
+                          label: effort,
+                        })),
                       ]}
                       onChange={(value) => saveRole(index, { effort: value || null })}
                     />

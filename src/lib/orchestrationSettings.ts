@@ -27,6 +27,15 @@ export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
  */
 export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
+export const GROK_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+
+/** Default and Grok model efforts, excluding xhigh for Grok 4.5 variants. */
+export function grokEfforts(model: string | null): readonly string[] {
+  if (model === null) return GROK_EFFORTS
+  if (!model.startsWith('grok-')) return []
+  return model.startsWith('grok-4.5') ? GROK_EFFORTS.slice(0, 3) : GROK_EFFORTS
+}
+
 /** A week. Past what any worker budget needs, and far below what the orchestrator can hold. */
 export const MAX_TIMEOUT_SECONDS = 7 * 24 * 60 * 60
 
@@ -285,9 +294,8 @@ export function isValidRole(role: unknown): role is OrchestrationRole {
     return false
   }
   if (allowMcp !== undefined && typeof allowMcp !== 'boolean') return false
-  // Cursor and Grok still reject effort.
-  if (agent === 'cursor' || agent === 'grok') return !effort
-  return true
+  // Cursor still rejects effort.
+  return agent !== 'cursor' || !effort
 }
 
 /**

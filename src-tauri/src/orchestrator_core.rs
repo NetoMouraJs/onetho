@@ -1167,7 +1167,7 @@ struct Job {
     profile: Option<RoleRef>,
     /// The model the planner asked for; None runs the CLI's own default.
     model: Option<String>,
-    /// Codex reasoning effort (`model_reasoning_effort`); None keeps the CLI's own setting.
+    /// Reasoning effort; None keeps the CLI's own setting.
     effort: Option<String>,
     /// The request the worker is stopped on, kept with the rpc id it must be answered with.
     pending: Option<Value>,
@@ -7082,6 +7082,8 @@ mod tests {
             ("grok", "--permission-mode"),
             ("grok", "--yolo"),
             ("grok", "--output-format"),
+            ("grok", "--effort"),
+            ("grok", "--reasoning-effort"),
         ] {
             let role = role_from(json!({ "name": "r", "agent": agent, "extraArgs": [arg] }));
             let problem = role_profile_problem(&role).expect(arg);
@@ -7669,7 +7671,7 @@ pub fn tools() -> Value {
                     },
                     "effort": {
                         "type": "string",
-                        "description": "Reasoning effort. For Codex, one the model supports (commonly low, medium, high or xhigh); for Claude, low, medium, high, xhigh or max. Omit it to keep the CLI's own setting."
+                        "description": "Reasoning effort. For Codex, one the model supports (commonly low, medium, high or xhigh); for Claude, low, medium, high, xhigh or max; for Grok, low, medium, high or xhigh, depending on the model. Omit it to keep the CLI's own setting."
                     },
                     "kind": {
                         "type": "string",
@@ -8294,10 +8296,13 @@ fn dispatch_tool_with(
                         "writable {label} workers need an explicit role with readOnly: false"
                     ));
                 }
-                if effort.is_some() || web_search {
+                if runtime == WorkerRuntime::Cursor && (effort.is_some() || web_search) {
                     return Err(format!(
                         "{label} workers do not support effort or webSearch overrides"
                     ));
+                }
+                if runtime == WorkerRuntime::Grok && web_search {
+                    return Err("Grok workers do not support webSearch overrides".into());
                 }
             }
             // A read-only worker gives up on a write instead of asking, so it would never ask.
