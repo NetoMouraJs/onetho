@@ -1535,6 +1535,14 @@ export const zhCN: Record<MessageKey, string> = {
     'Grok 用量卡片显示你的套餐及已用量，所有提供商以相同方式显示加载和错误状态。',
   'whatsNew.fork.v010.note46':
     '带有 OpenAgentLink 角色的 Codex 和 Grok 终端现在可在 Windows 上加载其工具。',
+  'whatsNew.fork.v010.note47':
+    'Onetho 可以在 Windows 上下载并安装来自其自身发布版本的签名更新。安装更新会关闭其中正在运行的终端和代理。',
+  'whatsNew.fork.v010.note48':
+    'Claude 角色可以设为只读：这些工作代理可以读取和搜索文件，但不能写入、运行命令或使用网络。',
+  'whatsNew.fork.v010.note49':
+    '在 Onetho 外部打开的 Claude 会话可以使用其编排功能。请在“编辑项目 → 智能体”中按项目启用；它适用于整个 Git 仓库。',
+  'whatsNew.fork.v010.note50':
+    'Onetho 关闭时，等待发送给工作代理的消息不再丢失。重启会将其转给新的工作代理，失败的工作代理会在报告中列出它们。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',
