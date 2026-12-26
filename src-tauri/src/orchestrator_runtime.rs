@@ -370,7 +370,7 @@ impl WorkerRuntime {
             Self::Claude => {
                 let live = inner.jobs.get_mut(job_id).and_then(|job| {
                     let stdin = job.stdin.clone()?;
-                    job.turn_to_write = true;
+                    job.turns_to_write += 1;
                     Some(stdin)
                 });
                 let stdin = live.ok_or_else(|| format!("job {job_id} has no live worker"))?;

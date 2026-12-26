@@ -1189,8 +1189,8 @@ struct Job {
     /// must not start a waiting message before the stop is recorded.
     /// The task as it was sent to Claude, until it answers: it can drop it like any message.
     first_turn: Option<String>,
-    /// Claude has a turn staged and not written yet. An interrupt now would find it idle.
-    turn_to_write: bool,
+    /// Claude turns staged and not written yet. An interrupt now would find it idle.
+    turns_to_write: u32,
     stopping: bool,
     /// Hook token for this worker process, valid until `teardown`. Memory only: never written to
     /// the job record.
@@ -1573,7 +1573,7 @@ impl Job {
                 .unwrap_or_default(),
             opening: Vec::new(),
             first_turn: None,
-            turn_to_write: false,
+            turns_to_write: 0,
             stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
@@ -1786,8 +1786,11 @@ impl Job {
     fn teardown(&mut self) {
         self.stopping = false;
         self.awaiting_steer = false;
-        self.first_turn = None;
-        self.turn_to_write = false;
+        // A worker that ended before it answered gets its task with the next message, if any.
+        if self.status == STATUS_CANCELLED {
+            self.first_turn = None;
+        }
+        self.turns_to_write = 0;
         self.question = None;
         self.hook_token = None;
         self.hook_session = None;
@@ -3762,7 +3765,7 @@ impl Core {
     /// at once or the conversation is gone, so its messages wait for its first answer.
     fn opening_turn_sent(&self, job_id: &str) {
         let claude = guard(&self.inner).jobs.get_mut(job_id).is_some_and(|job| {
-            job.turn_to_write = false;
+            job.turns_to_write = job.turns_to_write.saturating_sub(1);
             job.agent == "claude"
         });
         if claude {
@@ -3794,7 +3797,8 @@ impl Core {
         let deadline = Instant::now() + TURN_WRITE_WAIT;
         let on_its_way = || {
             let inner = guard(&self.inner);
-            inner.jobs.get(job_id).is_some_and(|job| job.turn_to_write)
+            let job = inner.jobs.get(job_id);
+            job.is_some_and(|job| job.turns_to_write > 0)
         };
         while on_its_way() {
             if Instant::now() > deadline {
@@ -4855,7 +4859,6 @@ impl Core {
             } else {
                 job.take_opening(batch)
             };
-            let opens = waiting.is_none() && job.agent == "claude";
             let first_turn = with_budget(
                 match waiting {
                     Some(queued) => queued,
@@ -4863,7 +4866,6 @@ impl Core {
                 },
                 job.timeout_ms,
             );
-            job.first_turn = opens.then(|| first_turn.clone());
             let started = (
                 job.agent.clone(),
                 job.cwd.clone(),
@@ -4990,7 +4992,12 @@ impl Core {
             if let Some(job) = inner.jobs.get_mut(job_id) {
                 job.child = Some(Arc::clone(&child));
                 job.stdin = Some(Arc::clone(&stdin));
-                job.turn_to_write = runtime == WorkerRuntime::Claude;
+                if runtime == WorkerRuntime::Claude {
+                    job.turns_to_write = 1;
+                    if job.opening.is_empty() {
+                        job.first_turn = Some(spec.clone());
+                    }
+                }
             }
             self.notify(&inner);
         }
@@ -5974,7 +5981,7 @@ impl Core {
                 room_unacked: Vec::new(),
                 opening: Vec::new(),
                 first_turn: None,
-                turn_to_write: false,
+                turns_to_write: 0,
                 stopping: false,
                 hook_token: None,
                 hook_pending: Vec::new(),
@@ -8722,7 +8729,7 @@ fn dispatch_tool_with(
                             room_unacked: Vec::new(),
                             opening: Vec::new(),
                             first_turn: None,
-                            turn_to_write: false,
+                            turns_to_write: 0,
                             stopping: false,
                             hook_token: None,
                             hook_pending: Vec::new(),
@@ -8957,7 +8964,7 @@ fn dispatch_tool_with(
             let mut inner = guard(&core.inner);
             // Its process started or ended in between, or another turn is about to be written.
             let live = inner.jobs.get(&job_id).filter(|job| job.agent == "claude");
-            let turn_to_write = live.is_some_and(|job| job.turn_to_write);
+            let turn_to_write = live.is_some_and(|job| job.turns_to_write > 0);
             let live = live.and_then(|job| job.stdin.as_ref()).map(Arc::as_ptr);
             if turn_to_write || live != stdin.as_ref().map(Arc::as_ptr) {
                 drop(inner);
@@ -9246,7 +9253,7 @@ mod restart_tests {
             room_unacked: Vec::new(),
             opening: Vec::new(),
             first_turn: None,
-            turn_to_write: false,
+            turns_to_write: 0,
             stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
@@ -12232,11 +12239,14 @@ mod lifecycle_tests {
     fn a_correction_waits_for_the_turn_that_is_being_written() {
         let (mut child, stdin) = holding_stdin();
         let core = core_with(vec![Job {
-            turn_to_write: true,
+            turns_to_write: 2,
             ..running_claude(&stdin)
         }]);
         thread::scope(|scope| {
             let steered = scope.spawn(|| steer(&core, "not that"));
+            thread::sleep(Duration::from_millis(50));
+            // The sender of an earlier turn reports late, and the next one is not written yet.
+            core.opening_turn_sent("job-01");
             thread::sleep(Duration::from_millis(50));
             assert!(waiting_texts(&core).is_empty(), "nothing to interrupt yet");
             core.opening_turn_sent("job-01");
@@ -12267,6 +12277,22 @@ mod lifecycle_tests {
         assert_eq!(waiting_texts(&core), ["A", "B", "do this instead"]);
         kill_tree(&mut child);
         let _ = child.wait();
+    }
+
+    #[test]
+    fn a_worker_that_ends_before_it_answers_gets_its_task_again_unless_cancelled() {
+        for (status, expected) in [
+            (STATUS_FAILED, "the task\n\ndo this instead"),
+            (STATUS_CANCELLED, "do this instead"),
+        ] {
+            let mut ended = Job {
+                first_turn: Some("the task".into()),
+                ..limited(0, status)
+            };
+            ended.teardown();
+            ended.inbox = waiting_message();
+            assert_eq!(ended.take_opening(false).expect("turn"), expected);
+        }
     }
 
     #[test]
