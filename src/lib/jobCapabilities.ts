@@ -23,7 +23,7 @@ export function capabilitiesForAgent(agent: string): OrchestratorJobCapabilities
         resume: true,
         steer: true,
         answer: false,
-        readOnly: false,
+        readOnly: true,
         askForApproval: false,
         isolate: true,
       }

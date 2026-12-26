@@ -236,7 +236,10 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
       agent,
       model: null,
       effort: null,
-      readOnly: agent === 'cursor' || agent === 'grok',
+      readOnly:
+        agent === 'cursor' ||
+        agent === 'grok' ||
+        (agent === 'claude' && settings.roles[index].readOnly),
       // MCP enable is only enforced for Cursor and Claude (#74).
       allowMcp: false,
     })
@@ -548,12 +551,10 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                     agent: agentLabel(role.orchestrator),
                   })
                 : name
-              const codex = role.agent === 'codex'
               const cursor = role.agent === 'cursor'
               const grok = role.agent === 'grok'
               const claude = role.agent === 'claude'
               const efforts = effortsOf(role.agent, role.model)
-              const readOnlyToggle = codex || cursor || grok
               const draft =
                 nameDraft && nameDraft.index === index && nameDraft.base === role.name
                   ? nameDraft.text
@@ -636,17 +637,21 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
                       className={styles.switch}
                       aria-checked={role.readOnly}
                       aria-label={t('prefs.orchestrationReadOnlyFor', { name: label })}
-                      disabled={!readOnlyToggle}
                       title={
                         cursor
                           ? t('prefs.orchestrationCursorReadOnly')
                           : grok
                             ? t('prefs.orchestrationGrokReadOnly')
                             : claude
-                              ? t('prefs.orchestrationCodexOnly')
+                              ? t('prefs.orchestrationClaudeReadOnly')
                               : undefined
                       }
-                      onClick={() => saveRole(index, { readOnly: !role.readOnly })}
+                      onClick={() =>
+                        saveRole(index, {
+                          readOnly: !role.readOnly,
+                          ...(claude && !role.readOnly ? { allowMcp: false } : {}),
+                        })
+                      }
                     />
                     <input
                       className={controls.input}

@@ -1,42 +1,110 @@
 #!/usr/bin/env node
-/**
- * Dispara o workflow "Release" (build dos 4 instaladores + GitHub Release) via gh CLI.
- *
- * NÃO altera versão: publica a partir do HEAD atual do branch no remoto, usando a
- * versão que estiver em src-tauri/tauri.conf.json. Rode `npm run release` antes,
- * para que o bump já esteja no remoto.
- *
- * Uso:
- *   npm run release:publish            # dispara no branch atual
- *   npm run release:publish -- main    # dispara num ref específico
- *
- * Requer gh CLI autenticado (https://cli.github.com/ · gh auth login).
- */
-import { execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { parseArgs } from 'node:util'
 
-function sh(cmd) {
-  return execSync(cmd, { stdio: 'pipe', encoding: 'utf8' }).trim()
+const repository = 'NetoMouraJs/onetho'
+const signingSecrets = ['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD']
+
+function run(command, args) {
+  return execFileSync(command, args, { stdio: 'pipe', encoding: 'utf8' }).trim()
 }
-function fail(msg) {
-  console.error(`\n✗ ${msg}\n`)
-  process.exit(1)
+
+function gh(args) {
+  return run('gh', [...args, '-R', repository])
+}
+
+function resolveRemoteRef(ref, publish) {
+  const tagRef = `refs/tags/${ref}`
+  const branchRef = `refs/heads/${ref}`
+  const patterns = [branchRef, tagRef, `${tagRef}^{}`]
+  const refs = new Map(
+    run('git', ['ls-remote', '--exit-code', 'origin', ...patterns])
+      .split('\n')
+      .map((line) => line.trim().split('\t').reverse()),
+  )
+  if (refs.has(tagRef) && refs.has(branchRef)) {
+    throw new Error(`Ambiguous origin ref: ${ref}`)
+  }
+  const tagCommit = refs.get(`${tagRef}^{}`) ?? refs.get(tagRef)
+  return publish ? tagCommit : (tagCommit ?? refs.get(branchRef))
+}
+
+function main() {
+  const { values, positionals } = parseArgs({
+    options: {
+      rehearsal: { type: 'boolean' },
+      'dry-run': { type: 'boolean' },
+    },
+    allowPositionals: true,
+  })
+  if (positionals.length > 1) {
+    throw new Error('Usage: npm run release:publish -- [--rehearsal] [ref] [--dry-run]')
+  }
+  const publish = !values.rehearsal
+  const version = JSON.parse(readFileSync('package.json', 'utf8')).version
+  const ref = positionals[0] ?? (publish ? `v${version}` : run('git', ['branch', '--show-current']))
+  if (!ref) {
+    throw new Error('Specify a ref when rehearsing from a detached HEAD')
+  }
+  if (publish && !/^v\d+\.\d+\.\d+(?:-rc\d{2})?$/.test(ref)) {
+    throw new Error('Publishing requires a version tag, such as v0.1.0-rc09')
+  }
+  run('git', ['check-ref-format', `refs/heads/${ref}`])
+
+  const dispatch = ['workflow', 'run', 'release.yml', '--ref', ref, '-f', `publish=${publish}`]
+  console.log(`${publish ? 'Publish' : 'Rehearse'} Onetho Release at ${ref}`)
+  if (values['dry-run']) {
+    console.log(`Dry run: gh ${[...dispatch, '-R', repository].join(' ')}`)
+    console.log(
+      'Authentication, remote ref and publishing prerequisites are checked before dispatch.',
+    )
+    return
+  }
+
+  try {
+    gh(['workflow', 'list', '--limit', '1'])
+  } catch {
+    throw new Error('Cannot access GitHub Actions. Authenticate gh and check repository access.')
+  }
+
+  let commit
+  try {
+    commit = resolveRemoteRef(ref, publish)
+  } catch {
+    throw new Error(
+      `Cannot resolve ${ref} in origin. Check that the ref exists and origin is accessible.`,
+    )
+  }
+  if (!commit) {
+    throw new Error(`Ref ${ref} does not exist in origin`)
+  }
+
+  if (publish) {
+    const notes = `docs/fork/releases/${ref}.md`
+    try {
+      if (run('git', ['cat-file', '-t', `${commit}:${notes}`]) !== 'blob') {
+        throw new Error('Expected a file')
+      }
+    } catch {
+      throw new Error(`Cannot find ${notes} at the origin tag. Fetch the tag and check its notes.`)
+    }
+    const names = new Set(
+      gh(['secret', 'list', '--json', 'name', '--jq', '.[].name']).split(/\r?\n/),
+    )
+    const missing = signingSecrets.filter((name) => !names.has(name))
+    if (missing.length) {
+      throw new Error(`Missing repository secrets: ${missing.join(', ')}`)
+    }
+  }
+
+  execFileSync('gh', [...dispatch, '-R', repository], { stdio: 'inherit' })
+  console.log(`Workflow dispatched. Track it in GitHub Actions: ${repository}.`)
 }
 
 try {
-  sh('gh --version')
-} catch {
-  fail('gh CLI não encontrado. Instale em https://cli.github.com/ e rode: gh auth login')
+  main()
+} catch (error) {
+  console.error(error.message)
+  process.exitCode = 1
 }
-try {
-  sh('gh auth status')
-} catch {
-  fail('gh não autenticado. Rode: gh auth login')
-}
-
-const refArg = process.argv.slice(2).find((a) => !a.startsWith('--'))
-const ref = refArg ?? sh('git rev-parse --abbrev-ref HEAD')
-
-console.log(`\n  Disparando workflow "Release" no ref "${ref}"...\n`)
-execSync(`gh workflow run release.yml --ref ${ref}`, { stdio: 'inherit' })
-console.log('\n✓ Disparado. Acompanhe em: Actions → Release')
-console.log('  ou pelo terminal:  gh run watch\n')

@@ -78,7 +78,7 @@ pub(super) struct WorkerOpening<'a> {
     pub extra_args: &'a [String],
     /// The role's environment variables, set on the worker process only.
     pub env: &'a [(String, String)],
-    /// Whether the worker may use MCP tools (#74). Cursor/Claude enforce; others reject enable.
+    /// Whether the worker may use MCP tools (#74). Cursor and writable Claude can enable it.
     pub allow_mcp: bool,
     /// Arguments ai-memory adds for this start. Applied before the role's own (#157).
     pub memory_args: &'a [String],
@@ -150,7 +150,7 @@ impl WorkerRuntime {
                 resume: true,
                 steer: true,
                 answer: false,
-                read_only: false,
+                read_only: true,
                 ask_for_approval: false,
                 isolate: true,
             },
@@ -255,6 +255,7 @@ impl WorkerRuntime {
             Self::Fixture => {}
             Self::Claude => {
                 command.args(claude_worker_args(
+                    opening.sandbox,
                     opening.resume_thread,
                     opening.model,
                     opening.effort,

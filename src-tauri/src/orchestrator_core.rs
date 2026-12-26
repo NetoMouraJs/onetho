@@ -138,8 +138,7 @@ impl Launcher {
         }
     }
 
-    /// `bypassPermissions`: this stream has no interactive approval channel — a tool call needing
-    /// permission is auto-denied and reported, not paused for an answer.
+    /// The permission mode is chosen from the job's sandbox for each launch.
     pub fn claude_headless(program: PathBuf) -> Self {
         Self {
             kind: "claude".into(),
@@ -151,8 +150,6 @@ impl Launcher {
                 "--output-format".into(),
                 "stream-json".into(),
                 "--verbose".into(),
-                "--permission-mode".into(),
-                "bypassPermissions".into(),
             ],
             env: Vec::new(),
         }
@@ -210,7 +207,7 @@ pub struct Role {
     /// Text put ahead of every task this role runs.
     #[serde(default)]
     pub instructions: Option<String>,
-    /// Whether the worker may use MCP tools (#74). Default false.
+    /// Whether the worker may use MCP tools (#74). Default false; read-only Claude rejects it.
     #[serde(default)]
     pub allow_mcp: bool,
 }
@@ -219,10 +216,45 @@ pub struct Role {
 const WORKER_ENV: &str = "ONETHO_WORKER";
 const RESERVED_WORKER_ENV: [&str; 4] = [PLANNER_ENV, "CURSOR_CONFIG_DIR", "PATH", WORKER_ENV];
 
-/// Why a role's customization cannot run, if it cannot (#72 / #74): an argument that collides with
-/// a flag the runtime sets, an environment variable Alethe sets itself, or MCP access the runtime
-/// cannot enable yet.
+/// A read-only Claude job may only extend its reading scope and instructions.
+fn claude_read_only_profile_problem(role: &Role) -> Option<String> {
+    if role.allow_mcp {
+        return Some(format!(
+            "role {} cannot enable MCP access for a read-only Claude worker",
+            role.name
+        ));
+    }
+    let mut args = role.extra_args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let valid = match arg.split_once('=') {
+            Some(("--add-dir" | "--append-system-prompt", value)) => !value.is_empty(),
+            None if matches!(arg.as_str(), "--add-dir" | "--append-system-prompt") => {
+                let is_value = |value: &str| !value.is_empty() && !value.starts_with('-');
+                let has_value = args.next_if(|value| is_value(value)).is_some();
+                if arg == "--add-dir" {
+                    while args.next_if(|value| is_value(value)).is_some() {}
+                }
+                has_value
+            }
+            _ => false,
+        };
+        if !valid {
+            return Some(format!(
+                "role {} passed an invalid argument to a read-only Claude worker: {arg}. Only --add-dir and --append-system-prompt are allowed. Each requires a value.",
+                role.name
+            ));
+        }
+    }
+    None
+}
+
+/// Why a role's customization cannot run (#72 / #74).
 fn role_profile_problem(role: &Role) -> Option<String> {
+    if role.agent == "claude" && role.read_only {
+        if let Some(problem) = claude_read_only_profile_problem(role) {
+            return Some(problem);
+        }
+    }
     if role.allow_mcp && role.agent != "cursor" && role.agent != "claude" {
         return Some(format!(
             "role {} cannot enable MCP access: {} workers do not support per-role MCP yet",
@@ -1145,9 +1177,13 @@ struct Job {
     room_id: Option<String>,
     /// Room messages already handed to the worker and not yet confirmed there.
     room_unacked: Vec<String>,
-    /// Room messages in an opening turn Codex has not been sent yet: it goes out only once the
-    /// thread is open. Not saved, so a start that fails leaves them in the room.
-    room_opening: Vec<String>,
+    /// Messages in a turn the worker does not have yet. Claude and Codex have them once the turn is
+    /// written; Grok and Cursor run one process per turn, so only once it ends well. Until then a
+    /// turn that fails puts them back.
+    opening: Vec<InboxItem>,
+    /// Being cancelled or replaced. The worker's own answer to the interrupt changes nothing: it
+    /// must not start a waiting message before the stop is recorded.
+    stopping: bool,
     /// Hook token for this worker process, valid until `teardown`. Memory only: never written to
     /// the job record.
     hook_token: Option<String>,
@@ -1359,14 +1395,12 @@ impl Job {
         })
     }
 
-    /// Messages a settled worker still has to get. A limit can hold them overnight, so they outlive
-    /// the app. After it reopens they go with the next message; nothing starts by itself.
+    /// Messages the worker does not have yet. It can wait for a slot or a limit when the app closes,
+    /// so they outlive it. After it reopens they go with the next message, or with a Restart;
+    /// nothing starts by itself.
     fn saved_inbox(&self) -> Vec<Value> {
-        if !self.settled() || self.status == STATUS_CANCELLED {
-            return Vec::new();
-        }
-        self.inbox
-            .iter()
+        self.undelivered()
+            .into_iter()
             .map(|item| json!({ "text": item.text, "roomMessageId": item.room_message_id }))
             .collect()
     }
@@ -1518,7 +1552,8 @@ impl Job {
                         .collect()
                 })
                 .unwrap_or_default(),
-            room_opening: Vec::new(),
+            opening: Vec::new(),
+            stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
             steering: Vec::new(),
@@ -1594,11 +1629,11 @@ impl Job {
         }
         self.room_id = Some(room_id.to_string());
         self.room_unacked.clear();
-        self.room_opening.clear();
         let steering = self.steering.iter_mut().flat_map(|(_, items)| items);
         for item in self
             .inbox
             .iter_mut()
+            .chain(&mut self.opening)
             .chain(&mut self.hook_pending)
             .chain(steering)
         {
@@ -1621,6 +1656,82 @@ impl Job {
         }
     }
 
+    /// What the worker does not have yet, in the order it would get it, on its way or waiting.
+    fn undelivered(&self) -> Vec<&InboxItem> {
+        let answer = self
+            .question
+            .iter()
+            .flat_map(|question| &question.answer)
+            .filter(|answer| answer.text != NO_ANSWER);
+        let on_the_way = answer
+            .chain(&self.opening)
+            .chain(&self.hook_pending)
+            .chain(self.steering.iter().flat_map(|(_, items)| items));
+        let mut waiting: Vec<&InboxItem> = self.inbox.iter().collect();
+        let at = self.returned.min(waiting.len());
+        waiting.splice(at..at, on_the_way);
+        waiting
+    }
+
+    /// Moves what the worker does not have to the job that replaces it. The ids stay behind: they
+    /// belong to this job's room, which is told that nothing waits there any more.
+    fn hand_over(&mut self) -> VecDeque<InboxItem> {
+        let moved: VecDeque<InboxItem> = self
+            .undelivered()
+            .into_iter()
+            .map(|item| item.text.clone().into())
+            .collect();
+        self.question = None;
+        self.put_back_opening();
+        self.take_back_in_flight();
+        self.drop_waiting();
+        moved
+    }
+
+    /// Takes what goes in the next turn and keeps it in `opening` until the worker has it.
+    fn take_opening(&mut self, batch: bool) -> Option<String> {
+        let mut before: Vec<InboxItem> = self.inbox.iter().cloned().collect();
+        let (text, _) = self.take_inbox(batch)?;
+        before.truncate(before.len() - self.inbox.len());
+        self.opening = before;
+        Some(text)
+    }
+
+    fn put_back_opening(&mut self) {
+        let opening = std::mem::take(&mut self.opening);
+        self.put_back(opening);
+    }
+
+    fn opening_delivered(&mut self) {
+        let sent = std::mem::take(&mut self.opening);
+        self.room_unacked
+            .extend(sent.into_iter().filter_map(|item| item.room_message_id));
+    }
+
+    /// Adds to the report what an ended worker still has waiting, and returns it for the planner.
+    fn report_waiting(&mut self) -> Option<String> {
+        if self.inbox.is_empty() {
+            return None;
+        }
+        let per_turn = matches!(self.agent.as_str(), "cursor" | "grok");
+        let next = if !per_turn && self.thread_id.is_some() {
+            STILL_REACHABLE
+        } else {
+            NOT_REACHABLE
+        };
+        let note = undelivered_note(&self.inbox, next);
+        self.report = format!("{}\n\n{note}", self.report).trim().to_string();
+        Some(note)
+    }
+
+    /// Drops what waits on purpose. The room is told too, or a restart would bring it back.
+    fn drop_waiting(&mut self) {
+        self.held_by_limit = false;
+        self.returned = 0;
+        let dropped = self.inbox.drain(..).filter_map(|item| item.room_message_id);
+        self.room_unacked.extend(dropped);
+    }
+
     /// Puts back, in order, what was on its way to a process that is ending.
     fn take_back_in_flight(&mut self) {
         let mut items = std::mem::take(&mut self.hook_pending);
@@ -1629,6 +1740,7 @@ impl Job {
     }
 
     fn teardown(&mut self) {
+        self.stopping = false;
         self.question = None;
         self.hook_token = None;
         self.hook_session = None;
@@ -1725,6 +1837,11 @@ const MESSAGE_WAITING: &str =
     "A message sent to it is waiting and starts when the limit allows it. If Onetho restarts first, it goes with the next message.";
 const NO_MORE_MESSAGES: &str =
     "This worker reached its token limit and will not receive more messages.";
+/// How much of the messages a worker never got its report repeats.
+const UNDELIVERED_LIMIT: usize = 8_000;
+/// Outcome of a worker that Restart stopped. Its messages wait for the one that replaces it.
+const OUTCOME_REPLACED: &str = "replaced";
+const OUTCOME_CANCELLED: &str = "cancelled";
 /// Outcome of a `DELIVERY_BLOCKED` that is a question; an approval carries `blocked`.
 const OUTCOME_QUESTION: &str = "question";
 
@@ -2089,7 +2206,7 @@ fn with_question_tool(mut params: Value) -> Value {
 
 /// The paragraph a worker's first turn carries about asking.
 fn question_brief(agent: &str, sandbox: &str, exe: Option<&Path>, armed: bool) -> Option<String> {
-    if agent == "grok" && sandbox == SANDBOX_READ_ONLY {
+    if matches!(agent, "claude" | "grok") && sandbox == SANDBOX_READ_ONLY {
         return Some(
             "If you cannot continue without a decision that is not yours, end the turn with the question in your final message."
                 .into(),
@@ -2517,13 +2634,23 @@ fn resolve_playbook(
 }
 
 /// What a Claude worker's command line adds to its launcher: the session to resume, if any, and the
-/// model and effort the planner chose.
+/// model and effort the planner chose, with permissions derived from the job's sandbox.
 fn claude_worker_args(
+    sandbox: &str,
     resume_thread: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
 ) -> Vec<String> {
-    let mut args = Vec::new();
+    let mut args = vec!["--permission-mode".to_string()];
+    if sandbox == SANDBOX_READ_ONLY {
+        args.extend([
+            "dontAsk".to_string(),
+            "--tools=Read,Grep,Glob".to_string(),
+            "--allowedTools=Read,Grep,Glob".to_string(),
+        ]);
+    } else {
+        args.push("bypassPermissions".to_string());
+    }
     if let Some(thread_id) = resume_thread {
         args.extend(["--resume".to_string(), thread_id.to_string()]);
     }
@@ -2634,23 +2761,37 @@ fn stage_rpc(
 
 /// Pops the next queued message for a worker and turns it into a fresh turn on its own thread, so
 /// the follow-up keeps everything the worker already read.
-fn next_from_inbox(
-    inner: &mut Inner,
-    job_id: &str,
-) -> Option<(Arc<Mutex<ChildStdin>>, Value, Vec<String>)> {
+fn next_from_inbox(inner: &mut Inner, job_id: &str) -> Option<(Arc<Mutex<ChildStdin>>, Value)> {
     let batch = inner.rooms_linked;
     let job = inner.jobs.get_mut(job_id)?;
     job.stdin.as_ref()?;
     let thread_id = job.thread_id.clone()?;
     let runtime = WorkerRuntime::for_agent(&job.agent).ok()?;
-    let (message, room_ids) = job.take_inbox(batch)?;
-    let (stdin, request) = runtime
-        .stage_turn(inner, job_id, &thread_id, message)
-        .ok()?;
-    if let Some(job) = inner.jobs.get_mut(job_id) {
-        job.room_unacked.extend(room_ids.iter().cloned());
+    let message = job.take_opening(batch)?;
+    let staged = runtime.stage_turn(inner, job_id, &thread_id, message).ok();
+    if staged.is_none() {
+        inner.jobs.get_mut(job_id)?.put_back_opening();
     }
-    Some((stdin, request, room_ids))
+    staged
+}
+
+const STILL_REACHABLE: &str = "They go before your next message to this worker, so do not send them again. Restart on the board also carries them over.";
+const NOT_REACHABLE: &str = "This worker takes no more messages: include them if you delegate the work again. Restart on the board carries them over.";
+
+/// Names the messages a worker that ended leaves behind, and what happens to them now.
+fn undelivered_note(waiting: &VecDeque<InboxItem>, next: &str) -> String {
+    let each = (UNDELIVERED_LIMIT / waiting.len().max(1)).max(200);
+    let texts: Vec<String> = waiting.iter().map(|item| head(&item.text, each)).collect();
+    let cut = if waiting.iter().any(|item| item.text.chars().count() > each) {
+        " Long ones are cut here."
+    } else {
+        ""
+    };
+    format!(
+        "Messages this worker did not get, or did not finish: {}. {next}{cut}\n\n{}",
+        texts.len(),
+        texts.join("\n\n")
+    )
 }
 
 /// Whether `deliver_message` would turn a send down as things stand.
@@ -2883,14 +3024,25 @@ impl Core {
             .and_then(Value::as_array)
             .unwrap_or(&vec![])
         {
-            let Some(job) = Job::from_record(record) else {
+            let Some(mut job) = Job::from_record(record) else {
                 continue;
             };
             let id = job.id.clone();
+            // Said once: after this the record reads `interrupted`.
+            let cut_short = record.get("status").and_then(Value::as_str) != Some(&job.status);
+            let note = if cut_short {
+                job.report_waiting()
+            } else {
+                None
+            };
             inner.job_counter = inner.job_counter.max(trailing_number(&id));
             inner.run_counter = inner.run_counter.max(trailing_number(&job.run_id));
             inner.order.push(id.clone());
-            inner.jobs.insert(id, job);
+            inner.jobs.insert(id.clone(), job);
+            if let Some(note) = note {
+                let outcome = Some(STATUS_INTERRUPTED.to_string());
+                inner.push_delivery(DELIVERY_DONE, &id, outcome, note);
+            }
         }
         for record in value
             .get("planners")
@@ -3203,6 +3355,7 @@ impl Core {
         if job.status != STATUS_RUNNING
             || is_subagent
             || job.awaiting_steer
+            || job.stopping
             || !job.hook_pending.is_empty()
         {
             return Ok(None);
@@ -3335,10 +3488,9 @@ impl Core {
             let job = inner.jobs.get(job_id)?;
             (job.agent.clone(), inner.rooms_linked, job.sandbox.clone())
         };
-        let writable_grok = agent == "grok" && sandbox != SANDBOX_READ_ONLY;
-        // Claude and a writable Grok get a token even with rooms off, so they can ask.
-        // A read-only Grok keeps today's hook token, and only while rooms are on.
-        let wants_token = agent == "claude" || writable_grok || (linked && agent == "grok");
+        // Claude and Grok can ask when writable; read-only workers need a token only for rooms.
+        let wants_token =
+            matches!(agent.as_str(), "claude" | "grok") && (linked || sandbox != SANDBOX_READ_ONLY);
         if !wants_token {
             return None;
         }
@@ -3437,8 +3589,9 @@ impl Core {
             }
             self.notify(&inner);
         }
-        self.room_messages_delivered(job_id, &delivered);
-        if !accepted {
+        if accepted {
+            self.room_messages_delivered(job_id, &delivered);
+        } else {
             self.start_what_waits(job_id);
         }
         true
@@ -3484,18 +3637,14 @@ impl Core {
                 .inbox
                 .iter()
                 .filter_map(|item| item.room_message_id.clone());
-            let handed = job
-                .room_unacked
-                .iter()
-                .chain(&job.room_opening)
-                .cloned()
-                .chain(
-                    job.hook_pending
-                        .iter()
-                        .chain(job.steering.iter().flat_map(|(_, items)| items))
-                        .chain(job.question.iter().flat_map(|question| &question.answer))
-                        .filter_map(|item| item.room_message_id.clone()),
-                );
+            let handed = job.room_unacked.iter().cloned().chain(
+                job.opening
+                    .iter()
+                    .chain(&job.hook_pending)
+                    .chain(job.steering.iter().flat_map(|(_, items)| items))
+                    .chain(job.question.iter().flat_map(|question| &question.answer))
+                    .filter_map(|item| item.room_message_id.clone()),
+            );
             waiting.chain(handed).collect()
         };
         let Some((room_id, mut known)) = guard(&self.inner)
@@ -3531,23 +3680,21 @@ impl Core {
 
     /// Records the delivery before confirming it, so a crash in between never delivers it twice.
     fn room_messages_delivered(&self, job_id: &str, room_ids: &[String]) {
+        // Saved without a room too: the store still lists them as waiting.
+        self.persist();
         if !room_ids.is_empty() {
-            self.persist();
             self.confirm_room_messages(job_id);
         }
     }
 
-    /// Codex was sent its opening turn, so the room messages in it are delivered now.
+    /// The worker was sent its opening turn, so the messages in it are delivered now.
     fn opening_turn_sent(&self, job_id: &str) {
-        let sent = match guard(&self.inner).jobs.get_mut(job_id) {
-            Some(job) => {
-                let sent = std::mem::take(&mut job.room_opening);
-                job.room_unacked.extend(sent.iter().cloned());
-                sent
-            }
-            None => return,
-        };
-        self.room_messages_delivered(job_id, &sent);
+        match guard(&self.inner).jobs.get_mut(job_id) {
+            Some(job) if !job.opening.is_empty() => job.opening_delivered(),
+            _ => return,
+        }
+        self.persist();
+        self.confirm_room_messages(job_id);
     }
 
     /// The worker never got these. They stay in the room and come back with the next restart.
@@ -3716,6 +3863,8 @@ impl Core {
             job.inbox.push_back(message);
             let queued = job.inbox.len();
             self.notify(&inner);
+            drop(inner);
+            self.persist();
             return Ok(json!({ "queued": job_id, "waiting": queued }));
         }
         // A worker whose process is gone still has its thread on disk, so instead of refusing
@@ -3728,6 +3877,9 @@ impl Core {
             job.inbox.push_back(message);
             job.status = STATUS_QUEUED.to_string();
             job.superseded_by = None;
+            // What the last turn left may say this message was waiting, which stops being true.
+            job.reply.clear();
+            job.report.clear();
             inner.enqueue(job_id);
             self.notify(&inner);
             drop(inner);
@@ -3744,14 +3896,28 @@ impl Core {
         let runtime = WorkerRuntime::for_agent(&job.agent)?;
         // Messages a restart brought back go first, in the same turn.
         let batch = inner.rooms_linked;
-        let (message, room_ids) = match inner.jobs.get_mut(job_id) {
-            Some(job) if batch => {
-                job.inbox.push_back(message);
-                job.take_inbox(true).unwrap_or_default()
-            }
-            _ => (message.text, Vec::new()),
+        let Some(job) = inner.jobs.get_mut(job_id) else {
+            return Err(format!("unknown job {job_id}"));
         };
-        let (stdin, request) = runtime.stage_turn(&mut inner, job_id, &thread_id, message)?;
+        let turn = if batch {
+            job.inbox.push_back(message);
+            job.take_opening(true).unwrap_or_default()
+        } else {
+            job.opening = vec![message.clone()];
+            message.text
+        };
+        // The caller hears that the send failed, so its own message, the last one, is not kept.
+        let give_back = |job: &mut Job| {
+            job.opening.pop();
+            job.put_back_opening();
+        };
+        let (stdin, request) = match runtime.stage_turn(&mut inner, job_id, &thread_id, turn) {
+            Ok(staged) => staged,
+            Err(error) => {
+                inner.jobs.get_mut(job_id).map(give_back);
+                return Err(error);
+            }
+        };
         if let Some(job) = inner.jobs.get_mut(job_id) {
             job.status = STATUS_RUNNING.to_string();
             job.superseded_by = None;
@@ -3760,7 +3926,6 @@ impl Core {
             job.reply.clear();
             job.report.clear();
             job.turn += 1;
-            job.room_unacked.extend(room_ids.iter().cloned());
         }
         self.notify(&inner);
         drop(inner);
@@ -3768,12 +3933,11 @@ impl Core {
         // The slot was taken before the write, so a worker that never receives the turn has to
         // give it back rather than hold it until the process dies.
         if let Err(error) = send_rpc(&stdin, &request) {
-            self.room_messages_undelivered(job_id, &room_ids);
+            guard(&self.inner).jobs.get_mut(job_id).map(give_back);
             self.settle(job_id, STATUS_FAILED, "send-failed", &error);
             return Err(error);
         }
-        self.persist();
-        self.confirm_room_messages(job_id);
+        self.opening_turn_sent(job_id);
         Ok(json!({ "sent": job_id }))
     }
 
@@ -4524,7 +4688,6 @@ impl Core {
             effort,
             memory,
             profile,
-            room_ids,
         ) = {
             let mut inner = guard(&self.inner);
             let profile = match inner.jobs.get(job_id) {
@@ -4558,21 +4721,11 @@ impl Core {
             let waiting = if job.thread_id.is_none() {
                 None
             } else {
-                job.take_inbox(batch)
+                job.take_opening(batch)
             };
-            let mut room_ids = Vec::new();
-            job.room_opening.clear();
             let first_turn = with_budget(
                 match waiting {
-                    Some((queued, ids)) => {
-                        if job.agent == "codex" {
-                            job.room_opening = ids;
-                        } else {
-                            job.room_unacked.extend(ids.iter().cloned());
-                            room_ids = ids;
-                        }
-                        queued
-                    }
+                    Some(queued) => queued,
                     None => first_turn_for(&sets, job, profile.instructions.as_deref()),
                 },
                 job.timeout_ms,
@@ -4594,13 +4747,11 @@ impl Core {
                     profile.allow_mcp,
                 ),
                 profile,
-                room_ids,
             );
             started
         };
 
         let Some(launcher) = guard(&self.launchers).get(&agent).cloned() else {
-            self.room_messages_undelivered(job_id, &room_ids);
             self.settle(
                 job_id,
                 STATUS_FAILED,
@@ -4612,7 +4763,6 @@ impl Core {
         let runtime = match WorkerRuntime::for_agent(&agent) {
             Ok(runtime) => runtime,
             Err(error) => {
-                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", &error);
                 return;
             }
@@ -4649,19 +4799,13 @@ impl Core {
         };
         if runtime == WorkerRuntime::Cursor {
             if let Err(error) = self.spawn_cursor_worker(job_id, &launcher.program, &opening) {
-                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", &error);
-            } else {
-                self.room_messages_delivered(job_id, &room_ids);
             }
             return;
         }
         if runtime == WorkerRuntime::Grok {
             if let Err(error) = self.spawn_grok_worker(job_id, &launcher.program, &opening) {
-                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", &error);
-            } else {
-                self.room_messages_delivered(job_id, &room_ids);
             }
             return;
         }
@@ -4686,7 +4830,6 @@ impl Core {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(
                     job_id,
                     STATUS_FAILED,
@@ -4701,7 +4844,6 @@ impl Core {
             Some(stdin) => Arc::new(Mutex::new(stdin)),
             None => {
                 kill_tree(&mut child);
-                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "failed", "worker has no stdin");
                 return;
             }
@@ -4719,9 +4861,9 @@ impl Core {
         }
 
         // A write that fails here means the process is gone; the reader below settles the job.
-        match runtime.open(self, &stdin, &opening) {
-            Ok(()) => self.room_messages_delivered(job_id, &room_ids),
-            Err(_) => self.room_messages_undelivered(job_id, &room_ids),
+        // Codex gets its opening turn later, once its thread is open.
+        if runtime.open(self, &stdin, &opening).is_ok() && runtime != WorkerRuntime::Codex {
+            self.opening_turn_sent(job_id);
         }
 
         self.arm_watchdog(job_id);
@@ -4732,6 +4874,7 @@ impl Core {
             let stdin = Arc::clone(&stdin);
             let own_child = Arc::clone(&child);
             thread::spawn(move || {
+                let mut received_message = false;
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
                     if line.trim().is_empty() {
@@ -4740,6 +4883,7 @@ impl Core {
                     let Ok(message) = serde_json::from_str::<Value>(&line) else {
                         continue;
                     };
+                    received_message = true;
                     core.activity.record(
                         &owned_id,
                         &cwd,
@@ -4758,11 +4902,19 @@ impl Core {
                 if !current {
                     return;
                 }
+                let problem = if runtime == WorkerRuntime::Claude
+                    && sandbox == SANDBOX_READ_ONLY
+                    && !received_message
+                {
+                    "Claude worker failed to start in read-only mode; the Claude Code version may be too old"
+                } else {
+                    "worker connection closed"
+                };
                 core.finish(
                     &owned_id,
                     STATUS_FAILED,
                     Some("failed".into()),
-                    "worker connection closed".into(),
+                    problem.into(),
                     true,
                 );
             });
@@ -5269,6 +5421,8 @@ impl Core {
             self.notify(&inner);
             codex
         };
+        // Saved while the worker has not collected it, or closing the app would lose it.
+        self.persist();
         self.signal.notify_all();
         if let Some((stdin, rpc_id, text)) = codex {
             let reply = json!({
@@ -5287,7 +5441,7 @@ impl Core {
 
     /// The worker has the answer. A room copy can be confirmed now.
     fn question_delivered(&self, job_id: &str, question_id: &str) {
-        let room_id = {
+        {
             let mut inner = guard(&self.inner);
             let Some(job) = inner.jobs.get_mut(job_id) else {
                 return;
@@ -5307,12 +5461,9 @@ impl Core {
                 job.room_unacked.push(room_id.clone());
             }
             self.notify(&inner);
-            room_id.is_some()
-        };
-        if room_id {
-            self.persist();
-            self.confirm_room_messages(job_id);
         }
+        self.persist();
+        self.confirm_room_messages(job_id);
     }
 
     /// The id of the question this job is waiting on.
@@ -5332,21 +5483,24 @@ impl Core {
         token: &str,
         question: Option<&str>,
     ) -> Result<AskStart, String> {
-        let job_id = self
-            .job_for_hook_token(token)
+        let mut inner = guard(&self.inner);
+        let job = inner
+            .jobs
+            .values_mut()
+            .find(|job| job.hook_token.as_deref() == Some(token))
             .ok_or_else(|| "refused".to_string())?;
+        if job.sandbox == SANDBOX_READ_ONLY && matches!(job.agent.as_str(), "claude" | "grok") {
+            return Err("End the turn with the question in your final message.".into());
+        }
         if let Some(text) = question {
+            let job_id = job.id.clone();
+            drop(inner);
             let id = self.open_question(&job_id, text, QuestionChannel::Command)?;
             return Ok(AskStart::Waiting {
                 question_id: id,
                 waiter: 0,
             });
         }
-        let mut inner = guard(&self.inner);
-        let job = inner
-            .jobs
-            .get_mut(&job_id)
-            .ok_or_else(|| QUESTION_NONE.to_string())?;
         let Some(open) = job.question.as_mut() else {
             return Err(QUESTION_NONE.into());
         };
@@ -5673,7 +5827,8 @@ impl Core {
                 inbox: VecDeque::new(),
                 room_id: None,
                 room_unacked: Vec::new(),
-                room_opening: Vec::new(),
+                opening: Vec::new(),
+                stopping: false,
                 hook_token: None,
                 hook_pending: Vec::new(),
                 steering: Vec::new(),
@@ -5745,43 +5900,62 @@ impl Core {
     pub fn cancel_jobs(&self, job_ids: &[String]) -> Vec<String> {
         let mut cancelled = Vec::new();
         for job_id in job_ids.iter().cloned() {
-            let settled = guard(&self.inner)
-                .jobs
-                .get(&job_id)
-                .is_some_and(Job::settled);
-            let staged = {
-                let mut inner = guard(&self.inner);
-                inner
-                    .jobs
-                    .get(&job_id)
-                    .and_then(|job| WorkerRuntime::for_agent(&job.agent).ok())
-                    .and_then(|runtime| runtime.stage_interrupt(&mut inner, &job_id, true))
-            };
-            if let Some((stdin, request)) = staged {
-                let _ = send_rpc(&stdin, &request);
-            }
-            self.finish(
-                &job_id,
-                STATUS_CANCELLED,
-                Some("cancelled".into()),
-                "cancelled by the lead".into(),
-                true,
-            );
-            // `finish` leaves a settled worker as it is, but its waiting messages are cancelled too.
-            // They are confirmed, or a restart would bring them back from the room.
-            if settled {
-                if let Some(job) = guard(&self.inner).jobs.get_mut(&job_id) {
-                    job.held_by_limit = false;
-                    job.returned = 0;
-                    let dropped = job.inbox.drain(..).filter_map(|item| item.room_message_id);
-                    job.room_unacked.extend(dropped);
+            self.stop_worker(&job_id, OUTCOME_CANCELLED, "cancelled by the lead");
+            // `finish` leaves a worker that had ended, or ends right now, as it is, but its waiting
+            // messages are cancelled too. They are confirmed, or a restart would bring them back
+            // from the room. One that a new message has already started again keeps that message.
+            if let Some(job) = guard(&self.inner).jobs.get_mut(&job_id) {
+                if job.settled() {
+                    job.drop_waiting();
                 }
-                self.persist();
-                self.confirm_room_messages(&job_id);
             }
+            self.persist();
+            self.confirm_room_messages(&job_id);
             cancelled.push(job_id);
         }
         cancelled
+    }
+
+    /// Restart stopped the worker and could not make a new one, so its messages wait after all.
+    fn report_not_replaced(&self, job_id: &str) {
+        {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get_mut(job_id).filter(|job| job.settled()) else {
+                return;
+            };
+            let outcome = job.outcome.clone();
+            let Some(note) = job.report_waiting() else {
+                return;
+            };
+            inner.push_delivery(DELIVERY_DONE, job_id, outcome, note);
+            self.notify(&inner);
+        }
+        self.persist();
+        self.signal.notify_all();
+    }
+
+    fn stop_worker(&self, job_id: &str, outcome: &str, text: &str) {
+        let staged = {
+            let mut inner = guard(&self.inner);
+            if let Some(job) = inner.jobs.get_mut(job_id) {
+                job.stopping = !job.settled();
+            }
+            inner
+                .jobs
+                .get(job_id)
+                .and_then(|job| WorkerRuntime::for_agent(&job.agent).ok())
+                .and_then(|runtime| runtime.stage_interrupt(&mut inner, job_id, true))
+        };
+        if let Some((stdin, request)) = staged {
+            let _ = send_rpc(&stdin, &request);
+        }
+        self.finish(
+            job_id,
+            STATUS_CANCELLED,
+            Some(outcome.into()),
+            text.into(),
+            true,
+        );
     }
 
     fn on_codex_message(
@@ -6263,7 +6437,7 @@ impl Core {
             let Some(job) = inner.jobs.get_mut(job_id) else {
                 return;
             };
-            if job.settled() {
+            if job.settled() || (job.stopping && !terminal) {
                 return;
             }
             match &completion {
@@ -6314,7 +6488,13 @@ impl Core {
                     job.put_back(vec![answer]);
                 }
             }
-            job.room_opening.clear();
+            // A turn that ended well had them; one that never started, or failed, did not.
+            if status == STATUS_DONE && !job.opening.is_empty() {
+                job.opening_delivered();
+                owes_room = true;
+            } else {
+                job.put_back_opening();
+            }
             if !text.trim().is_empty() {
                 job.report = text.trim().to_string();
             }
@@ -6362,10 +6542,37 @@ impl Core {
             if job.held_by_limit {
                 notes.push(MESSAGE_WAITING);
             }
+            let per_turn = matches!(job.agent.as_str(), "cursor" | "grok");
+            // Not every interrupted turn is a cancelled worker: a correction interrupts too.
+            if outcome.as_deref() == Some(OUTCOME_CANCELLED) {
+                job.drop_waiting();
+                owes_room = !job.room_unacked.is_empty();
+            }
+            let on_purpose = matches!(status, STATUS_CANCELLED | STATUS_RELEASED);
+            // Nothing starts these by itself any more, so the planner has to hear about them.
+            let stranded =
+                (!on_purpose && !carries_on && !job.held_by_limit && !job.inbox.is_empty()).then(
+                    || {
+                        let reachable = !per_turn && !over_job && job.thread_id.is_some();
+                        let next = if reachable {
+                            STILL_REACHABLE
+                        } else {
+                            NOT_REACHABLE
+                        };
+                        undelivered_note(&job.inbox, next)
+                    },
+                );
+            let mut notes = notes.join(" ");
+            if let Some(stranded) = stranded {
+                if !notes.is_empty() {
+                    notes.push_str("\n\n");
+                }
+                notes.push_str(&stranded);
+            }
             if !notes.is_empty() {
                 let body = text.trim();
                 let gap = if body.is_empty() { "" } else { "\n\n" };
-                text = format!("{body}{gap}{}", notes.join(" "));
+                text = format!("{body}{gap}{notes}");
                 job.report.clone_from(&text);
             }
             let announce_end = announce || stopped_correction;
@@ -6376,12 +6583,6 @@ impl Core {
                 && !hold_follow_up;
             if continue_shell {
                 job.status = STATUS_QUEUED.to_string();
-            } else if matches!(job.agent.as_str(), "cursor" | "grok") && status != STATUS_DONE {
-                // Dropped messages are confirmed too, or a restart would bring them back.
-                job.returned = 0;
-                let dropped = job.inbox.drain(..).filter_map(|item| item.room_message_id);
-                job.room_unacked.extend(dropped);
-                owes_room = !job.room_unacked.is_empty();
             }
             if terminal {
                 cursor_shell = inner.cursor_runs.remove(job_id);
@@ -6444,16 +6645,15 @@ impl Core {
                 }
             }
         }
-        if let Some((stdin, request, room_ids)) = staged {
+        if let Some((stdin, request)) = staged {
             if announce {
                 self.arm_watchdog(job_id);
             }
             if let Err(error) = send_rpc(&stdin, &request) {
-                self.room_messages_undelivered(job_id, &room_ids);
                 self.settle(job_id, STATUS_FAILED, "send-failed", &error);
                 return;
             }
-            self.room_messages_delivered(job_id, &room_ids);
+            self.opening_turn_sent(job_id);
         }
         if day_full {
             self.arm_day_wait();
@@ -6614,6 +6814,12 @@ fn profile_of(roles: &[Role], job: &Job) -> Result<WorkerProfile, String> {
     let Some(role) = role_for(roles, &used.name, used.orchestrator.as_deref()) else {
         return Ok(WorkerProfile::default());
     };
+    // The job retains its original sandbox even when its role is edited between turns.
+    if job.agent == "claude" && job.sandbox == SANDBOX_READ_ONLY {
+        if let Some(problem) = claude_read_only_profile_problem(role) {
+            return Err(problem);
+        }
+    }
     match role_profile_problem(role) {
         Some(problem) => Err(problem),
         None => Ok(role.profile()),
@@ -6906,6 +7112,70 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_claude_role_allows_only_reading_scope_and_instructions() {
+        for arg in [
+            "--settings",
+            "--settings=x",
+            "--tools",
+            "--allowedTools",
+            "--allowed-tools",
+            "--mcp-config",
+            "--agents",
+            "--plugin-dir",
+            "-x",
+            "loose value",
+        ] {
+            let mut role = role_from(json!({
+                "name": "r", "agent": "claude", "readOnly": true, "extraArgs": [arg]
+            }));
+            let error = role_profile_problem(&role).expect("read-only argument refused");
+            assert!(
+                error.contains("read-only Claude") && error.contains(arg),
+                "{error}"
+            );
+            role.read_only = false;
+            assert!(role_profile_problem(&role).is_none());
+        }
+        let mcp = role_from(json!({
+            "name": "r", "agent": "claude", "readOnly": true, "allowMcp": true
+        }));
+        assert!(role_profile_problem(&mcp)
+            .expect("MCP refused")
+            .contains("MCP"));
+        for (valid, args) in [
+            (true, json!([])),
+            (true, json!(["--add-dir", "a"])),
+            (true, json!(["--add-dir", "a", "b"])),
+            (true, json!(["--add-dir=a"])),
+            (true, json!(["--append-system-prompt", "value"])),
+            (true, json!(["--append-system-prompt=value"])),
+            (true, json!(["--add-dir=-a", "--append-system-prompt=-value"])),
+            (true, json!(["--add-dir", "a", "b", "--append-system-prompt", "value", "--add-dir=c"])),
+            (false, json!(["--add-dir"])),
+            (false, json!(["--append-system-prompt"])),
+            (false, json!(["--add-dir="])),
+            (false, json!(["--append-system-prompt="])),
+            (false, json!(["--add-dir", ""])),
+            (false, json!(["--append-system-prompt", ""])),
+            (false, json!(["--add-dir", "-a"])),
+            (false, json!(["--append-system-prompt", "-value"])),
+            (false, json!(["--add-dir", "--append-system-prompt", "value"])),
+            (false, json!(["--append-system-prompt", "--add-dir", "a"])),
+            (false, json!(["--append-system-prompt", "value", "extra"])),
+            (false, json!(["--append-system-prompt=value", "extra"])),
+            (false, json!(["--add-dir=a", "b"])),
+            (false, json!(["--add-dir", "a", "b", "--tools"])),
+            (false, json!(["--append-system-prompt", "value", "--tools"])),
+            (false, json!(["--add-dir", "a", "--append-system-prompt"])),
+        ] {
+            let role = role_from(json!({
+                "name": "r", "agent": "claude", "readOnly": true, "extraArgs": args
+            }));
+            assert_eq!(role_profile_problem(&role).is_none(), valid, "{args}");
+        }
+    }
+
+    #[test]
     fn a_role_with_a_colliding_flag_is_refused_before_any_job_exists() {
         let core = Core::default();
         with_roles(
@@ -6958,6 +7228,59 @@ mod tests {
             restored.profile.map(|profile| profile.name).as_deref(),
             Some("rev")
         );
+    }
+
+    #[test]
+    fn a_claude_read_only_command_keeps_its_tool_restrictions_on_each_launch() {
+        let launcher = Launcher::claude_headless(PathBuf::from("claude"));
+        let (memory_args, memory_env) = ai_memory_worker_launch("claude", None, "job", false);
+        for sandbox in ["workspace-write", SANDBOX_READ_ONLY] {
+            for resume_thread in [None, Some("session-1")] {
+                let opening = WorkerOpening {
+                    cwd: ".",
+                    prompt: "review",
+                    resume_thread,
+                    approval_policy: "never",
+                    sandbox,
+                    web_search: false,
+                    model: None,
+                    effort: None,
+                    extra_args: &[],
+                    env: &[],
+                    allow_mcp: false,
+                    memory_args: &memory_args,
+                    memory_env: &memory_env,
+                };
+                let command = worker_command(&launcher, WorkerRuntime::Claude, &opening);
+                let mut expected = vec![
+                    "-p",
+                    "--input-format",
+                    "stream-json",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                    "--permission-mode",
+                ];
+                if sandbox == SANDBOX_READ_ONLY {
+                    expected.extend([
+                        "dontAsk",
+                        "--tools=Read,Grep,Glob",
+                        "--allowedTools=Read,Grep,Glob",
+                    ]);
+                } else {
+                    expected.push("bypassPermissions");
+                }
+                if let Some(thread) = resume_thread {
+                    expected.extend(["--resume", thread]);
+                }
+                expected.extend(["--disallowedTools", "mcp__*"]);
+                let actual = command
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[test]
@@ -7322,7 +7645,7 @@ pub fn tools() -> Value {
                     "agent": {
                         "type": "string",
                         "enum": ["codex", "claude", "cursor", "grok"],
-                        "description": "Which CLI runs the worker. Defaults to codex. Cursor and Grok support queued follow-ups via oc_send (no mid-run steer) and require an explicit readOnly boolean (or a role that sets it). Writable Cursor/Grok is only allowed through a role with readOnly: false — never by omitting readOnly. A Claude worker runs without an approval channel (bypasses permissions) and does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
+                        "description": "Which CLI runs the worker. Defaults to codex. Cursor and Grok support queued follow-ups via oc_send (no mid-run steer) and require an explicit readOnly boolean (or a role that sets it). Writable Cursor/Grok is only allowed through a role with readOnly: false — never by omitting readOnly. A Claude worker runs without an approval channel and uses bypassPermissions only when writable. It does not yet report a live diff. Each vendor meters a different set of windows - Codex a 5 hour and a weekly one, Claude those two plus a separate weekly budget for Opus - so how much room one has left says nothing about the other. Do not reason about that from here: every response these tools return carries a fitness block with the current reading and names the side with room in headroom. Read it and prefer that side when one is running out."
                     },
                     "cwd": { "type": "string", "description": "Working directory. Defaults to your own terminal's folder; pass it when Alethe does not know that folder." },
                     "rules": {
@@ -7362,7 +7685,7 @@ pub fn tools() -> Value {
                     },
                     "readOnly": {
                         "type": "boolean",
-                        "description": "Start the worker read-only. Codex uses a read-only sandbox; Cursor uses Ask mode; Grok uses permission-mode plan. Cursor and Grok require this field (or a role that sets it). Writable Cursor/Grok needs a role with readOnly: false. Cannot be combined with askForApproval, and not available for Claude workers."
+                        "description": "Start the worker read-only. Codex uses a read-only sandbox; Claude allows only Read, Grep and Glob (no commands or MCP); Cursor uses Ask mode; Grok uses permission-mode plan. Cursor and Grok require this field (or a role that sets it). Writable Cursor/Grok needs a role with readOnly: false. Cannot be combined with askForApproval."
                     },
                     "timeoutSeconds": {
                         "type": "number",
@@ -7710,7 +8033,8 @@ fn restart_arguments(job: &Job) -> Map<String, Value> {
 }
 
 /// The board's Restart: runs a worker's request again as a new worker under the same planner,
-/// stopping the old one first while it is still active.
+/// stopping the old one first while it is still active. Messages the old one did not get move to the
+/// new one, after its task. If no new one can be made, they stay with the old for another try.
 pub fn restart_job(core: &Core, job_id: &str) -> Result<Value, String> {
     let (arguments, planner, active, playbook) = {
         let inner = guard(&core.inner);
@@ -7728,11 +8052,21 @@ pub fn restart_job(core: &Core, job_id: &str) -> Result<Value, String> {
     };
     core.refuse_if_day_blocked()?;
     if active {
-        let mut cancel = Map::new();
-        cancel.insert("jobIds".into(), json!([job_id]));
-        call_tool(core, "oc_cancel", &cancel, None)?;
+        core.stop_worker(job_id, OUTCOME_REPLACED, "stopped to start again");
     }
-    let restarted = call_tool(core, "oc_delegate", &arguments, planner.as_deref())?;
+    let restarted = call_tool_for(
+        core,
+        "oc_delegate",
+        &arguments,
+        planner.as_deref(),
+        Some(job_id),
+    )
+    .inspect_err(|_| {
+        if active {
+            core.report_not_replaced(job_id);
+        }
+    })?;
+    core.confirm_room_messages(job_id);
     // The rerun repeats the resolved agent, model and effort, so it keeps the phase it ran for.
     if let Some(tag) = playbook {
         core.tag_playbook(&restarted, tag);
@@ -7749,6 +8083,17 @@ pub fn call_tool(
     arguments: &Map<String, Value>,
     planner: Option<&str>,
 ) -> Result<Value, String> {
+    call_tool_for(core, name, arguments, planner, None)
+}
+
+/// `replaces` is the job whose undelivered messages move to the one an `oc_delegate` creates.
+fn call_tool_for(
+    core: &Core,
+    name: &str,
+    arguments: &Map<String, Value>,
+    planner: Option<&str>,
+    replaces: Option<&str>,
+) -> Result<Value, String> {
     // Older planners can still call their cached tool names after an upgrade.
     let alias = name.strip_prefix("alethe_").map(|suffix| format!("oc_{suffix}"));
     let name = alias.as_deref().unwrap_or(name);
@@ -7760,7 +8105,7 @@ pub fn call_tool(
             "{field} is set in Preferences; a tool call cannot pass it"
         ));
     }
-    let mut value = dispatch_tool(core, name, arguments, planner)?;
+    let mut value = dispatch_tool_with(core, name, arguments, planner, replaces)?;
     let (Some(block), Some(map)) = (core.fitness_block(), value.as_object_mut()) else {
         return Ok(value);
     };
@@ -7827,11 +8172,22 @@ fn delegate_cwd(
     }
 }
 
+#[cfg(test)]
 fn dispatch_tool(
     core: &Core,
     name: &str,
     arguments: &Map<String, Value>,
     planner: Option<&str>,
+) -> Result<Value, String> {
+    dispatch_tool_with(core, name, arguments, planner, None)
+}
+
+fn dispatch_tool_with(
+    core: &Core,
+    name: &str,
+    arguments: &Map<String, Value>,
+    planner: Option<&str>,
+    mut replaces: Option<&str>,
 ) -> Result<Value, String> {
     match name {
         "oc_delegate" => {
@@ -7910,8 +8266,6 @@ fn dispatch_tool(
                 .filter(|value| !value.is_empty())
                 .unwrap_or("codex")
                 .to_string();
-            // The headless Claude launch bypasses permissions. Dropping readOnly silently would
-            // hand a worker meant to only read the right to write.
             let runtime = WorkerRuntime::for_agent(&agent)?;
             let caps = runtime.capabilities();
             if ask && !caps.ask_for_approval {
@@ -8144,6 +8498,14 @@ fn dispatch_tool(
                             earlier.superseded_by = Some(id.clone());
                         }
                     }
+                    // Under the same lock, and in the same save, as the new job: never in both, never
+                    // in neither. A job a message has just started again keeps its own.
+                    let inbox = replaces
+                        .take()
+                        .and_then(|old| inner.jobs.get_mut(old))
+                        .filter(|old| old.settled())
+                        .map(Job::hand_over)
+                        .unwrap_or_default();
                     inner.jobs.insert(
                         id.clone(),
                         Job {
@@ -8188,10 +8550,11 @@ fn dispatch_tool(
                             pending: None,
                             child: None,
                             stdin: None,
-                            inbox: VecDeque::new(),
+                            inbox,
                             room_id: None,
                             room_unacked: Vec::new(),
-                            room_opening: Vec::new(),
+                            opening: Vec::new(),
+                            stopping: false,
                             hook_token: None,
                             hook_pending: Vec::new(),
                             steering: Vec::new(),
@@ -8678,7 +9041,8 @@ mod restart_tests {
             inbox: VecDeque::new(),
             room_id: None,
             room_unacked: Vec::new(),
-            room_opening: Vec::new(),
+            opening: Vec::new(),
+            stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
             steering: Vec::new(),
@@ -8844,7 +9208,7 @@ mod restart_tests {
 
     use super::{
         claude_worker_args, codex_models, disable_plugins, guard, thread_resume_params,
-        thread_start_params, Core, OrchestrationSettings,
+        thread_start_params, Core, OrchestrationSettings, SANDBOX_READ_ONLY,
     };
     use serde_json::json;
 
@@ -8977,8 +9341,15 @@ mod restart_tests {
     #[test]
     fn a_claude_worker_is_launched_on_the_delegated_model() {
         assert_eq!(
-            claude_worker_args(Some("session-1"), Some("claude-sonnet-5-5"), Some("high")),
+            claude_worker_args(
+                "workspace-write",
+                Some("session-1"),
+                Some("claude-sonnet-5-5"),
+                Some("high")
+            ),
             [
+                "--permission-mode",
+                "bypassPermissions",
                 "--resume",
                 "session-1",
                 "--model",
@@ -8987,7 +9358,39 @@ mod restart_tests {
                 "high"
             ]
         );
-        assert!(claude_worker_args(None, None, None).is_empty());
+        assert_eq!(
+            claude_worker_args("workspace-write", None, None, None),
+            ["--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            claude_worker_args(SANDBOX_READ_ONLY, None, None, None),
+            [
+                "--permission-mode",
+                "dontAsk",
+                "--tools=Read,Grep,Glob",
+                "--allowedTools=Read,Grep,Glob"
+            ]
+        );
+        assert_eq!(
+            claude_worker_args(
+                SANDBOX_READ_ONLY,
+                Some("session-1"),
+                Some("claude-sonnet-5-5"),
+                Some("high")
+            ),
+            [
+                "--permission-mode",
+                "dontAsk",
+                "--tools=Read,Grep,Glob",
+                "--allowedTools=Read,Grep,Glob",
+                "--resume",
+                "session-1",
+                "--model",
+                "claude-sonnet-5-5",
+                "--effort",
+                "high"
+            ]
+        );
     }
 
     fn routing_core(settings: Value) -> Core {
@@ -9810,7 +10213,7 @@ mod lifecycle_tests {
                 "resume": true,
                 "steer": true,
                 "answer": false,
-                "readOnly": false,
+                "readOnly": true,
                 "askForApproval": false,
                 "isolate": true,
             })
@@ -9853,7 +10256,7 @@ mod lifecycle_tests {
         let caps = claude.snapshot()["capabilities"].clone();
         assert_eq!(caps["send"], json!(true));
         assert_eq!(caps["steer"], json!(true));
-        assert_eq!(caps["readOnly"], json!(false));
+        assert_eq!(caps["readOnly"], json!(true));
 
         let codex = Job {
             agent: "codex".into(),
@@ -9903,11 +10306,15 @@ mod lifecycle_tests {
                 "tasks": ["review"],
                 "agent": "claude",
                 "readOnly": true,
+                "askForApproval": true,
             })),
             None,
         )
-        .expect_err("claude cannot be read-only");
-        assert_eq!(error, "readOnly is not supported for claude jobs", "{error}");
+        .expect_err("claude cannot ask");
+        assert_eq!(
+            error, "askForApproval is not supported for claude jobs",
+            "{error}"
+        );
 
         let core = core_with(vec![Job {
             id: "job-cursor".into(),
@@ -10174,7 +10581,8 @@ mod lifecycle_tests {
             .as_str()
             .expect("text");
         assert_eq!(text, "first\n\nsecond\n\nthird");
-        assert_eq!(staged.2.len(), 3);
+        assert_eq!(inner.jobs["job-01"].opening.len(), 3);
+        drop(inner);
         kill_tree(&mut child);
         let _ = child.wait();
     }
@@ -10196,7 +10604,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn inbox_clear_acks_room_messages() {
+    fn cancelling_a_per_turn_worker_confirms_what_it_drops() {
         let rooms = Arc::new(FakeRooms {
             publish_ok: Mutex::new(true),
             ..FakeRooms::default()
@@ -10211,13 +10619,7 @@ mod lifecycle_tests {
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
         core.set_worker_rooms(rooms.clone());
-        core.finish(
-            "job-01",
-            STATUS_FAILED,
-            Some("failed".into()),
-            "boom".into(),
-            true,
-        );
+        core.cancel_jobs(&["job-01".into()]);
         wait_until("the dropped message is confirmed", || {
             !guard(&rooms.acked).is_empty()
         });
@@ -10405,7 +10807,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn next_from_inbox_records_unacked_before_any_ack() {
+    fn a_staged_message_stays_saved_until_it_is_written() {
         let rooms = Arc::new(FakeRooms {
             publish_ok: Mutex::new(true),
             ..FakeRooms::default()
@@ -10423,19 +10825,16 @@ mod lifecycle_tests {
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
         core.set_worker_rooms(rooms.clone());
-        let staged = {
+        {
             let mut inner = guard(&core.inner);
-            next_from_inbox(&mut inner, "job-01").expect("staged")
-        };
-        assert_eq!(staged.2, vec!["msg-d1".to_string()]);
-        assert_eq!(
-            guard(&core.inner).jobs["job-01"].room_unacked,
-            vec!["msg-d1".to_string()]
-        );
-        assert!(
-            guard(&rooms.acked).is_empty(),
-            "ack must wait until the write succeeds"
-        );
+            next_from_inbox(&mut inner, "job-01").expect("staged");
+            let job = &inner.jobs["job-01"];
+            assert_eq!(job.saved_inbox()[0]["roomMessageId"], json!("msg-d1"));
+            assert!(job.room_unacked.is_empty());
+        }
+        core.opening_turn_sent("job-01");
+        assert!(guard(&core.inner).jobs["job-01"].saved_inbox().is_empty());
+        wait_until("confirmed", || guard(&rooms.acked).len() == 1);
         kill_tree(&mut child);
         let _ = child.wait();
     }
@@ -10588,7 +10987,10 @@ mod lifecycle_tests {
             stdin: Some(Arc::clone(stdin)),
             thread_id: Some("thread-1".into()),
             room_id: Some("room-1".into()),
-            room_opening: vec!["msg-1".into()],
+            opening: vec![InboxItem {
+                text: "kept".into(),
+                room_message_id: Some("msg-1".into()),
+            }],
             ..job("job-01", "p", STATUS_RUNNING)
         }])
     }
@@ -10600,7 +11002,7 @@ mod lifecycle_tests {
         let opened = json!({ "id": 2, "result": { "thread": { "id": "thread-1" } } });
         core.on_codex_message("job-01", &stdin, "hello", &opened);
         wait_until("confirmed", || guard(&rooms.acked).len() == 1);
-        assert!(guard(&core.inner).jobs["job-01"].room_opening.is_empty());
+        assert!(guard(&core.inner).jobs["job-01"].opening.is_empty());
         kill_tree(&mut child);
         let _ = child.wait();
     }
@@ -11084,6 +11486,422 @@ mod lifecycle_tests {
         assert_eq!(waiting_texts(&core), ["steer me"]);
         kill_tree(&mut child);
         let _ = child.wait();
+    }
+
+    fn last_delivery(core: &Core) -> String {
+        let inner = guard(&core.inner);
+        inner.deliveries.back().expect("a delivery").text.clone()
+    }
+
+    fn replacement_of(core: &Core, job_id: &str) -> String {
+        let restarted = restart_job(core, job_id).expect("restarted");
+        let id = restarted["jobs"][0]["id"].as_str().expect("an id");
+        id.to_string()
+    }
+
+    #[test]
+    fn a_message_to_a_queued_worker_reaches_its_replacement_after_reopening() {
+        for with_rooms in [false, true] {
+            let dir = std::env::temp_dir().join(format!("onetho-170-{}", nanoid::nanoid!(8)));
+            let store = dir.join("orchestrator.json");
+            let queued = Job {
+                agent: "grok".into(),
+                sandbox: SANDBOX_READ_ONLY.into(),
+                effort: None,
+                web_search: false,
+                ..job("job-01", "p", STATUS_QUEUED)
+            };
+            let rooms = Arc::new(FakeRooms {
+                publish_ok: Mutex::new(true),
+                ..FakeRooms::default()
+            });
+            let core = core_with(vec![queued]);
+            if with_rooms {
+                core.set_worker_rooms(rooms.clone());
+            }
+            guard(&core.inner).max_concurrent = 0;
+            core.set_store(store.clone());
+            core.send_message("job-01", "do this too".into())
+                .expect("queued");
+
+            let reopened = core_with(Vec::new());
+            reopened.set_store(store.clone());
+            reopened.restore();
+            // Restoring sets at least one slot; none keeps the replacement from starting.
+            guard(&reopened.inner).max_concurrent = 0;
+            let told = last_delivery(&reopened);
+            assert!(told.contains(NOT_REACHABLE), "{told}");
+            assert!(told.ends_with("do this too"), "{told}");
+            if with_rooms {
+                reopened.set_worker_rooms(rooms.clone());
+                reopened.restore_worker_rooms();
+            }
+            assert_eq!(
+                guard(&reopened.inner).jobs["job-01"].status,
+                STATUS_INTERRUPTED
+            );
+            assert_eq!(waiting_texts(&reopened), ["do this too"]);
+
+            let new = replacement_of(&reopened, "job-01");
+            assert_eq!(waiting_texts_of(&reopened, &new), ["do this too"]);
+            assert!(waiting_texts(&reopened).is_empty());
+            assert_eq!(guard(&reopened.inner).jobs[&new].status, STATUS_QUEUED);
+            if with_rooms {
+                // Reading the room again and the Restart may both confirm it; that is idempotent.
+                wait_until("confirmed", || !guard(&rooms.acked).is_empty());
+                assert!(guard(&rooms.acked).iter().all(|(_, id)| id == "msg-1"));
+            }
+
+            let again = core_with(Vec::new());
+            again.set_store(store);
+            again.restore();
+            assert_eq!(waiting_texts_of(&again, &new), ["do this too"]);
+            assert!(waiting_texts(&again).is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_failed_per_turn_worker_reports_the_message_it_never_got() {
+        for agent in ["grok", "cursor"] {
+            let (core, rooms) = linked_rooms(vec![Job {
+                agent: agent.into(),
+                sandbox: SANDBOX_READ_ONLY.into(),
+                effort: None,
+                web_search: false,
+                room_id: Some("room-1".into()),
+                inbox: VecDeque::from([InboxItem {
+                    text: "do this too".into(),
+                    room_message_id: Some("msg-1".into()),
+                }]),
+                ..limited(0, STATUS_RUNNING)
+            }]);
+            guard(&core.inner).max_concurrent = 0;
+            core.finish(
+                "job-01",
+                STATUS_FAILED,
+                Some("failed".into()),
+                "no quota".into(),
+                true,
+            );
+            let told = last_delivery(&core);
+            assert!(told.starts_with("no quota"), "{told}");
+            assert!(told.contains(NOT_REACHABLE), "{told}");
+            assert!(told.ends_with("do this too"), "{told}");
+            assert_eq!(guard(&core.inner).jobs["job-01"].report, told);
+            assert!(core.send_message("job-01", "more".into()).is_err());
+            assert_eq!(waiting_texts(&core), ["do this too"]);
+
+            let new = replacement_of(&core, "job-01");
+            assert_eq!(waiting_texts_of(&core, &new), ["do this too"]);
+            assert!(waiting_texts(&core).is_empty());
+            wait_until("confirmed", || {
+                guard(&rooms.acked).contains(&("room-1".to_string(), "msg-1".to_string()))
+            });
+        }
+    }
+
+    #[test]
+    fn a_worker_that_cannot_start_gives_its_messages_back() {
+        for (agent, next) in [("grok", NOT_REACHABLE), ("codex", STILL_REACHABLE)] {
+            let core = core_with(vec![Job {
+                agent: agent.into(),
+                inbox: VecDeque::from(["first".to_string().into(), "second".to_string().into()]),
+                ..limited(0, STATUS_QUEUED)
+            }]);
+            guard(&core.launchers).clear();
+            core.spawn_worker("job-01");
+            assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_FAILED);
+            assert_eq!(waiting_texts(&core), ["first", "second"]);
+            let told = last_delivery(&core);
+            assert!(told.contains(next), "{told}");
+            assert!(told.ends_with("first\n\nsecond"), "{told}");
+        }
+    }
+
+    #[test]
+    fn a_worker_stopped_on_purpose_reports_and_carries_no_message() {
+        for agent in ["grok", "codex"] {
+            let core = core_with(vec![Job {
+                agent: agent.into(),
+                sandbox: SANDBOX_READ_ONLY.into(),
+                effort: None,
+                web_search: false,
+                inbox: waiting_message(),
+                ..limited(0, STATUS_RUNNING)
+            }]);
+            guard(&core.inner).max_concurrent = 0;
+            core.cancel_jobs(&["job-01".into()]);
+            let report = guard(&core.inner).jobs["job-01"].report.clone();
+            assert!(!report.contains("do this instead"), "{report}");
+            assert!(waiting_texts(&core).is_empty(), "{agent}");
+            let new = replacement_of(&core, "job-01");
+            assert!(waiting_texts_of(&core, &new).is_empty());
+        }
+    }
+
+    #[test]
+    fn restarting_a_busy_worker_carries_what_it_never_got_in_order() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            opening: vec!["opening".to_string().into()],
+            hook_pending: vec!["in a hook".to_string().into()],
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        let new = replacement_of(&core, "job-01");
+        assert_eq!(
+            waiting_texts_of(&core, &new),
+            ["opening", "in a hook", "do this instead"]
+        );
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_CANCELLED);
+        assert!(waiting_texts(&core).is_empty());
+    }
+
+    #[test]
+    fn a_restart_that_fails_keeps_the_message_for_another_try() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            role: Some("gone".into()),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        restart_job(&core, "job-01").expect_err("no such role");
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_CANCELLED);
+        assert_eq!(waiting_texts(&core), ["do this instead"]);
+        let told = last_delivery(&core);
+        assert!(told.ends_with("do this instead"), "{told}");
+        let report = guard(&core.inner).jobs["job-01"].report.clone();
+        assert!(report.starts_with("stopped to start again"), "{report}");
+        assert!(report.ends_with(&told), "{report}");
+
+        guard(&core.inner).jobs.get_mut("job-01").expect("job").role = None;
+        let new = replacement_of(&core, "job-01");
+        assert_eq!(waiting_texts_of(&core, &new), ["do this instead"]);
+        assert!(waiting_texts(&core).is_empty());
+    }
+
+    #[test]
+    fn a_restart_never_saves_a_message_in_both_jobs_or_in_neither() {
+        let dir = std::env::temp_dir().join(format!("onetho-170-{}", nanoid::nanoid!(8)));
+        let store = dir.join("orchestrator.json");
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        core.set_store(store.clone());
+        core.persist();
+        let copies = || {
+            let saved = std::fs::read(&store).ok()?;
+            let saved: Value = serde_json::from_slice(&saved).ok()?;
+            Some(saved["jobs"].to_string().matches("do this instead").count())
+        };
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let seen = thread::scope(|scope| {
+            let watcher = scope.spawn(|| {
+                let mut seen = Vec::new();
+                while !done.load(Ordering::SeqCst) {
+                    seen.extend(copies());
+                }
+                seen
+            });
+            replacement_of(&core, "job-01");
+            done.store(true, Ordering::SeqCst);
+            watcher.join().expect("watched")
+        });
+        assert!(!seen.is_empty(), "the store was never read");
+        assert!(seen.iter().all(|count| *count == 1), "{seen:?}");
+        assert_eq!(copies(), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answer_nobody_collected_is_saved_and_goes_with_a_restart() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            question: Some(WorkerQuestion {
+                id: "q-1".into(),
+                text: "which one?".into(),
+                channel: QuestionChannel::Command,
+                asked_at_ms: now_ms(),
+                answer: Some("the second".to_string().into()),
+                seen: true,
+                waiter: 0,
+            }),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        let saved = guard(&core.inner).jobs["job-01"].saved_inbox();
+        assert_eq!(saved[0]["text"], json!("the second"));
+        let new = replacement_of(&core, "job-01");
+        assert_eq!(
+            waiting_texts_of(&core, &new),
+            ["the second", "do this instead"]
+        );
+    }
+
+    #[test]
+    fn a_follow_up_that_cannot_be_written_is_reported_and_kept() {
+        let (mut child, stdin) = holding_stdin();
+        kill_tree(&mut child);
+        let _ = child.wait();
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            stdin: Some(stdin),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_FAILED);
+        assert_eq!(waiting_texts(&core), ["do this instead"]);
+        let told = last_delivery(&core);
+        assert!(told.ends_with("do this instead"), "{told}");
+    }
+
+    #[test]
+    fn a_message_sent_while_a_worker_is_being_cancelled_is_kept() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        // The store is written after the worker is stopped and before `cancel_jobs` goes on.
+        let writing = guard(&core.store_write_lock);
+        let dir = std::env::temp_dir().join(format!("onetho-170-{}", nanoid::nanoid!(8)));
+        core.set_store(dir.join("orchestrator.json"));
+        thread::scope(|scope| {
+            let cancelling = scope.spawn(|| core.cancel_jobs(&["job-01".into()]));
+            wait_until("stopped", || {
+                guard(&core.inner).jobs["job-01"].status == STATUS_CANCELLED
+            });
+            let sending = scope.spawn(|| core.send_message("job-01", "start again".into()));
+            wait_until("started again", || {
+                guard(&core.inner).jobs["job-01"].status == STATUS_QUEUED
+            });
+            drop(writing);
+            cancelling.join().expect("cancelled");
+            sending.join().expect("no panic").expect("sent");
+        });
+        assert_eq!(waiting_texts(&core), ["start again"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn starting_a_worker_again_clears_the_note_about_what_waited() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_INTERRUPTED)
+        }]);
+        {
+            let mut inner = guard(&core.inner);
+            inner.max_concurrent = 0;
+            let job = inner.jobs.get_mut("job-01").expect("job");
+            job.report_waiting().expect("a note");
+            assert!(!job.report.is_empty());
+        }
+        core.send_message("job-01", "go on".into()).expect("sent");
+        assert_eq!(waiting_texts(&core), ["do this instead", "go on"]);
+        assert!(guard(&core.inner).jobs["job-01"].report.is_empty());
+    }
+
+    #[test]
+    fn the_answer_to_an_interrupt_neither_drops_nor_sends_what_waits() {
+        let interrupted = json!({
+            "method": "turn/completed",
+            "params": { "turn": { "status": "interrupted" } }
+        });
+        for stopping in [true, false] {
+            let (mut child, stdin) = holding_stdin();
+            let core = core_with(vec![Job {
+                agent: "codex".into(),
+                thread_id: Some("thread-1".into()),
+                stdin: Some(Arc::clone(&stdin)),
+                inbox: waiting_message(),
+                stopping,
+                ..limited(0, STATUS_RUNNING)
+            }]);
+            guard(&core.inner).max_concurrent = 0;
+            core.on_codex_message("job-01", &stdin, "", &interrupted);
+            assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_RUNNING);
+            if stopping {
+                // The stop comes next and decides what happens to the message.
+                assert_eq!(waiting_texts(&core), ["do this instead"]);
+                let new = replacement_of(&core, "job-01");
+                assert_eq!(waiting_texts_of(&core, &new), ["do this instead"]);
+                assert!(!guard(&core.inner).jobs["job-01"].stopping);
+            } else {
+                assert!(waiting_texts(&core).is_empty(), "it went out");
+                assert_eq!(guard(&core.inner).jobs["job-01"].turn, 1);
+            }
+            kill_tree(&mut child);
+            let _ = child.wait();
+        }
+    }
+
+    #[test]
+    fn an_answer_is_written_to_the_store_before_the_worker_collects_it() {
+        let dir = std::env::temp_dir().join(format!("onetho-170-{}", nanoid::nanoid!(8)));
+        let store = dir.join("orchestrator.json");
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            question: Some(WorkerQuestion {
+                id: "q-1".into(),
+                text: "which one?".into(),
+                channel: QuestionChannel::Command,
+                asked_at_ms: now_ms(),
+                answer: None,
+                seen: true,
+                waiter: 0,
+            }),
+            ..limited(0, STATUS_BLOCKED)
+        }]);
+        core.set_store(store.clone());
+        core.reply_question("job-01", "q-1", "the second")
+            .expect("answered");
+        let reopened = core_with(Vec::new());
+        reopened.set_store(store);
+        reopened.restore();
+        assert_eq!(waiting_texts(&reopened), ["the second"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_per_turn_worker_has_a_message_only_when_its_turn_ends_well() {
+        for (status, left) in [(STATUS_FAILED, 1), (STATUS_DONE, 0)] {
+            for agent in ["grok", "cursor"] {
+                let core = core_with(vec![Job {
+                    agent: agent.into(),
+                    opening: waiting_message().into(),
+                    ..limited(0, STATUS_RUNNING)
+                }]);
+                assert_eq!(guard(&core.inner).jobs["job-01"].saved_inbox().len(), 1);
+                core.finish("job-01", status, None, "the end".into(), true);
+                let inner = guard(&core.inner);
+                assert_eq!(inner.jobs["job-01"].saved_inbox().len(), left, "{agent}");
+                assert!(inner.jobs["job-01"].opening.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn the_report_names_every_message_even_when_it_cuts_them() {
+        let waiting = VecDeque::from([
+            "a".repeat(UNDELIVERED_LIMIT).into(),
+            "the short one".to_string().into(),
+        ]);
+        let note = undelivered_note(&waiting, NOT_REACHABLE);
+        assert!(note.contains("cut here"), "{note}");
+        assert!(note.ends_with("the short one"), "{note}");
     }
 
     #[test]
@@ -11761,6 +12579,42 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn read_only_room_tokens_deliver_messages_but_cannot_ask() {
+        for agent in ["claude", "grok"] {
+            let (core, _) = hooked(vec![Job {
+                sandbox: SANDBOX_READ_ONLY.into(),
+                ..running(agent)
+            }]);
+            let hook = core.arm_worker_hook("job-01", &[]).expect("room token");
+            core.note_hook_session(&hook.token, "thread-1").unwrap();
+            core.send_message("job-01", "check the docs".into()).unwrap();
+            for question in [Some("which folder?"), None] {
+                let error = core.begin_worker_ask(&hook.token, question).err().unwrap();
+                assert!(error.contains("final message"), "{agent}: {error}");
+            }
+            let snapshot = core.snapshot();
+            assert_eq!(snapshot["jobs"][0]["status"], STATUS_RUNNING);
+            assert!(core.question_waiting("job-01").is_none());
+            let message = core
+                .collect_for_hook(&hook.token, Some("thread-1"), false)
+                .unwrap();
+            assert_eq!(message.as_deref(), Some("check the docs"));
+            core.hook_delivered(&hook.token);
+            guard(&core.inner).jobs.get_mut("job-01").unwrap().teardown();
+        }
+    }
+
+    #[test]
+    fn a_writable_claude_can_ask_with_rooms_on() {
+        let (core, _) = hooked(vec![running("claude")]);
+        let hook = core.arm_worker_hook("job-01", &[]).expect("room token");
+        let started = core.begin_worker_ask(&hook.token, Some("which folder?"));
+        assert!(matches!(started, Ok(AskStart::Waiting { .. })));
+        assert_eq!(core.snapshot()["jobs"][0]["status"], STATUS_BLOCKED);
+        guard(&core.inner).jobs.get_mut("job-01").unwrap().teardown();
+    }
+
+    #[test]
     fn the_last_worker_ask_gets_the_answer() {
         let core = core_with(vec![Job {
             hook_token: Some("token".into()),
@@ -12078,6 +12932,11 @@ mod lifecycle_tests {
                 agent: "cursor".into(),
                 ..running("cursor")
             },
+            Job {
+                id: "job-05".into(),
+                sandbox: SANDBOX_READ_ONLY.into(),
+                ..running("claude")
+            },
         ]);
         core.set_worker_hooks(Some(9), Some(PathBuf::from("C:/onetho/alethe.exe")), None);
         let claude = core.arm_worker_hook("job-01", &[]).expect("claude");
@@ -12086,6 +12945,8 @@ mod lifecycle_tests {
         assert!(grok.settings.is_none());
         assert!(core.arm_worker_hook("job-03", &[]).is_none());
         assert!(core.arm_worker_hook("job-04", &[]).is_none());
+        assert!(core.arm_worker_hook("job-05", &[]).is_none());
+        assert!(guard(&core.inner).jobs["job-05"].hook_token.is_none());
         let role = core
             .arm_worker_hook("job-01", &["--settings".into(), "role.json".into()])
             .expect("role");
@@ -12107,12 +12968,30 @@ mod lifecycle_tests {
         assert!(!read_only.contains("worker-ask"));
         assert!(question_brief("cursor", "workspace-write", None, false).is_none());
 
-        let (linked, _) = linked_rooms(vec![running("claude")]);
-        linked.set_worker_hooks(Some(9), Some(PathBuf::from("C:/onetho/alethe.exe")), None);
-        let armed = linked.arm_worker_hook("job-01", &[]).expect("rooms on");
-        assert!(armed.settings.is_some());
-        if let Some(path) = armed.settings {
-            let _ = std::fs::remove_file(path);
+        for armed in [false, true] {
+            assert_eq!(
+                question_brief(
+                    "claude",
+                    SANDBOX_READ_ONLY,
+                    Some(Path::new("C:/onetho/alethe.exe")),
+                    armed
+                ),
+                Some(read_only.clone())
+            );
+        }
+
+        for sandbox in ["workspace-write", SANDBOX_READ_ONLY] {
+            let (linked, _) = linked_rooms(vec![Job {
+                sandbox: sandbox.into(),
+                ..running("claude")
+            }]);
+            linked.set_worker_hooks(Some(9), Some(PathBuf::from("C:/onetho/alethe.exe")), None);
+            let armed = linked.arm_worker_hook("job-01", &[]).expect("rooms on");
+            assert!(armed.settings.is_some());
+            assert!(guard(&linked.inner).jobs["job-01"].hook_token.is_some());
+            if let Some(path) = armed.settings {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
