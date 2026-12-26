@@ -1856,6 +1856,14 @@ export const ptBR: Record<MessageKey, string> = {
     'O cartão de uso do Grok mostra seu plano e quanto dele você usou, e todos os provedores mostram carregamento e erros da mesma forma.',
   'whatsNew.fork.v010.note46':
     'Os terminais do Codex e do Grok com um papel do OpenAgentLink agora carregam as ferramentas dele no Windows.',
+  'whatsNew.fork.v010.note47':
+    'O Onetho pode baixar e instalar atualizações assinadas das próprias versões no Windows. Instalar uma fecha os terminais e agentes abertos nele.',
+  'whatsNew.fork.v010.note48':
+    'Os papéis do Claude podem ser somente leitura: esses workers leem e pesquisam arquivos, e não podem escrever, executar comandos nem usar a web.',
+  'whatsNew.fork.v010.note49':
+    'As sessões do Claude abertas fora do Onetho podem usar a orquestração dele. Ative em Editar projeto → Agentes; vale para todo o repositório Git.',
+  'whatsNew.fork.v010.note50':
+    'As mensagens à espera de um worker não se perdem mais quando o Onetho fecha. Reiniciar leva-as para o novo worker, e um worker que falha as mostra no relatório.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',

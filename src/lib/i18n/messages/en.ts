@@ -1817,6 +1817,14 @@ export const en = {
     'The Grok usage card shows your plan and how much of it you used, and every provider shows loading and errors the same way.',
   'whatsNew.fork.v010.note46':
     'Codex and Grok terminals with an OpenAgentLink role now load its tools on Windows.',
+  'whatsNew.fork.v010.note47':
+    'Onetho can download and install signed updates from its own releases on Windows. Installing one closes the terminals and agents running inside it.',
+  'whatsNew.fork.v010.note48':
+    'Claude roles can be read-only: those workers read and search files, and cannot write, run commands or use the web.',
+  'whatsNew.fork.v010.note49':
+    'Claude sessions opened outside Onetho can use its orchestration. Turn it on per project in Edit project → Agents; it covers the whole Git repository.',
+  'whatsNew.fork.v010.note50':
+    'Messages waiting for a worker are no longer lost when Onetho closes. Restart takes them to the new worker, and a worker that fails reports them.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',

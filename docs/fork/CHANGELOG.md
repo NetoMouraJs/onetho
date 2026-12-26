@@ -8,27 +8,7 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
-### Added
-
-- Enable orchestration for Claude sessions opened outside Onetho in Edit project (for Git
-  projects, the entire repository and its worktrees). Their jobs appear under distinct session
-  names on the project's board, and the connection recovers when Onetho restarts. Orchestration
-  must be enabled in Preferences
-  ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
-- Claude roles can run read-only workers that read and search files without writing, running
-  commands (including git and tests), launching subagents, using the web or accessing MCP. Older
-  versions discard read-only Claude roles when loading orchestration settings
-  ([#151](https://github.com/NetoMouraJs/onetho/issues/151)).
-- Onetho can download and install signed Windows updates from its own GitHub releases.
-
-### Fixed
-
-- A message sent to a worker that is still waiting is no longer lost when Onetho closes: Restart takes
-  it to the new worker. When a worker fails with messages waiting, its report includes them.
-  Cancelling a worker discards what it had waiting, whichever agent it runs
-  ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).
-
-## [0.1.0] - 2026-12-23
+## [0.1.0] - 2026-12-26
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
 
@@ -154,6 +134,16 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   saves the profile configuration. The Features row links to that page and warns
   while the option is on and setup is not ready
   ([#130](https://github.com/NetoMouraJs/onetho/issues/130)).
+- Enable orchestration for Claude sessions opened outside Onetho in Edit project (for Git
+  projects, the entire repository and its worktrees). Their jobs appear under distinct session
+  names on the project's board, and the connection recovers when Onetho restarts. Orchestration
+  must be enabled in Preferences
+  ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
+- Claude roles can run read-only workers that read and search files without writing, running
+  commands (including git and tests), launching subagents, using the web or accessing MCP. Older
+  versions discard read-only Claude roles when loading orchestration settings
+  ([#151](https://github.com/NetoMouraJs/onetho/issues/151)).
+- Onetho can download and install signed Windows updates from its own GitHub releases.
 
 ### Changed
 
@@ -278,3 +268,7 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   ([#128](https://github.com/NetoMouraJs/onetho/issues/128)). Onetho now asks the Grok CLI
   (`grok usage --json`), which reads it with its own sign-in, and only falls back to reading the
   usage service itself when the CLI cannot answer.
+- A message sent to a worker that is still waiting is no longer lost when Onetho closes: Restart takes
+  it to the new worker. When a worker fails with messages waiting, its report includes them.
+  Cancelling a worker discards what it had waiting, whichever agent it runs
+  ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).

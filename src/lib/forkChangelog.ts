@@ -16,7 +16,7 @@ export type ForkRelease = ChangelogRelease & {
 export const FORK_RELEASES: ForkRelease[] = [
   {
     version: '0.1.0',
-    date: '2026-12-23',
+    date: '2026-12-26',
     upstream: { version: '1.7.7', commit: '836e8f5' },
     noteKeys: [
       'whatsNew.fork.v010.note1',
@@ -65,6 +65,10 @@ export const FORK_RELEASES: ForkRelease[] = [
       'whatsNew.fork.v010.note44',
       'whatsNew.fork.v010.note45',
       'whatsNew.fork.v010.note46',
+      'whatsNew.fork.v010.note47',
+      'whatsNew.fork.v010.note48',
+      'whatsNew.fork.v010.note49',
+      'whatsNew.fork.v010.note50',
     ],
   },
 ]
