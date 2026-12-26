@@ -26,6 +26,11 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   it to the new worker. When a worker fails with messages waiting, its report includes them.
   Cancelling a worker discards what it had waiting, whichever agent it runs
   ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).
+- A correction to a Claude worker that has finished starts it again instead of waiting in silence. Two
+  corrections in a row arrive together and in order, one that could not be sent is not kept, and none
+  is lost when Onetho closes. A message Claude drops, because it was interrupted at once or its
+  conversation no longer exists, goes with the correction or back to the queue
+  ([#188](https://github.com/NetoMouraJs/onetho/issues/188)).
 
 ## [0.1.0] - 2026-12-23
 

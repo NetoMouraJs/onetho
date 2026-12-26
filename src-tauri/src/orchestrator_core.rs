@@ -1104,6 +1104,9 @@ pub enum AskWait {
 struct InboxItem {
     text: String,
     room_message_id: Option<String>,
+    /// The order of a correction from `oc_steer`, or 0. Corrections go before what waits, in the
+    /// same turn.
+    correction: u32,
 }
 
 impl From<String> for InboxItem {
@@ -1111,6 +1114,7 @@ impl From<String> for InboxItem {
         Self {
             text,
             room_message_id: None,
+            correction: 0,
         }
     }
 }
@@ -1183,6 +1187,10 @@ struct Job {
     opening: Vec<InboxItem>,
     /// Being cancelled or replaced. The worker's own answer to the interrupt changes nothing: it
     /// must not start a waiting message before the stop is recorded.
+    /// The task as it was sent to Claude, until it answers: it can drop it like any message.
+    first_turn: Option<String>,
+    /// Claude has a turn staged and not written yet. An interrupt now would find it idle.
+    turn_to_write: bool,
     stopping: bool,
     /// Hook token for this worker process, valid until `teardown`. Memory only: never written to
     /// the job record.
@@ -1401,7 +1409,13 @@ impl Job {
     fn saved_inbox(&self) -> Vec<Value> {
         self.undelivered()
             .into_iter()
-            .map(|item| json!({ "text": item.text, "roomMessageId": item.room_message_id }))
+            .map(|item| {
+                json!({
+                    "text": item.text,
+                    "roomMessageId": item.room_message_id,
+                    "correction": item.correction,
+                })
+            })
             .collect()
     }
 
@@ -1536,6 +1550,11 @@ impl Job {
                                     .get("roomMessageId")
                                     .and_then(Value::as_str)
                                     .map(ToOwned::to_owned),
+                                correction: item
+                                    .get("correction")
+                                    .and_then(Value::as_u64)
+                                    .and_then(|order| u32::try_from(order).ok())
+                                    .unwrap_or_default(),
                             })
                         })
                         .collect()
@@ -1553,6 +1572,8 @@ impl Job {
                 })
                 .unwrap_or_default(),
             opening: Vec::new(),
+            first_turn: None,
+            turn_to_write: false,
             stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
@@ -1609,12 +1630,16 @@ impl Job {
         self.holds_slot() || self.status == STATUS_QUEUED
     }
 
-    /// What the worker gets next, with the room ids it carries. `batch` joins everything waiting.
+    /// What the worker gets next, with the room ids it carries. `batch` joins everything waiting;
+    /// without it, only what comes up to the last correction goes together.
     fn take_inbox(&mut self, batch: bool) -> Option<(String, Vec<String>)> {
         let first = self.next_waiting()?;
         let mut text = first.text;
         let mut ids: Vec<String> = first.room_message_id.into_iter().collect();
-        while let Some(next) = batch.then(|| self.next_waiting()).flatten() {
+        while batch || self.inbox.iter().any(|item| item.correction > 0) {
+            let Some(next) = self.next_waiting() else {
+                break;
+            };
             text.push_str("\n\n");
             text.push_str(&next.text);
             ids.extend(next.room_message_id);
@@ -1649,15 +1674,28 @@ impl Job {
 
     /// Returns messages the worker did not take to where they were: ahead of anything sent since.
     fn put_back(&mut self, items: Vec<InboxItem>) {
-        for item in items {
-            let at = self.returned.min(self.inbox.len());
-            self.inbox.insert(at, item);
-            self.returned = at + 1;
+        insert_back(&mut self.inbox, &mut self.returned, items);
+    }
+
+    /// Queues a correction after the earlier ones and ahead of everything else.
+    fn add_correction(&mut self, text: String) {
+        let known = self.inbox.iter().chain(&self.opening);
+        let order = known.chain(&self.hook_pending).map(|item| item.correction);
+        let correction = order.max().unwrap_or_default() + 1;
+        let last = self.inbox.iter().rposition(|item| item.correction > 0);
+        let at = last.map_or(0, |last| last + 1);
+        if at < self.returned {
+            self.returned += 1;
         }
+        let item = InboxItem {
+            correction,
+            ..text.into()
+        };
+        self.inbox.insert(at, item);
     }
 
     /// What the worker does not have yet, in the order it would get it, on its way or waiting.
-    fn undelivered(&self) -> Vec<&InboxItem> {
+    fn undelivered(&self) -> VecDeque<InboxItem> {
         let answer = self
             .question
             .iter()
@@ -1667,9 +1705,9 @@ impl Job {
             .chain(&self.opening)
             .chain(&self.hook_pending)
             .chain(self.steering.iter().flat_map(|(_, items)| items));
-        let mut waiting: Vec<&InboxItem> = self.inbox.iter().collect();
-        let at = self.returned.min(waiting.len());
-        waiting.splice(at..at, on_the_way);
+        let mut waiting = self.inbox.clone();
+        let mut returned = self.returned;
+        insert_back(&mut waiting, &mut returned, on_the_way.cloned().collect());
         waiting
     }
 
@@ -1679,7 +1717,10 @@ impl Job {
         let moved: VecDeque<InboxItem> = self
             .undelivered()
             .into_iter()
-            .map(|item| item.text.clone().into())
+            .map(|item| InboxItem {
+                room_message_id: None,
+                ..item
+            })
             .collect();
         self.question = None;
         self.put_back_opening();
@@ -1694,7 +1735,10 @@ impl Job {
         let (text, _) = self.take_inbox(batch)?;
         before.truncate(before.len() - self.inbox.len());
         self.opening = before;
-        Some(text)
+        Some(match &self.first_turn {
+            Some(task) => format!("{task}\n\n{text}"),
+            None => text,
+        })
     }
 
     fn put_back_opening(&mut self) {
@@ -1741,6 +1785,9 @@ impl Job {
 
     fn teardown(&mut self) {
         self.stopping = false;
+        self.awaiting_steer = false;
+        self.first_turn = None;
+        self.turn_to_write = false;
         self.question = None;
         self.hook_token = None;
         self.hook_session = None;
@@ -2727,8 +2774,29 @@ fn ai_memory_session_label(run_label: Option<&str>, job_id: &str) -> String {
     }
 }
 
+/// Puts messages back after the ones already `returned`, and corrections in their own order.
+fn insert_back(inbox: &mut VecDeque<InboxItem>, returned: &mut usize, items: Vec<InboxItem>) {
+    for item in items {
+        *returned = (*returned).min(inbox.len());
+        let order = item.correction;
+        let among = (order > 0).then(|| {
+            let newer = inbox.iter().position(|other| other.correction > order);
+            let older = |other: &InboxItem| (1..order).contains(&other.correction);
+            newer.or_else(|| inbox.iter().rposition(older).map(|at| at + 1))
+        });
+        let at = among.flatten().unwrap_or(*returned);
+        if at <= *returned {
+            *returned += 1;
+        }
+        inbox.insert(at, item);
+    }
+}
+
 fn send_rpc(stdin: &Arc<Mutex<ChildStdin>>, value: &Value) -> Result<(), String> {
-    let mut stdin = guard(stdin);
+    write_rpc(&mut guard(stdin), value)
+}
+
+fn write_rpc(stdin: &mut ChildStdin, value: &Value) -> Result<(), String> {
     serde_json::to_writer(&mut *stdin, value).map_err(|error| error.to_string())?;
     stdin.write_all(b"\n").map_err(|error| error.to_string())?;
     stdin.flush().map_err(|error| error.to_string())
@@ -2774,6 +2842,8 @@ fn next_from_inbox(inner: &mut Inner, job_id: &str) -> Option<(Arc<Mutex<ChildSt
     }
     staged
 }
+
+const TURN_WRITE_WAIT: Duration = Duration::from_secs(5);
 
 const STILL_REACHABLE: &str = "They go before your next message to this worker, so do not send them again. Restart on the board also carries them over.";
 const NOT_REACHABLE: &str = "This worker takes no more messages: include them if you delegate the work again. Restart on the board carries them over.";
@@ -3669,6 +3739,7 @@ impl Core {
                     job.inbox.push_front(InboxItem {
                         text: item.text,
                         room_message_id: Some(item.id),
+                        correction: 0,
                     });
                 }
             }
@@ -3687,14 +3758,74 @@ impl Core {
         }
     }
 
-    /// The worker was sent its opening turn, so the messages in it are delivered now.
+    /// The worker was sent a turn. Claude can still drop what it was sent, when it is interrupted
+    /// at once or the conversation is gone, so its messages wait for its first answer.
     fn opening_turn_sent(&self, job_id: &str) {
-        match guard(&self.inner).jobs.get_mut(job_id) {
-            Some(job) if !job.opening.is_empty() => job.opening_delivered(),
-            _ => return,
+        let claude = guard(&self.inner).jobs.get_mut(job_id).is_some_and(|job| {
+            job.turn_to_write = false;
+            job.agent == "claude"
+        });
+        if claude {
+            self.persist();
+        } else {
+            self.turn_started(job_id);
+        }
+    }
+
+    /// The worker has the messages of the turn it was sent.
+    fn turn_started(&self, job_id: &str) {
+        {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get_mut(job_id) else {
+                return;
+            };
+            job.first_turn = None;
+            if job.opening.is_empty() {
+                return;
+            }
+            job.opening_delivered();
         }
         self.persist();
         self.confirm_room_messages(job_id);
+    }
+
+    /// Waits for a turn that is on its way to the worker, so an interrupt finds it running.
+    fn wait_for_turn(&self, job_id: &str) -> Result<(), String> {
+        let deadline = Instant::now() + TURN_WRITE_WAIT;
+        let on_its_way = || {
+            let inner = guard(&self.inner);
+            inner.jobs.get(job_id).is_some_and(|job| job.turn_to_write)
+        };
+        while on_its_way() {
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "job {job_id} has not taken its last message yet; try again"
+                ));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    /// The interrupt could not be written and the caller hears so, so its correction must not run
+    /// later as well.
+    fn steer_not_sent(&self, job_id: &str, message: &str) {
+        {
+            let mut inner = guard(&self.inner);
+            let Some(job) = inner.jobs.get_mut(job_id) else {
+                return;
+            };
+            job.awaiting_steer = false;
+            // The turn that ended meanwhile may have taken it, and cannot be written either.
+            let refused = |item: &InboxItem| item.correction > 0 && item.text == message;
+            if let Some(at) = job.inbox.iter().rposition(refused) {
+                job.inbox.remove(at);
+            } else if let Some(at) = job.opening.iter().rposition(refused) {
+                job.opening.remove(at);
+            }
+            self.notify(&inner);
+        }
+        self.persist();
     }
 
     /// The worker never got these. They stay in the room and come back with the next restart.
@@ -3798,6 +3929,7 @@ impl Core {
         let item = InboxItem {
             text: message,
             room_message_id: Some(stored.message_id.clone()),
+            correction: 0,
         };
         match self.answer_or_deliver(job_id, question, item) {
             Ok(mut sent) => {
@@ -4723,6 +4855,7 @@ impl Core {
             } else {
                 job.take_opening(batch)
             };
+            let opens = waiting.is_none() && job.agent == "claude";
             let first_turn = with_budget(
                 match waiting {
                     Some(queued) => queued,
@@ -4730,6 +4863,7 @@ impl Core {
                 },
                 job.timeout_ms,
             );
+            job.first_turn = opens.then(|| first_turn.clone());
             let started = (
                 job.agent.clone(),
                 job.cwd.clone(),
@@ -4856,6 +4990,7 @@ impl Core {
             if let Some(job) = inner.jobs.get_mut(job_id) {
                 job.child = Some(Arc::clone(&child));
                 job.stdin = Some(Arc::clone(&stdin));
+                job.turn_to_write = runtime == WorkerRuntime::Claude;
             }
             self.notify(&inner);
         }
@@ -4884,6 +5019,16 @@ impl Core {
                         continue;
                     };
                     received_message = true;
+                    // The job may already run in a new process: what this one still says is not its.
+                    let replaced = guard(&core.inner).jobs.get(&owned_id).is_some_and(|job| {
+                        match &job.child {
+                            Some(live) => !Arc::ptr_eq(live, &own_child),
+                            None => job.busy(),
+                        }
+                    });
+                    if replaced {
+                        return;
+                    }
                     core.activity.record(
                         &owned_id,
                         &cwd,
@@ -5828,6 +5973,8 @@ impl Core {
                 room_id: None,
                 room_unacked: Vec::new(),
                 opening: Vec::new(),
+                first_turn: None,
+                turn_to_write: false,
                 stopping: false,
                 hook_token: None,
                 hook_pending: Vec::new(),
@@ -6223,6 +6370,9 @@ impl Core {
                 _ => {}
             },
             "assistant" => {
+                if message.get("parent_tool_use_id").is_none_or(Value::is_null) {
+                    self.turn_started(job_id);
+                }
                 let rise = {
                     let mut inner = guard(&self.inner);
                     inner
@@ -6263,6 +6413,13 @@ impl Core {
                     .get("is_error")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                // Claude did not keep the messages of a turn it counts as none, although it says
+                // `init` for it. They go back to the queue.
+                let dropped =
+                    is_error && message.get("num_turns").and_then(Value::as_u64) == Some(0);
+                if !dropped {
+                    self.turn_started(job_id);
+                }
                 let result_text = message
                     .get("result")
                     .and_then(Value::as_str)
@@ -6326,7 +6483,20 @@ impl Core {
                         }
                     }
                 }
-                let summary = if result_text.is_empty() {
+                let errors = message
+                    .as_object()
+                    .filter(|_| dropped)
+                    .map(|message| string_list(message, "errors").join(" "))
+                    .unwrap_or_default();
+                let conversation_gone = errors.contains("No conversation found");
+                if conversation_gone {
+                    if let Some(job) = guard(&self.inner).jobs.get_mut(job_id) {
+                        job.thread_id = None;
+                    }
+                }
+                let summary = if result_text.is_empty() && !errors.is_empty() {
+                    errors
+                } else if result_text.is_empty() {
                     let inner = guard(&self.inner);
                     inner
                         .jobs
@@ -6336,14 +6506,12 @@ impl Core {
                 } else {
                     result_text
                 };
-                let steering = {
-                    let mut inner = guard(&self.inner);
-                    inner
+                // Cleared with the turn it starts, so nothing else comes in between.
+                let steering = !conversation_gone
+                    && guard(&self.inner)
                         .jobs
-                        .get_mut(job_id)
-                        .map(|job| std::mem::take(&mut job.awaiting_steer))
-                        .unwrap_or(false)
-                };
+                        .get(job_id)
+                        .is_some_and(|job| job.awaiting_steer);
                 if steering {
                     self.finish_turn(
                         job_id,
@@ -6364,7 +6532,8 @@ impl Core {
                         "succeeded".into()
                     }),
                     summary,
-                    false,
+                    // The same process would fail the same way.
+                    dropped,
                 );
             }
             _ => {}
@@ -6437,9 +6606,12 @@ impl Core {
             let Some(job) = inner.jobs.get_mut(job_id) else {
                 return;
             };
-            if job.settled() || (job.stopping && !terminal) {
+            // Whoever is stopping the worker ends it, whatever its turn says meanwhile.
+            let stops = terminal && status == STATUS_CANCELLED;
+            if job.settled() || (job.stopping && !stops) {
                 return;
             }
+            job.awaiting_steer = false;
             match &completion {
                 Some(OneProcessCompletion::Cursor(CursorCompletion {
                     turn: Some(result), ..
@@ -7772,7 +7944,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_steer",
-            "description": "Correct a worker while its turn is still running, without killing it or losing its context. Use this instead of cancelling when the worker is heading the wrong way. A job that has reached its token limit refuses this until the person raises the limit.",
+            "description": "Correct a worker while its turn is still running, without killing it or losing its context. Use this instead of cancelling when the worker is heading the wrong way. A Claude worker that has finished starts again on the same thread with the correction. A job that has reached its token limit refuses this until the person raises the limit.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -8549,6 +8721,8 @@ fn dispatch_tool_with(
                             room_id: None,
                             room_unacked: Vec::new(),
                             opening: Vec::new(),
+                            first_turn: None,
+                            turn_to_write: false,
                             stopping: false,
                             hook_token: None,
                             hook_pending: Vec::new(),
@@ -8771,7 +8945,25 @@ fn dispatch_tool_with(
             if core.question_waiting(&job_id).is_some() {
                 return core.send_from_planner(planner, &job_id, message);
             }
+            core.wait_for_turn(&job_id)?;
+            // Held until an interrupt is written: the turn that follows it must not be written first
+            // and be the one it stops. Always taken before the orchestrator lock.
+            let stdin = guard(&core.inner)
+                .jobs
+                .get(&job_id)
+                .filter(|job| job.agent == "claude")
+                .and_then(|job| job.stdin.clone());
+            let mut writing = stdin.as_ref().map(|stdin| guard(stdin));
             let mut inner = guard(&core.inner);
+            // Its process started or ended in between, or another turn is about to be written.
+            let live = inner.jobs.get(&job_id).filter(|job| job.agent == "claude");
+            let turn_to_write = live.is_some_and(|job| job.turn_to_write);
+            let live = live.and_then(|job| job.stdin.as_ref()).map(Arc::as_ptr);
+            if turn_to_write || live != stdin.as_ref().map(Arc::as_ptr) {
+                drop(inner);
+                drop(writing);
+                return dispatch_tool_with(core, name, arguments, planner, replaces);
+            }
             let rooms_linked = inner.rooms_linked;
             let (over, idle, agent) = {
                 let job = inner
@@ -8810,27 +9002,43 @@ fn dispatch_tool_with(
                     .jobs
                     .get_mut(&job_id)
                     .ok_or_else(|| format!("unknown job {job_id}"))?;
-                job.inbox.push_front(message.into());
+                job.add_correction(message);
                 core.notify(&inner);
+                drop(inner);
+                core.persist();
                 return Ok(json!({ "steered": job_id, "delivery": "next tool use" }));
+            }
+            // No turn to correct: it is the next one, or it says why it cannot start.
+            if agent == "claude" && job.status != STATUS_RUNNING {
+                drop(inner);
+                drop(writing);
+                return core.send_from_planner(planner, &job_id, message);
             }
             job.require_capability("steer", |caps| caps.steer)?;
             let runtime = WorkerRuntime::for_agent(&job.agent)?;
-            let steer = runtime.stage_steer(&mut inner, &job_id, message)?;
-            if matches!(&steer, WorkerSteer::Queued(_) | WorkerSteer::Interrupt(_)) {
+            let steer = runtime.stage_steer(&mut inner, &job_id, message.clone())?;
+            let waits = !matches!(&steer, WorkerSteer::Direct(..));
+            if waits {
                 core.notify(&inner);
             }
             drop(inner);
+            if let (WorkerSteer::Interrupt((_, request)), Some(stdin)) = (&steer, &mut writing) {
+                if let Err(error) = write_rpc(stdin, request) {
+                    core.steer_not_sent(&job_id, &message);
+                    return Err(error);
+                }
+            }
+            drop(writing);
+            if waits {
+                core.persist();
+            }
             match steer {
                 WorkerSteer::Queued(waiting) => Ok(json!({
                     "queued": job_id,
                     "waiting": waiting,
-                    "note": "worker is not running a turn; the steer starts as its next one"
+                    "note": "the worker is still starting; the correction follows its first turn"
                 })),
-                WorkerSteer::Interrupt((stdin, request)) => {
-                    send_rpc(&stdin, &request)?;
-                    Ok(json!({ "steered": job_id }))
-                }
+                WorkerSteer::Joined | WorkerSteer::Interrupt(_) => Ok(json!({ "steered": job_id })),
                 WorkerSteer::Direct((stdin, request), turn_id) => {
                     send_rpc(&stdin, &request)?;
                     Ok(json!({ "steered": job_id, "turnId": turn_id }))
@@ -9037,6 +9245,8 @@ mod restart_tests {
             room_id: None,
             room_unacked: Vec::new(),
             opening: Vec::new(),
+            first_turn: None,
+            turn_to_write: false,
             stopping: false,
             hook_token: None,
             hook_pending: Vec::new(),
@@ -9808,6 +10018,18 @@ mod lifecycle_tests {
             .expect("a process to hold");
         let stdin = child.stdin.take().expect("stdin");
         (child, Arc::new(Mutex::new(stdin)))
+    }
+
+    /// The input of a process that is gone. One started by another test at the same moment can hold
+    /// the pipe open for a while, so this waits until a write fails.
+    fn broken_stdin() -> Arc<Mutex<ChildStdin>> {
+        let (mut child, stdin) = holding_stdin();
+        kill_tree(&mut child);
+        let _ = child.wait();
+        wait_until("the pipe to break", || {
+            guard(&stdin).write_all(b"\n").is_err()
+        });
+        stdin
     }
 
     fn args(value: Value) -> Map<String, Value> {
@@ -10610,6 +10832,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "bye".into(),
                 room_message_id: Some("msg-9".into()),
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
@@ -10722,6 +10945,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "local".into(),
                 room_message_id: Some("msg-known".into()),
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_DONE)
         }]);
@@ -10816,6 +11040,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "deliver me".into(),
                 room_message_id: Some("msg-d1".into()),
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
@@ -10942,6 +11167,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "waiting".into(),
                 room_message_id: Some("msg-2".into()),
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         };
@@ -10967,6 +11193,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "queued".into(),
                 room_message_id: Some("msg-1".into()),
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
@@ -10985,6 +11212,7 @@ mod lifecycle_tests {
             opening: vec![InboxItem {
                 text: "kept".into(),
                 room_message_id: Some("msg-1".into()),
+                correction: 0,
             }],
             ..job("job-01", "p", STATUS_RUNNING)
         }])
@@ -11063,6 +11291,7 @@ mod lifecycle_tests {
                 inbox: VecDeque::from([InboxItem {
                     text: "for a".into(),
                     room_message_id: None,
+                    correction: 0,
                 }]),
                 ..job("job-01", "p", STATUS_RUNNING)
             },
@@ -11072,6 +11301,7 @@ mod lifecycle_tests {
                 inbox: VecDeque::from([InboxItem {
                     text: "for b".into(),
                     room_message_id: None,
+                    correction: 0,
                 }]),
                 ..job("job-02", "p", STATUS_RUNNING)
             },
@@ -11153,14 +11383,17 @@ mod lifecycle_tests {
                 InboxItem {
                     text: "a".repeat(10),
                     room_message_id: None,
+                    correction: 0,
                 },
                 InboxItem {
                     text: "b".repeat(7_990),
                     room_message_id: None,
+                    correction: 0,
                 },
                 InboxItem {
                     text: "later".into(),
                     room_message_id: None,
+                    correction: 0,
                 },
             ]),
             ..job("job-01", "p", STATUS_RUNNING)
@@ -11178,6 +11411,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "x".repeat(8_001),
                 room_message_id: None,
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
@@ -11197,10 +11431,12 @@ mod lifecycle_tests {
                 InboxItem {
                     text: "first".into(),
                     room_message_id: None,
+                    correction: 0,
                 },
                 InboxItem {
                     text: "second".into(),
                     room_message_id: None,
+                    correction: 0,
                 },
             ]),
             ..job("job-01", "p", STATUS_RUNNING)
@@ -11221,6 +11457,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "keep me".into(),
                 room_message_id: Some("msg-1".into()),
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
@@ -11241,6 +11478,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "main only".into(),
                 room_message_id: None,
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
@@ -11263,6 +11501,7 @@ mod lifecycle_tests {
         VecDeque::from([InboxItem {
             text: "do this instead".into(),
             room_message_id: None,
+            correction: 0,
         }])
     }
 
@@ -11568,6 +11807,7 @@ mod lifecycle_tests {
                 inbox: VecDeque::from([InboxItem {
                     text: "do this too".into(),
                     room_message_id: Some("msg-1".into()),
+                    correction: 0,
                 }]),
                 ..limited(0, STATUS_RUNNING)
             }]);
@@ -11699,10 +11939,14 @@ mod lifecycle_tests {
         let seen = thread::scope(|scope| {
             let watcher = scope.spawn(|| {
                 let mut seen = Vec::new();
-                while !done.load(Ordering::SeqCst) {
+                loop {
+                    // Read before looking, so there is one reading even on a busy machine.
+                    let last = done.load(Ordering::SeqCst);
                     seen.extend(copies());
+                    if last {
+                        return seen;
+                    }
                 }
-                seen
             });
             replacement_of(&core, "job-01");
             done.store(true, Ordering::SeqCst);
@@ -11742,9 +11986,7 @@ mod lifecycle_tests {
 
     #[test]
     fn a_follow_up_that_cannot_be_written_is_reported_and_kept() {
-        let (mut child, stdin) = holding_stdin();
-        kill_tree(&mut child);
-        let _ = child.wait();
+        let stdin = broken_stdin();
         let core = core_with(vec![Job {
             agent: "claude".into(),
             thread_id: Some("thread-1".into()),
@@ -11787,6 +12029,357 @@ mod lifecycle_tests {
         });
         assert_eq!(waiting_texts(&core), ["start again"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn steer(core: &Core, message: &str) -> Result<Value, String> {
+        let arguments = args(json!({ "jobId": "job-01", "message": message }));
+        dispatch_tool(core, "oc_steer", &arguments, Some("p"))
+    }
+
+    fn claude_answers() -> Value {
+        json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "ok" }] } })
+    }
+
+    /// What Claude 2.1.358 says of a turn it did not start, for the reason in `error`.
+    fn claude_dropped(error: &str) -> Value {
+        json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "num_turns": 0,
+            "errors": [error]
+        })
+    }
+
+    const CONVERSATION_GONE: &str = "No conversation found with session ID: thread-1";
+    const STOPPED_FIRST: &str = "prompt_check: the turn was stopped before its prompt was checked";
+
+    fn running_claude(stdin: &Arc<Mutex<ChildStdin>>) -> Job {
+        Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            stdin: Some(Arc::clone(stdin)),
+            ..limited(0, STATUS_RUNNING)
+        }
+    }
+
+    #[test]
+    fn a_correction_to_a_finished_claude_worker_starts_a_turn() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            status: STATUS_DONE.into(),
+            ..running_claude(&stdin)
+        }]);
+        assert_eq!(steer(&core, "not that").expect("sent")["sent"], "job-01");
+        let inner = guard(&core.inner);
+        assert_eq!(inner.jobs["job-01"].status, STATUS_RUNNING);
+        assert_eq!(inner.jobs["job-01"].opening[0].text, "not that");
+        drop(inner);
+        kill_tree(&mut child);
+        let _ = child.wait();
+
+        // Its process is gone: it is started again, or waits for a slot, and says so.
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            ..limited(0, STATUS_DONE)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        assert_eq!(steer(&core, "not that").expect("queued")["queued"], true);
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_QUEUED);
+        assert_eq!(waiting_texts(&core), ["not that"]);
+    }
+
+    #[test]
+    fn corrections_in_a_row_run_together_in_order_and_survive_reopening() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            inbox: waiting_message(),
+            ..running_claude(&stdin)
+        }]);
+        let dir = std::env::temp_dir().join(format!("onetho-188-{}", nanoid::nanoid!(8)));
+        core.set_store(dir.join("orchestrator.json"));
+        let requests = || guard(&core.inner).jobs["job-01"].next_request_id;
+        let before = requests();
+        steer(&core, "first").expect("steered");
+        steer(&core, "second").expect("steered");
+        assert_eq!(waiting_texts(&core), ["first", "second", "do this instead"]);
+        assert_eq!(requests(), before + 1, "one interrupt");
+
+        let reopened = core_with(Vec::new());
+        reopened.set_store(dir.join("orchestrator.json"));
+        reopened.restore();
+        assert_eq!(waiting_texts(&reopened)[..2], ["first", "second"]);
+        let together = guard(&reopened.inner)
+            .jobs
+            .get_mut("job-01")
+            .expect("job")
+            .take_inbox(false);
+        assert_eq!(together.expect("turn").0, "first\n\nsecond");
+
+        let interrupted = json!({ "type": "result", "is_error": true, "num_turns": 1 });
+        core.on_claude_message("job-01", &interrupted);
+        assert_eq!(waiting_texts(&core), ["do this instead"], "one turn");
+        assert!(!guard(&core.inner).jobs["job-01"].awaiting_steer);
+        let _ = std::fs::remove_dir_all(&dir);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_correction_that_could_not_be_sent_leaves_no_copy() {
+        let stdin = broken_stdin();
+        let core = core_with(vec![Job {
+            inbox: waiting_message(),
+            ..running_claude(&stdin)
+        }]);
+        steer(&core, "not that").expect_err("the process is gone");
+        assert_eq!(waiting_texts(&core), ["do this instead"]);
+        assert!(!guard(&core.inner).jobs["job-01"].awaiting_steer);
+    }
+
+    #[test]
+    fn claude_has_a_message_only_when_it_answers() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            inbox: waiting_message(),
+            ..running_claude(&stdin)
+        }]);
+        core.finish_turn("job-01", STATUS_DONE, None, String::new(), false, true);
+        let saved = || guard(&core.inner).jobs["job-01"].saved_inbox().len();
+        assert_eq!(saved(), 1, "written, not started");
+        let init = json!({ "type": "system", "subtype": "init", "session_id": "thread-1" });
+        core.on_claude_message("job-01", &init);
+        assert_eq!(saved(), 1, "it says this before it takes the message");
+        core.on_claude_message("job-01", &claude_answers());
+        assert_eq!(saved(), 0);
+
+        // A turn that fails after it started does not get its message again.
+        guard(&core.inner)
+            .jobs
+            .get_mut("job-01")
+            .expect("job")
+            .opening = waiting_message().into();
+        let failed =
+            json!({ "type": "result", "is_error": true, "num_turns": 1, "result": "overloaded" });
+        core.on_claude_message("job-01", &failed);
+        assert_eq!(saved(), 0);
+        assert!(guard(&core.inner).jobs["job-01"].stdin.is_some());
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    /// Interrupted before it starts, Claude forgets the message, so the correction takes it along.
+    #[test]
+    fn a_correction_carries_the_message_claude_dropped() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            opening: waiting_message().into(),
+            inbox: VecDeque::from(["later".to_string().into()]),
+            ..running_claude(&stdin)
+        }]);
+        steer(&core, "but quickly").expect("steered");
+        core.on_claude_message("job-01", &claude_dropped(STOPPED_FIRST));
+        let inner = guard(&core.inner);
+        let job = &inner.jobs["job-01"];
+        let turn: Vec<&str> = job.opening.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(turn, ["do this instead", "but quickly"]);
+        assert_eq!(job.status, STATUS_RUNNING);
+        assert_eq!(job.inbox.len(), 1);
+        drop(inner);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    /// The task is a message like any other to Claude, but no message of the queue has it.
+    #[test]
+    fn a_correction_right_after_the_start_keeps_the_task() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            first_turn: Some("the task".into()),
+            ..running_claude(&stdin)
+        }]);
+        steer(&core, "but quickly").expect("steered");
+        core.on_claude_message("job-01", &claude_dropped(STOPPED_FIRST));
+        let texts = |core: &Core| -> Vec<String> {
+            let inner = guard(&core.inner);
+            let opening = &inner.jobs["job-01"].opening;
+            opening.iter().map(|item| item.text.clone()).collect()
+        };
+        assert_eq!(texts(&core), ["but quickly"]);
+        // Not a message of its own: a Restart sends the task anyway.
+        let next = {
+            let mut inner = guard(&core.inner);
+            let job = inner.jobs.get_mut("job-01").expect("job");
+            job.put_back_opening();
+            job.take_opening(false)
+        };
+        assert_eq!(next.expect("turn"), "the task\n\nbut quickly");
+
+        // Claude has it now, so the next correction goes alone.
+        core.on_claude_message("job-01", &claude_answers());
+        steer(&core, "and in English").expect("steered");
+        core.on_claude_message(
+            "job-01",
+            &json!({ "type": "result", "is_error": true, "num_turns": 2 }),
+        );
+        assert_eq!(texts(&core), ["and in English"]);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_correction_waits_for_the_turn_that_is_being_written() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            turn_to_write: true,
+            ..running_claude(&stdin)
+        }]);
+        thread::scope(|scope| {
+            let steered = scope.spawn(|| steer(&core, "not that"));
+            thread::sleep(Duration::from_millis(50));
+            assert!(waiting_texts(&core).is_empty(), "nothing to interrupt yet");
+            core.opening_turn_sent("job-01");
+            steered.join().expect("steer").expect("steered");
+        });
+        assert_eq!(waiting_texts(&core), ["not that"]);
+        assert!(guard(&core.inner).jobs["job-01"].awaiting_steer);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn corrections_keep_their_order_while_the_worker_starts() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        assert_eq!(steer(&core, "A").expect("queued")["queued"], "job-01");
+        let (mut child, stdin) = holding_stdin();
+        guard(&core.inner)
+            .jobs
+            .get_mut("job-01")
+            .expect("job")
+            .stdin = Some(stdin);
+        steer(&core, "B").expect("steered");
+        assert_eq!(waiting_texts(&core), ["A", "B", "do this instead"]);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_refused_correction_is_removed_from_the_turn_that_took_it() {
+        let mut taken = job("job-01", "p", STATUS_RUNNING);
+        taken.add_correction("not that".into());
+        taken.take_opening(false).expect("turn");
+        let core = core_with(vec![taken]);
+        core.steer_not_sent("job-01", "not that");
+        assert!(guard(&core.inner).jobs["job-01"].opening.is_empty());
+    }
+
+    #[test]
+    fn a_correction_does_not_hide_that_the_conversation_is_gone() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            opening: waiting_message().into(),
+            ..running_claude(&stdin)
+        }]);
+        steer(&core, "but quickly").expect("steered");
+        core.on_claude_message("job-01", &claude_dropped(CONVERSATION_GONE));
+        let told = last_delivery(&core);
+        assert!(told.starts_with("No conversation found"), "{told}");
+        assert!(told.ends_with("do this instead\n\nbut quickly"), "{told}");
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_FAILED);
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_turn_that_fails_while_the_worker_is_stopped_does_not_end_it() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            opening: waiting_message().into(),
+            stopping: true,
+            ..running_claude(&stdin)
+        }]);
+        core.on_claude_message("job-01", &claude_dropped(STOPPED_FIRST));
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_RUNNING);
+        core.stop_worker("job-01", OUTCOME_CANCELLED, "");
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_CANCELLED);
+        assert!(waiting_texts(&core).is_empty());
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn a_released_claude_worker_takes_a_correction_like_a_message() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            thread_id: Some("thread-1".into()),
+            ..limited(0, STATUS_RELEASED)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        assert_eq!(steer(&core, "one more").expect("queued")["queued"], true);
+        assert_eq!(waiting_texts(&core), ["one more"]);
+    }
+
+    #[test]
+    fn corrections_stay_in_order_around_what_a_hook_gives_back() {
+        let mut job = job("job-01", "p", STATUS_RUNNING);
+        job.inbox = waiting_message();
+        job.add_correction("A".into());
+        let in_flight = vec![job.next_waiting().expect("A")];
+        job.add_correction("B".into());
+        job.put_back(in_flight);
+        job.add_correction("C".into());
+        let texts =
+            |job: &Job| -> Vec<String> { job.inbox.iter().map(|item| item.text.clone()).collect() };
+        assert_eq!(texts(&job), ["A", "B", "C", "do this instead"]);
+
+        // A hook that had room only for the first of them, after it had given back a message.
+        let mut other = self::job("job-02", "p", STATUS_RUNNING);
+        other.put_back(vec!["M".to_string().into()]);
+        other.add_correction("A".into());
+        let in_flight = other.next_waiting().expect("A");
+        other.hook_pending = vec![in_flight.clone()];
+        other.add_correction("B".into());
+        let saved: Vec<String> = other
+            .undelivered()
+            .into_iter()
+            .map(|item| item.text)
+            .collect();
+        assert_eq!(saved, ["A", "B", "M"]);
+        other.put_back(vec![in_flight]);
+        assert_eq!(texts(&other), ["A", "B", "M"]);
+
+        // A plain message that was on its way first goes in the same turn, ahead of them.
+        job.put_back(vec!["M".to_string().into()]);
+        job.add_correction("D".into());
+        let (turn, _) = job.take_inbox(false).expect("turn");
+        assert!(turn.ends_with("C\n\nD") && turn.contains('M'), "{turn}");
+        assert_eq!(texts(&job), ["do this instead"]);
+    }
+
+    #[test]
+    fn a_message_to_a_conversation_that_is_gone_goes_with_a_restart() {
+        let (mut child, stdin) = holding_stdin();
+        let core = core_with(vec![Job {
+            opening: waiting_message().into(),
+            ..running_claude(&stdin)
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        core.on_claude_message("job-01", &claude_dropped(CONVERSATION_GONE));
+        let told = last_delivery(&core);
+        assert!(told.starts_with("No conversation found"), "{told}");
+        assert!(told.contains(NOT_REACHABLE), "{told}");
+        assert!(told.ends_with("do this instead"), "{told}");
+        assert!(core.send_message("job-01", "again".into()).is_err());
+        let new = replacement_of(&core, "job-01");
+        assert_eq!(waiting_texts_of(&core, &new), ["do this instead"]);
+        kill_tree(&mut child);
+        let _ = child.wait();
     }
 
     #[test]
@@ -12054,6 +12647,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "later".into(),
                 room_message_id: None,
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
@@ -12152,6 +12746,7 @@ mod lifecycle_tests {
                 inbox: VecDeque::from([InboxItem {
                     text: "in flight".into(),
                     room_message_id: Some("msg-1".into()),
+                    correction: 0,
                 }]),
                 ..hooked_job("token-a", &[])
             }]);
@@ -12163,10 +12758,14 @@ mod lifecycle_tests {
             } else {
                 core.hook_undelivered("token-a");
             }
-            // Not written: the message starts a turn of its own.
+            // Not written: the message starts a turn of its own, and Claude has it once it answers.
             let expected = if written { STATUS_DONE } else { STATUS_RUNNING };
             assert_eq!(guard(&core.inner).jobs["job-01"].status, expected);
             assert!(waiting_texts(&core).is_empty());
+            if !written {
+                assert!(guard(&rooms.acked).is_empty());
+                core.on_claude_message("job-01", &claude_answers());
+            }
             wait_until("confirmed", || guard(&rooms.acked).len() == 1);
             kill_tree(&mut child);
             let _ = child.wait();
@@ -12228,6 +12827,7 @@ mod lifecycle_tests {
             inbox: VecDeque::from([InboxItem {
                 text: "for the main session".into(),
                 room_message_id: None,
+                correction: 0,
             }]),
             ..job("job-01", "p", STATUS_RUNNING)
         }]);
