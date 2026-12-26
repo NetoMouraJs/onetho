@@ -1,6 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { groupAgentJobs, NO_PROJECT_KEY, projectForCwd, sumJobCost } from './agentsPanelGroups'
+import {
+  externalProjectFor,
+  useExternalProjectView,
+  useExternalRepositoryRoots,
+} from './externalPlannerProject'
+import * as git from './tauri/git'
 import type { OrchestratorJob } from './tauri/orchestrator'
 import type { Project, Terminal } from './types'
 
@@ -75,6 +82,202 @@ describe('projectForCwd', () => {
 })
 
 describe('groupAgentJobs', () => {
+  it('keeps the published project through repeated errors without notifying consumers', async () => {
+    vi.useFakeTimers()
+    const projects = [project('outer', 'C:/work')]
+    const session = {
+      id: 'session-missing',
+      label: 'External',
+      agent: 'claude',
+      cwd: 'C:/work/deleted',
+    }
+    const work = job({ plannerId: session.id, cwd: 'C:/other' })
+    let reject!: (error: Error) => void
+    const lookup = vi
+      .spyOn(git, 'gitExternalRepositoryRoot')
+      .mockRejectedValueOnce(new Error('missing worktree'))
+      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = fail
+        }),
+      )
+    const render = vi.fn(() => {
+      const roots = useExternalRepositoryRoots(projects, [session])
+      return { roots, owner: externalProjectFor(projects, session, work.cwd, roots)?.id }
+    })
+    const view = renderHook(render)
+    try {
+      await act(async () => {})
+      const previous = view.result.current.roots
+      expect(view.result.current.owner).toBe('outer')
+      render.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(lookup.mock.calls.filter(([path]) => path === session.cwd)).toHaveLength(2)
+      expect(view.result.current.roots).toBe(previous)
+      expect(view.result.current.owner).toBe('outer')
+      await act(async () => reject(new Error('still missing')))
+      expect(view.result.current.roots).toBe(previous)
+      expect(view.result.current.owner).toBe('outer')
+      expect(render).not.toHaveBeenCalled()
+    } finally {
+      view.unmount()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops retrying unused folders and resumes on the next consumer', async () => {
+    vi.useFakeTimers()
+    const session = { id: 'session-unused', label: 'External', agent: 'claude', cwd: 'C:/gone' }
+    const lookup = vi
+      .spyOn(git, 'gitExternalRepositoryRoot')
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue('C:/gone')
+    const useRoots = () => useExternalRepositoryRoots([], [session])
+    const first = renderHook(useRoots)
+    const second = renderHook(useRoots)
+    try {
+      await act(async () => {})
+      expect(lookup).toHaveBeenCalledTimes(1)
+      first.unmount()
+      second.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000)
+      })
+      expect(lookup).toHaveBeenCalledTimes(1)
+      const resumed = renderHook(useRoots)
+      expect(resumed.result.current.get(session.cwd)).toBeNull()
+      await act(async () => {})
+      expect(lookup).toHaveBeenCalledTimes(2)
+      expect(resumed.result.current.get(session.cwd)).toBe('C:/gone')
+      resumed.unmount()
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the assigned project while a newly added project is still pending', async () => {
+    const main = project('main', 'C:/app')
+    const added = project('added', 'C:/app/sub')
+    const session = { id: 'session-new', label: 'External', agent: 'claude', cwd: 'C:/app/sub/src' }
+    let resolve!: (root: string) => void
+    const delayed = new Promise<string>((done) => {
+      resolve = done
+    })
+    const lookup = vi
+      .spyOn(git, 'gitExternalRepositoryRoot')
+      .mockImplementation(async (path) => (path === added.defaultCwd ? delayed : 'C:/app'))
+    const view = renderHook(
+      (projects: Project[]) => {
+        const owner = useExternalProjectView(projects, [session])
+        return owner(session, 'C:/other')?.id
+      },
+      { initialProps: [main] },
+    )
+    try {
+      await act(async () => {})
+      expect(view.result.current).toBe('main')
+      view.rerender([main, added])
+      expect(lookup).toHaveBeenCalledWith(added.defaultCwd)
+      expect(view.result.current).toBe('main')
+      await act(async () => resolve('C:/app'))
+      expect(view.result.current).toBe('added')
+    } finally {
+      view.unmount()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('uses the folder after a Git error and retries once after 30 seconds', async () => {
+    vi.useFakeTimers()
+    const projects = [project('outer', 'C:/retry-base'), project('main', 'C:/retry-base/app')]
+    const session = {
+      id: 'session-retry',
+      label: 'External',
+      agent: 'claude',
+      cwd: 'C:/retry-base/retry',
+    }
+    const work = job({ plannerId: session.id, cwd: 'C:/other' })
+    let resolve!: (root: string) => void
+    const delayed = new Promise<string>((done) => {
+      resolve = done
+    })
+    const lookup = vi
+      .spyOn(git, 'gitExternalRepositoryRoot')
+      .mockRejectedValueOnce(new Error('drive unavailable'))
+      .mockImplementation(async (path) =>
+        path === 'C:/retry-base/app' ? delayed : path === session.cwd ? 'C:/retry-base/app' : null,
+      )
+    const view = renderHook(() => {
+      const owner = useExternalProjectView(projects, [session])
+      return groupAgentJobs([work], projects, [session], null, owner)[0].key
+    })
+    try {
+      await act(async () => {})
+      expect(view.result.current).toBe('outer')
+      view.rerender()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(29_999)
+      })
+      expect(lookup).toHaveBeenCalledTimes(3)
+      expect(lookup).toHaveBeenCalledWith('C:/retry-base/app')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(view.result.current).toBe('outer')
+      await act(async () => resolve('C:/retry-base/app'))
+      expect(view.result.current).toBe('main')
+      expect(lookup.mock.calls.filter(([path]) => path === session.cwd)).toHaveLength(2)
+      view.rerender()
+      expect(lookup).toHaveBeenCalledTimes(4)
+    } finally {
+      view.unmount()
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
+  it('prefers the repository over a containing folder and waits for all relevant roots', () => {
+    const outer = project('outer', 'C:/work')
+    const main = project('main', 'C:/work/app')
+    const nested = project('nested', 'C:/work/app/sub')
+    const other = project('other', 'C:/other')
+    const projects = [outer, nested, main, other]
+    const session = {
+      id: 'session-one',
+      label: 'External',
+      agent: 'claude',
+      cwd: 'C:/work/app-feature',
+    }
+    const work = job({ plannerId: session.id, cwd: 'C:/other' })
+    const roots = new Map<string, string | null>([
+      ['C:/work', null],
+      ['C:/work/app', 'C:/work/app'],
+      ['C:/work/app/sub', 'C:/work/app'],
+      ['C:/other', 'C:/other'],
+    ])
+    const owner = (cwd: string) =>
+      externalProjectFor(projects, { ...session, cwd }, work.cwd, roots)?.id ?? NO_PROJECT_KEY
+
+    expect(owner(session.cwd)).toBe(NO_PROJECT_KEY)
+    roots.set(session.cwd, 'c:/WORK/app')
+    roots.delete(main.defaultCwd!)
+    expect(owner(session.cwd)).toBe(NO_PROJECT_KEY)
+    roots.set('C:/work/app', 'C:/work/app')
+    expect(owner(session.cwd)).toBe('main')
+    roots.set('C:/work/app/sub/src', 'C:/work/app')
+    expect(owner('C:/work/app/sub/src')).toBe('nested')
+    roots.set('C:/work/unrelated', 'C:/unrelated')
+    expect(owner('C:/work/unrelated')).toBe('outer')
+    roots.set('C:/linked', null)
+    expect(owner('C:/linked')).toBe('other')
+  })
+
   it('buckets by the planner terminal first and by cwd when the planner is unknown', () => {
     const app = project('app', 'C:\\app', [terminal('t1', 'C:\\app', 'pty-1')])
     const web = project('web', 'C:\\web')

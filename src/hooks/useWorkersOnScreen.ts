@@ -1,5 +1,11 @@
 import { useEffect, useRef } from 'react'
 
+import {
+  externalProjectFor,
+  isExternalPlanner,
+  type RepositoryRoots,
+  useExternalRepositoryRoots,
+} from '../lib/externalPlannerProject'
 import { findPlannerTerminal } from '../lib/orchestratorRuns'
 import { DEFAULT_GRID_ID } from '../lib/projectGrids'
 import type { OrchestratorJob, OrchestratorSnapshot } from '../lib/tauri'
@@ -63,15 +69,31 @@ function fillScreenWith(projectId: string, takeovers: Map<string, Takeover>): vo
   if (ui.activeView !== 'workspace') ui.setActiveView('workspace')
 }
 
-function openWorkerPane(job: OrchestratorJob, takeovers: Map<string, Takeover>): void {
-  if (job.native || job.status === 'released') return
+function openWorkerPane(
+  job: OrchestratorJob,
+  snapshot: OrchestratorSnapshot,
+  repositoryRoots: RepositoryRoots,
+  takeovers: Map<string, Takeover>,
+): boolean {
+  if (job.native || job.status === 'released') return true
   const state = useProjectsStore.getState()
   const planner = job.plannerId ? findPlannerTerminal(state.projects, job.plannerId) : null
-  const projectId = planner ? usableProjectId(state, planner.projectId) : fallbackProjectId(state)
+  const external = isExternalPlanner(job.plannerId)
+  const registration = snapshot.planners.find((entry) => entry.id === job.plannerId)
+  const externalProject = external
+    ? externalProjectFor(state.projects, registration, job.cwd, repositoryRoots)
+    : null
+  if (externalProject === undefined) return false
+  const projectId = external
+    ? usableProjectId(state, externalProject?.id ?? null)
+    : planner
+      ? usableProjectId(state, planner.projectId)
+      : fallbackProjectId(state)
   const project = state.projects.find((entry) => entry.id === projectId)
-  if (!project) return
+  if (!project) return true
   const panes = workerPanes(project)
-  if (panes.length >= MAX_WORKER_PANES || panes.some((pane) => pane.workerJobId === job.id)) return
+  if (panes.length >= MAX_WORKER_PANES || panes.some((pane) => pane.workerJobId === job.id))
+    return true
   const plannerTerminal = planner
     ? project.terminals.find((terminal) => terminal.id === planner.terminalId)
     : undefined
@@ -81,6 +103,7 @@ function openWorkerPane(job: OrchestratorJob, takeovers: Map<string, Takeover>):
     gridId: plannerTerminal?.gridId,
   })
   fillScreenWith(project.id, takeovers)
+  return true
 }
 
 function closeReleased(snapshot: OrchestratorSnapshot, timers: Timers): void {
@@ -125,6 +148,11 @@ export function useWorkersOnScreen(): void {
   const hydrated = useProjectsStore((state) => state.hydrated)
   const enabled = useProjectsStore((state) => state.preferences.workersOnScreen)
   const snapshot = useOrchestratorFeedStore((state) => state.snapshot)
+  const projects = useProjectsStore((state) => state.projects)
+  const repositoryRoots = useExternalRepositoryRoots(
+    projects,
+    hydrated && enabled ? snapshot?.planners : undefined,
+  )
   const known = useRef<Set<string> | null>(null)
   const timers = useRef<Timers>(new Map())
   const takeovers = useRef(new Map<string, Takeover>())
@@ -141,13 +169,18 @@ export function useWorkersOnScreen(): void {
     if (!hydrated || !snapshot) return
     closeReleased(snapshot, timers.current)
     if (!enabled) return
-    if (known.current) {
-      for (const job of snapshot.jobs) {
-        if (!known.current.has(job.id)) openWorkerPane(job, takeovers.current)
-      }
+    const previous = known.current
+    const next = new Set<string>()
+    for (const job of snapshot.jobs) {
+      if (
+        !previous ||
+        previous.has(job.id) ||
+        openWorkerPane(job, snapshot, repositoryRoots, takeovers.current)
+      )
+        next.add(job.id)
     }
-    known.current = new Set(snapshot.jobs.map((job) => job.id))
-  }, [hydrated, enabled, snapshot])
+    known.current = next
+  }, [hydrated, enabled, snapshot, repositoryRoots, projects])
 
   useEffect(
     () =>

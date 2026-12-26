@@ -278,6 +278,10 @@ export function getProjectDefaultCwd(
  *  represent the project's main folder" as regular worktrees. */
 const ALETHE_WORKTREES_SEGMENT = /[\\/]\.alethe[\\/](?:worktrees|merge-envs)[\\/]/i
 
+export function isOnethoTaskFolder(cwd: string): boolean {
+  return ALETHE_WORKTREES_SEGMENT.test(cwd)
+}
+
 function deriveRepoRootFromWorktreeCwd(cwd: string): string {
   const match = cwd.match(ALETHE_WORKTREES_SEGMENT)
   if (!match || match.index === undefined) return ''
@@ -286,7 +290,9 @@ function deriveRepoRootFromWorktreeCwd(cwd: string): string {
 
 export function getProjectRepoRoot(project: Project | null | undefined): string {
   if (!project) return ''
-  const sorted = [...project.terminals].sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
+  const sorted = project.terminals
+    .filter((terminal) => terminal.kind !== 'worker')
+    .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
 
   // `gsdSyncViewer`/`ephemeralConflictAgent`/`ephemeralUtility` never count as
   // "pure": their cwd IS the agent's worktree (they just lack

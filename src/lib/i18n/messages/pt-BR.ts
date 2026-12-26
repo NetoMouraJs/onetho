@@ -2185,6 +2185,26 @@ export const ptBR: Record<MessageKey, string> = {
   'crud.editProjectWorktrees': 'Worktrees',
   'crud.editProjectMerge': 'Merge',
   'crud.editProjectAgentSettings': 'Configurações dos agentes',
+  'crud.externalClaudeOrchestration': 'Orquestração para sessões externas do Claude',
+  'crud.externalClaudeOrchestrationDesc':
+    'A mudança vale apenas para novas sessões do Claude e abrange todo o repositório Git, incluindo worktrees e outros projetos nele. Mantenha o Onetho aberto. Workers podem escrever arquivos e consumir cota.',
+  'crud.externalClaudeNoFolder': 'Defina a pasta do projeto primeiro.',
+  'crud.externalClaudeForeign':
+    'Já existe uma entrada MCP onetho aqui que não é gerenciada por esta ponte. Ela será preservada.',
+  'crud.externalClaudeOtherInstallation':
+    'A entrada aponta para outra instalação do Onetho. Ative a opção para usar esta instalação.',
+  'crud.externalClaudePreferencesDisabled':
+    'A orquestração está desativada nas Preferências. A conexão só funcionará quando ela for ativada.',
+  'crud.externalClaudeBridgeMissing':
+    'A ponte do Onetho está ausente. Reinicie o Onetho para prepará-la novamente.',
+  'crud.externalClaudeTaskCopy':
+    'Esta é uma cópia de trabalho do Onetho, não o projeto. Você só pode desativar uma conexão existente.',
+  'crud.externalClaudeFolderMissing': 'A pasta salva do projeto não existe mais.',
+  'crud.externalClaudeRoot': 'Pasta do projeto no Claude',
+  'crud.externalClaudeRootChanged':
+    'A pasta mudou. Confira o novo caminho antes de tentar novamente.',
+  'crud.externalClaudeError':
+    'Não foi possível ler ou atualizar a configuração MCP local do Claude.',
   'crud.editProjectAgentSettingsDesc':
     'Defina como este projeto cria e valida worktrees de agentes.',
   'crud.editProjectWorktreeMode': 'Modo padrão de worktree',
@@ -2964,6 +2984,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.runCount': '{count} execuções',
   'orchestrator.selectRun': 'Abrir esta execução e trazê-la para a área visível',
   'orchestrator.plannerEyebrow': 'planner',
+  'orchestrator.externalPlanner': 'Fora do Onetho',
   'orchestrator.plannerNodeTitle': 'Abrir o terminal em que este planner roda',
   'orchestrator.plannerGone': 'O terminal em que este planner rodava não está mais aberto',
   'orchestrator.plannerInMainWindow': 'Abra o terminal deste planner pela janela principal',

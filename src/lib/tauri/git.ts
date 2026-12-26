@@ -18,6 +18,10 @@ export type GitRepositoryStatus = {
   conflicts: GitFileChange[]
 }
 
+export async function gitExternalRepositoryRoot(path: string): Promise<string | null> {
+  return invoke<string | null>('git_external_repository_root', { path })
+}
+
 export async function gitStatus(path: string): Promise<GitRepositoryStatus> {
   return invoke<GitRepositoryStatus>('git_status', { path })
 }
