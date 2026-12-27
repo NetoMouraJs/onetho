@@ -61,7 +61,7 @@ describe('jobCapabilities', () => {
       readOnly: true,
     })
     expect(jobCapabilities(job({ agent: 'cursor' })).steer).toBe(false)
-    expect(jobCapabilities(job({ agent: 'claude' })).readOnly).toBe(false)
+    expect(jobCapabilities(job({ agent: 'claude' })).readOnly).toBe(true)
     expect(jobCapabilities(job({ agent: 'codex' })).askForApproval).toBe(true)
   })
 

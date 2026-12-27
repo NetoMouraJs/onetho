@@ -1,3 +1,4 @@
+import { isExternalPlanner } from './externalPlannerProject'
 import { isCwdWithin } from './paths'
 import type { OrchestratorShell, OrchestratorShellStatus } from './tauri/orchestrator'
 
@@ -27,6 +28,8 @@ export type ShellsForBoardParams = {
   workspacePtyIds: ReadonlySet<string>
   /** The project's default cwd, or null when it has none. */
   projectCwd: string | null
+  externalPlannerIds?: ReadonlySet<string>
+  externalShellInProject?: (ownerId: string, cwd: string) => boolean
 }
 
 export type ShellAttachment = 'attached' | 'detached'
@@ -41,7 +44,13 @@ export type BoardShell = OrchestratorShell & { attachment: ShellAttachment }
  */
 export function shellsForBoard(
   shells: readonly OrchestratorShell[],
-  { activePlannerId, workspacePtyIds, projectCwd }: ShellsForBoardParams,
+  {
+    activePlannerId,
+    workspacePtyIds,
+    projectCwd,
+    externalPlannerIds,
+    externalShellInProject,
+  }: ShellsForBoardParams,
 ): BoardShell[] {
   const board: BoardShell[] = []
   for (const shell of shells) {
@@ -52,6 +61,12 @@ export function shellsForBoard(
     const ownerId = shell.owner?.kind === 'planner' ? shell.owner.id : null
     if (activePlannerId !== null && ownerId === activePlannerId) {
       board.push({ ...shell, attachment: 'attached' })
+      continue
+    }
+    if (ownerId !== null && isExternalPlanner(ownerId) && externalShellInProject) {
+      if (!externalPlannerIds?.has(ownerId) && externalShellInProject(ownerId, shell.cwd)) {
+        board.push({ ...shell, attachment: 'detached' })
+      }
       continue
     }
     if (ownerId !== null && workspacePtyIds.has(ownerId)) continue

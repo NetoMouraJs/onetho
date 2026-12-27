@@ -86,3 +86,79 @@ describe('release workflow quality gate', () => {
     }
   })
 })
+
+describe('Onetho release workflow', () => {
+  const blocks = jobBlocks(releaseWorkflow)
+  const build = blocks.find((block) => jobName(block) === 'build')!
+  const finalize = blocks.find((block) => jobName(block) === 'finalize-release')!
+  const cleanup = blocks.find((block) => jobName(block) === 'discard-failed-draft')!
+
+  it('defaults to a draft rehearsal with a distinct tag', () => {
+    expect(releaseWorkflow).toMatch(/workflow_dispatch:\n\s+inputs:\n\s+publish:/)
+    expect(releaseWorkflow).toMatch(/type: boolean\n\s+default: false/)
+    expect(build).toContain('TAG="rehearsal-v$VERSION-$GITHUB_RUN_ID"')
+    expect(build).toContain('-F draft=true -F prerelease=false')
+    expect(build).toContain('releaseId: ${{ steps.draft.outputs.id }}')
+    expect(build).toContain('tagName: ${{ steps.preflight.outputs.tag }}')
+  })
+
+  it('builds Windows NSIS only with Onetho release names and body', () => {
+    expect(build).toContain('runs-on: windows-latest')
+    expect(build).toContain('args: --bundles nsis')
+    expect(build).not.toMatch(/matrix:|ubuntu|AppImage|linuxdeploy|\bmsi\b/i)
+    expect(build).toContain('NAME="Onetho $TAG"')
+    expect(build).toContain('NAME="$NAME (rehearsal)"')
+    expect(build).toContain('Onetho desktop release for Windows (NSIS).')
+    expect(releaseWorkflow).not.toMatch(/Alethe/i)
+  })
+
+  it('checks the tag, ancestry, notes and existing releases before signing', () => {
+    const preflight = build.indexOf('id: preflight')
+    const signing = build.indexOf('TAURI_SIGNING_PRIVATE_KEY:')
+    expect(preflight).toBeGreaterThan(-1)
+    expect(signing).toBeGreaterThan(preflight)
+    const checks = build.slice(preflight, signing)
+    expect(checks).toContain('refs/tags/$TAG')
+    expect(checks).toContain('git merge-base --is-ancestor HEAD origin/main')
+    expect(checks).toContain('docs/fork/releases/$TAG.md')
+    expect(checks).toContain('gh api --paginate')
+    expect(checks).toContain('A release already exists for $TAG')
+  })
+
+  it('pins every third-party action in the signing job', () => {
+    const actions = [...build.matchAll(/uses: (?!actions\/)([^\s]+)/g)].map((match) => match[1])
+    expect(actions.sort()).toEqual([
+      'dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1',
+      'swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0',
+      'tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5',
+    ])
+    const signingStep = build.slice(build.indexOf('- name: Build and upload Tauri bundles'))
+    expect(build.match(/secrets\.TAURI_SIGNING_PRIVATE_KEY\b/g)).toHaveLength(1)
+    expect(build.match(/secrets\.TAURI_SIGNING_PRIVATE_KEY_PASSWORD\b/g)).toHaveLength(1)
+    expect(signingStep).toContain('secrets.TAURI_SIGNING_PRIVATE_KEY')
+    expect(signingStep).toContain('secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD')
+  })
+
+  it('applies notes, rewrites and verifies the uploaded manifest before publishing', () => {
+    const notes = finalize.indexOf('- name: Apply release notes')
+    const rewrite = finalize.indexOf('node scripts/release-manifest.mjs rewrite')
+    const upload = finalize.indexOf('gh release upload')
+    const verify = finalize.indexOf('node scripts/release-manifest.mjs verify')
+    const publish = finalize.indexOf('- name: Publish the release')
+    expect(notes).toBeGreaterThan(-1)
+    expect(rewrite).toBeGreaterThan(notes)
+    expect(upload).toBeGreaterThan(rewrite)
+    expect(verify).toBeGreaterThan(upload)
+    expect(publish).toBeGreaterThan(verify)
+    expect(finalize.slice(publish)).toMatch(/- name: Publish the release\n\s+if: inputs.publish/)
+    expect(finalize.trim()).toMatch(/--draft=false --prerelease=false --latest$/)
+    expect(releaseWorkflow.match(/--draft=false/g)).toHaveLength(1)
+  })
+
+  it('only cleans up a failed run with its own draft ID and tag', () => {
+    expect(cleanup).toContain("if: failure() && needs.build.outputs.release_id != ''")
+    expect(cleanup).toContain('RELEASE_ID: ${{ needs.build.outputs.release_id }}')
+    expect(cleanup).toContain('if [[ "$STATE" == "$TAG true" ]]; then')
+    expect(cleanup).toContain('gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -X DELETE')
+  })
+})

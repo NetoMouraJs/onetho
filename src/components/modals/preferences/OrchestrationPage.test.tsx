@@ -108,6 +108,81 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     expect(orchestration().roles[0].model).toBe('cursor-test')
   })
 
+  it('toggles Claude read-only, preserves extra arguments and disables MCP with a reason', () => {
+    withRoles([
+      {
+        ...reviewer,
+        agent: 'claude',
+        readOnly: false,
+        allowMcp: true,
+        extraArgs: ['--settings=x'],
+      },
+    ])
+    render(<OrchestrationPage />)
+    const readOnly = screen.getByRole('switch', { name: /read.only.*reviewer/i })
+    const mcp = screen.getByRole('switch', { name: /MCP.*reviewer/i })
+    expect(readOnly).not.toBeDisabled()
+    expect(readOnly).toHaveAttribute('title', expect.stringContaining('including git and tests'))
+    expect(mcp).not.toBeDisabled()
+
+    fireEvent.click(readOnly)
+    expect(orchestration().roles[0]).toMatchObject({
+      readOnly: true,
+      allowMcp: false,
+      extraArgs: ['--settings=x'],
+    })
+    expect(mcp).toBeDisabled()
+    expect(mcp).toHaveAttribute('title', 'MCP is unavailable for read-only Claude roles.')
+    expect(screen.getByRole('alert')).toHaveTextContent('--settings=x')
+
+    fireEvent.click(readOnly)
+    expect(orchestration().roles[0].readOnly).toBe(false)
+    expect(mcp).not.toBeDisabled()
+    expect(mcp).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('shows the read-only Claude argument and MCP validation in the editor', () => {
+    withRoles([{ ...reviewer, agent: 'claude', readOnly: true, allowMcp: true }])
+    render(<OrchestrationPage />)
+    const mcp = screen.getByRole('switch', { name: /MCP.*reviewer/i })
+    expect(mcp).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'MCP is unavailable for read-only Claude roles.',
+    )
+    fireEvent.click(screen.getByRole('switch', { name: /read.only.*reviewer/i }))
+    fireEvent.click(screen.getByRole('switch', { name: /read.only.*reviewer/i }))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    const args = screen.getByRole('textbox', { name: 'Extra arguments for reviewer' })
+    for (const arg of [
+      '--settings',
+      '--settings=x',
+      '--tools',
+      '--allowedTools',
+      '--allowed-tools',
+      '--mcp-config',
+      '--agents',
+      '--plugin-dir',
+      '-x',
+      'loose value',
+    ]) {
+      fireEvent.change(args, { target: { value: arg } })
+      fireEvent.blur(args)
+      expect(screen.getByRole('alert')).toHaveTextContent(arg)
+    }
+    for (const value of [
+      '--add-dir\n../docs',
+      '--add-dir=../docs',
+      '--append-system-prompt\nRead the plan',
+      '--append-system-prompt=Read the plan',
+    ]) {
+      fireEvent.change(args, { target: { value } })
+      fireEvent.blur(args)
+      expect(screen.queryByRole('alert')).toBeNull()
+    }
+  })
+
   it('saves extra arguments, environment and instructions when each field loses focus', () => {
     withRoles([reviewer])
     render(<OrchestrationPage />)
@@ -292,8 +367,8 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     expect(orchestration().roles[0]).toMatchObject({ agent: 'claude', effort: 'high' })
   })
 
-  it('drops what only Codex has when a role moves to Claude', () => {
-    withRoles([reviewer])
+  it.each([true, false])('keeps readOnly=%s when switching from Codex to Claude', (readOnly) => {
+    withRoles([{ ...reviewer, readOnly }])
     render(<OrchestrationPage />)
 
     choose('Agent for reviewer', 'Claude Code')
@@ -302,8 +377,12 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
       agent: 'claude',
       model: null,
       effort: null,
-      readOnly: false,
+      readOnly,
     })
+    expect(screen.getByRole('switch', { name: /read.only.*reviewer/i })).toHaveAttribute(
+      'aria-checked',
+      String(readOnly),
+    )
   })
 
   it('does not save a rename that takes the name of another role', () => {

@@ -1051,7 +1051,11 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.orchestrationCustomModel': 'Usar "{value}"',
   'prefs.orchestrationClaudeModelLatest': '{name} (mais recente)',
   'prefs.orchestrationClaudeModelExtra': '{name} (mais recente, pode usar créditos extra)',
-  'prefs.orchestrationCodexOnly': 'Só para workers Codex',
+  'prefs.orchestrationClaudeReadOnly':
+    'Apenas lê e pesquisa arquivos. Sem escrita, comandos (incluindo git e testes), subagentes, web ou MCP.',
+  'prefs.orchestrationClaudeReadOnlyArg':
+    'Argumento inválido para um papel Claude somente leitura: {arg}. Só são permitidas as opções --add-dir e --append-system-prompt. Cada uma exige um valor.',
+  'prefs.orchestrationClaudeReadOnlyMcp': 'MCP indisponível para papéis Claude somente leitura.',
   'prefs.orchestrationCursorReadOnly':
     'Ligado por padrão: o modo Ask bloqueia gravações e shell. Desligue para um worker Cursor gravável explícito (--force; nunca --yolo por padrão).',
   'prefs.orchestrationGrokReadOnly':
@@ -1852,6 +1856,14 @@ export const ptBR: Record<MessageKey, string> = {
     'O cartão de uso do Grok mostra seu plano e quanto dele você usou, e todos os provedores mostram carregamento e erros da mesma forma.',
   'whatsNew.fork.v010.note46':
     'Os terminais do Codex e do Grok com um papel do OpenAgentLink agora carregam as ferramentas dele no Windows.',
+  'whatsNew.fork.v010.note47':
+    'O Onetho pode baixar e instalar atualizações assinadas das próprias versões no Windows. Instalar uma fecha os terminais e agentes abertos nele.',
+  'whatsNew.fork.v010.note48':
+    'Os papéis do Claude podem ser somente leitura: esses workers leem e pesquisam arquivos, e não podem escrever, executar comandos nem usar a web.',
+  'whatsNew.fork.v010.note49':
+    'As sessões do Claude abertas fora do Onetho podem usar a orquestração dele. Ative em Editar projeto → Agentes; vale para todo o repositório Git.',
+  'whatsNew.fork.v010.note50':
+    'As mensagens à espera de um worker não se perdem mais quando o Onetho fecha. Reiniciar leva-as para o novo worker, e um worker que falha as mostra no relatório.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',
@@ -2181,6 +2193,26 @@ export const ptBR: Record<MessageKey, string> = {
   'crud.editProjectWorktrees': 'Worktrees',
   'crud.editProjectMerge': 'Merge',
   'crud.editProjectAgentSettings': 'Configurações dos agentes',
+  'crud.externalClaudeOrchestration': 'Orquestração para sessões externas do Claude',
+  'crud.externalClaudeOrchestrationDesc':
+    'A mudança vale apenas para novas sessões do Claude e abrange todo o repositório Git, incluindo worktrees e outros projetos nele. Mantenha o Onetho aberto. Workers podem escrever arquivos e consumir cota.',
+  'crud.externalClaudeNoFolder': 'Defina a pasta do projeto primeiro.',
+  'crud.externalClaudeForeign':
+    'Já existe uma entrada MCP onetho aqui que não é gerenciada por esta ponte. Ela será preservada.',
+  'crud.externalClaudeOtherInstallation':
+    'A entrada aponta para outra instalação do Onetho. Ative a opção para usar esta instalação.',
+  'crud.externalClaudePreferencesDisabled':
+    'A orquestração está desativada nas Preferências. A conexão só funcionará quando ela for ativada.',
+  'crud.externalClaudeBridgeMissing':
+    'A ponte do Onetho está ausente. Reinicie o Onetho para prepará-la novamente.',
+  'crud.externalClaudeTaskCopy':
+    'Esta é uma cópia de trabalho do Onetho, não o projeto. Você só pode desativar uma conexão existente.',
+  'crud.externalClaudeFolderMissing': 'A pasta salva do projeto não existe mais.',
+  'crud.externalClaudeRoot': 'Pasta do projeto no Claude',
+  'crud.externalClaudeRootChanged':
+    'A pasta mudou. Confira o novo caminho antes de tentar novamente.',
+  'crud.externalClaudeError':
+    'Não foi possível ler ou atualizar a configuração MCP local do Claude.',
   'crud.editProjectAgentSettingsDesc':
     'Defina como este projeto cria e valida worktrees de agentes.',
   'crud.editProjectWorktreeMode': 'Modo padrão de worktree',
@@ -2911,8 +2943,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.modelSourceTitle': 'Modelo: {source}',
   'orchestrator.effortSourceTitle': 'Esforço: {source}',
   'orchestrator.readOnly': 'somente leitura',
-  'orchestrator.readOnlyTitle':
-    'Iniciado em sandbox somente leitura: lê arquivos e roda comandos, mas não escreve',
+  'orchestrator.readOnlyTitle': 'Iniciado com permissões somente leitura',
   'orchestrator.writable': 'gravável',
   'orchestrator.writableTitle':
     'Este job pode gravar arquivos e executar comandos de shell no diretório de trabalho',
@@ -2961,6 +2992,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.runCount': '{count} execuções',
   'orchestrator.selectRun': 'Abrir esta execução e trazê-la para a área visível',
   'orchestrator.plannerEyebrow': 'planner',
+  'orchestrator.externalPlanner': 'Fora do Onetho',
   'orchestrator.plannerNodeTitle': 'Abrir o terminal em que este planner roda',
   'orchestrator.plannerGone': 'O terminal em que este planner rodava não está mais aberto',
   'orchestrator.plannerInMainWindow': 'Abra o terminal deste planner pela janela principal',

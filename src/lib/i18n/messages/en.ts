@@ -1030,7 +1030,11 @@ export const en = {
   'prefs.orchestrationCustomModel': 'Use "{value}"',
   'prefs.orchestrationClaudeModelLatest': '{name} (latest)',
   'prefs.orchestrationClaudeModelExtra': '{name} (latest, may use extra credits)',
-  'prefs.orchestrationCodexOnly': 'Codex workers only',
+  'prefs.orchestrationClaudeReadOnly':
+    'Read and search files only. No writing, commands (including git and tests), subagents, web or MCP.',
+  'prefs.orchestrationClaudeReadOnlyArg':
+    'Invalid argument for a read-only Claude role: {arg}. Only --add-dir and --append-system-prompt are allowed. Each requires a value.',
+  'prefs.orchestrationClaudeReadOnlyMcp': 'MCP is unavailable for read-only Claude roles.',
   'prefs.orchestrationCursorReadOnly':
     'On by default: Ask mode blocks writes and shell. Turn off for an explicit writable Cursor worker (--force; never --yolo by default).',
   'prefs.orchestrationGrokReadOnly':
@@ -1813,6 +1817,14 @@ export const en = {
     'The Grok usage card shows your plan and how much of it you used, and every provider shows loading and errors the same way.',
   'whatsNew.fork.v010.note46':
     'Codex and Grok terminals with an OpenAgentLink role now load its tools on Windows.',
+  'whatsNew.fork.v010.note47':
+    'Onetho can download and install signed updates from its own releases on Windows. Installing one closes the terminals and agents running inside it.',
+  'whatsNew.fork.v010.note48':
+    'Claude roles can be read-only: those workers read and search files, and cannot write, run commands or use the web.',
+  'whatsNew.fork.v010.note49':
+    'Claude sessions opened outside Onetho can use its orchestration. Turn it on per project in Edit project → Agents; it covers the whole Git repository.',
+  'whatsNew.fork.v010.note50':
+    'Messages waiting for a worker are no longer lost when Onetho closes. Restart takes them to the new worker, and a worker that fails reports them.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',
@@ -2142,6 +2154,24 @@ export const en = {
   'crud.editProjectWorktrees': 'Worktrees',
   'crud.editProjectMerge': 'Merge',
   'crud.editProjectAgentSettings': 'Agent settings',
+  'crud.externalClaudeOrchestration': 'Orchestration for external Claude sessions',
+  'crud.externalClaudeOrchestrationDesc':
+    'Only new Claude sessions pick up this change. It covers the whole Git repository, including worktrees and other projects within it. Keep Onetho open. Workers can write files and use quota.',
+  'crud.externalClaudeNoFolder': 'Set a project folder first.',
+  'crud.externalClaudeForeign':
+    'An onetho MCP entry already exists here and is not managed by this bridge. It will be left untouched.',
+  'crud.externalClaudeOtherInstallation':
+    'The entry points to another Onetho installation. Turn this on to use this installation instead.',
+  'crud.externalClaudePreferencesDisabled':
+    'Orchestration is disabled in Preferences. This connection cannot be used until it is enabled.',
+  'crud.externalClaudeBridgeMissing':
+    'The Onetho bridge is missing. Restart Onetho to prepare it again.',
+  'crud.externalClaudeTaskCopy':
+    'This is an Onetho working copy, not the project. You can only turn off an existing connection.',
+  'crud.externalClaudeFolderMissing': 'The saved project folder no longer exists.',
+  'crud.externalClaudeRoot': 'Claude project folder',
+  'crud.externalClaudeRootChanged': 'The folder changed. Check the new path before trying again.',
+  'crud.externalClaudeError': 'Could not read or update the local Claude MCP configuration.',
   'crud.editProjectAgentSettingsDesc':
     'Configure how this project creates and validates agent worktrees.',
   'crud.editProjectWorktreeMode': 'Default worktree mode',
@@ -2864,8 +2894,7 @@ export const en = {
   'orchestrator.modelSourceTitle': 'Model: {source}',
   'orchestrator.effortSourceTitle': 'Effort: {source}',
   'orchestrator.readOnly': 'read-only',
-  'orchestrator.readOnlyTitle':
-    'Started in a read-only sandbox: it reads files and runs commands but cannot write',
+  'orchestrator.readOnlyTitle': 'Started with read-only permissions',
   'orchestrator.writable': 'writable',
   'orchestrator.writableTitle':
     'This job can write files and run shell commands in its working directory',
@@ -2914,6 +2943,7 @@ export const en = {
   'orchestrator.runCount': '{count} runs',
   'orchestrator.selectRun': 'Open this run and bring it into view',
   'orchestrator.plannerEyebrow': 'planner',
+  'orchestrator.externalPlanner': 'Outside Onetho',
   'orchestrator.plannerNodeTitle': 'Open the terminal this planner runs in',
   'orchestrator.plannerGone': 'The terminal this planner ran in is no longer open',
   'orchestrator.plannerInMainWindow': "Open this planner's terminal from the main window",

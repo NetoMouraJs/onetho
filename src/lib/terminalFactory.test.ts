@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { sidebarTerminalDisplayName } from './terminalFactory'
-import type { Terminal } from './types'
+import { getProjectRepoRoot, sidebarTerminalDisplayName } from './terminalFactory'
+import type { Project, Terminal } from './types'
 
 // A sidebar row prefers a live auto-derived title (Claude's session title, or the active
 // sub-tab's agent-type name) over Terminal.name — but an explicit rename (customName) has to
@@ -44,5 +44,34 @@ describe('sidebarTerminalDisplayName', () => {
   it('an explicit rename wins over the active sub-tab name', () => {
     const terminal = terminalWith({ name: 'tests', customName: true })
     expect(sidebarTerminalDisplayName(terminal, null)).toBe('tests')
+  })
+})
+
+describe('getProjectRepoRoot', () => {
+  it('ignores a newer worker in both direct and worktree folder searches', () => {
+    const worker = terminalWith({
+      id: 'worker',
+      kind: 'worker',
+      tabs: [],
+      cwd: 'C:/other/.alethe/worktrees/task',
+      lastUsedAt: 20,
+    })
+    const project: Project = {
+      id: 'app',
+      name: 'App',
+      groupId: null,
+      terminals: [terminalWith({ cwd: 'C:/app', tabs: [], lastUsedAt: 10 }), worker],
+      layoutMode: 'auto',
+      collapsed: false,
+      createdAt: 0,
+    }
+    expect(getProjectRepoRoot(project)).toBe('C:/app')
+    expect(getProjectRepoRoot({ ...project, terminals: [worker] })).toBe('')
+    const worktree = terminalWith({
+      cwd: 'C:/app/.alethe/worktrees/task',
+      tabs: [],
+      worktreeAgentId: 'agent',
+    })
+    expect(getProjectRepoRoot({ ...project, terminals: [worker, worktree] })).toBe('C:/app')
   })
 })

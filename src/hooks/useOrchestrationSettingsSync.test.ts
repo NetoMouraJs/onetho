@@ -50,13 +50,26 @@ describe('useOrchestrationSettingsSync', () => {
 
     useProjectsStore.setState({ hydrated: true })
     await waitFor(() =>
-      expect(applied).toHaveBeenLastCalledWith(EMPTY_PROJECTS_FILE.preferences.orchestration),
+      expect(applied).toHaveBeenLastCalledWith(
+        EMPTY_PROJECTS_FILE.preferences.orchestration,
+        false,
+      ),
     )
 
     const { preferences, setPreferences } = useProjectsStore.getState()
     setPreferences({ orchestration: { ...preferences.orchestration, roles: [reviewer] } })
     await waitFor(() =>
-      expect(applied).toHaveBeenLastCalledWith(expect.objectContaining({ roles: [reviewer] })),
+      expect(applied).toHaveBeenLastCalledWith(
+        expect.objectContaining({ roles: [reviewer] }),
+        false,
+      ),
+    )
+    setPreferences({ enabledFeatures: { ...preferences.enabledFeatures, orchestrator: true } })
+    await waitFor(() =>
+      expect(applied).toHaveBeenLastCalledWith(
+        expect.objectContaining({ roles: [reviewer] }),
+        true,
+      ),
     )
   })
 })

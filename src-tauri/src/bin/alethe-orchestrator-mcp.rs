@@ -15,6 +15,9 @@ mod brand;
 #[allow(dead_code)]
 mod orchestrator_core;
 
+#[path = "../orchestrator_bridge.rs"]
+mod orchestrator_bridge;
+
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::Command;
@@ -44,6 +47,11 @@ fn resolve_codex() -> Option<PathBuf> {
 }
 
 fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--connect") {
+        orchestrator_bridge::run(args.next().as_deref());
+        return;
+    }
     let core = Core::default();
 
     match resolve_codex() {

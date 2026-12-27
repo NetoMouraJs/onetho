@@ -25,6 +25,7 @@ import { ColorPalettePopover } from './ColorPalettePopover'
 import controls from './controls.module.css'
 import { EditProjectAgentSettings } from './EditProjectAgentSettings'
 import styles from './EditProjectModal.module.css'
+import { ExternalClaudeOrchestration } from './ExternalClaudeOrchestration'
 import { ImageInput } from './ImageInput'
 import { LocalOverrideToggle } from './LocalOverrideToggle'
 import { Modal } from './Modal'
@@ -565,6 +566,10 @@ export function EditProjectModal() {
                 onGraphifyEnabledChange={setGraphifyEnabledState}
                 gsdWatcherEnabled={gsdWatcherEnabled}
                 onGsdWatcherEnabledChange={setGsdWatcherEnabledState}
+              />
+              <ExternalClaudeOrchestration
+                key={project.pendingRelocation ? '' : toolingRepo}
+                repo={project.pendingRelocation ? '' : toolingRepo}
               />
             </div>
           ) : null}

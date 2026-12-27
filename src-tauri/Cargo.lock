@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "alethe"
-version = "0.1.0-rc08"
+version = "0.1.0-rc09"
 dependencies = [
  "base64 0.22.1",
  "bzip2",

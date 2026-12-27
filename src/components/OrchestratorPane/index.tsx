@@ -35,6 +35,7 @@ import { startAgentCanvasMirror } from '../../lib/agentCanvasMirror'
 import { formatReset } from '../../lib/agentCanvasUtils'
 import { agentLabel } from '../../lib/agentProviders'
 import { fmtUsd } from '../../lib/costFormat'
+import { isExternalPlanner, useExternalProjectView } from '../../lib/externalPlannerProject'
 import { type MessageKey, type TFunction, useT } from '../../lib/i18n'
 import { canAnswerJob } from '../../lib/jobCapabilities'
 import {
@@ -685,6 +686,7 @@ type PlannerNodeProps = {
 
 function PlannerNode({ group, node, theme, onReveal, detached, bind, t }: PlannerNodeProps) {
   const name = group.label ?? t('orchestrator.noPlanner')
+  const external = isExternalPlanner(group.id)
   return (
     <article
       ref={(element) => bind(node.id, element)}
@@ -699,9 +701,11 @@ function PlannerNode({ group, node, theme, onReveal, detached, bind, t }: Planne
         title={
           onReveal
             ? t('orchestrator.plannerNodeTitle')
-            : detached
-              ? t('orchestrator.plannerInMainWindow')
-              : t('orchestrator.plannerGone')
+            : external
+              ? `${name} · ${t('orchestrator.externalPlanner')}`
+              : detached
+                ? t('orchestrator.plannerInMainWindow')
+                : t('orchestrator.plannerGone')
         }
         onPointerDown={(event) => event.stopPropagation()}
         onClick={() => onReveal?.()}
@@ -714,7 +718,9 @@ function PlannerNode({ group, node, theme, onReveal, detached, bind, t }: Planne
           className={styles.glyph}
         />
         <span className={styles.plannerText}>
-          <span className={styles.plannerKind}>{t('orchestrator.plannerEyebrow')}</span>
+          <span className={styles.plannerKind}>
+            {t(external ? 'orchestrator.externalPlanner' : 'orchestrator.plannerEyebrow')}
+          </span>
           <span className={styles.plannerName}>{name}</span>
         </span>
         <span className={styles.plannerCount}>
@@ -828,19 +834,22 @@ type PlannerTabProps = {
 
 function PlannerTab({ group, selected, theme, shells, onSelect, t }: PlannerTabProps) {
   const name = group.label ?? t('orchestrator.noPlanner')
+  const external = isExternalPlanner(group.id)
   // Liveness of the planner's own terminal - never derived from its jobs, which can all be
   // finished (or there may be none at all) while the terminal itself is still very much connected.
   const terminalAlive = useTerminalsStore((state) =>
     group.id !== null ? (state.byPtyId[group.id]?.alive ?? false) : false,
   )
   const { count, live } = plannerTabActivity(group.jobs.length, shells, group.id, terminalAlive)
-  const title = group.label
-    ? live
-      ? group.agent && !group.label.includes(agentLabel(group.agent))
-        ? t('orchestrator.plannerTitle', { label: group.label, agent: group.agent })
-        : group.label
-      : t('orchestrator.plannerGone')
-    : t('orchestrator.noPlannerTitle')
+  const title = external
+    ? `${name} · ${t('orchestrator.externalPlanner')}`
+    : group.label
+      ? live
+        ? group.agent && !group.label.includes(agentLabel(group.agent))
+          ? t('orchestrator.plannerTitle', { label: group.label, agent: group.agent })
+          : group.label
+        : t('orchestrator.plannerGone')
+      : t('orchestrator.noPlannerTitle')
   const alert = selected ? null : attentionOf(group.counts)
 
   return (
@@ -850,6 +859,7 @@ function PlannerTab({ group, selected, theme, shells, onSelect, t }: PlannerTabP
       aria-selected={selected}
       className={styles.tab}
       data-state={group.state}
+      data-external={external ? 'true' : undefined}
       data-live={live ? 'true' : 'false'}
       data-selected={selected ? 'true' : undefined}
       title={title}
@@ -858,8 +868,11 @@ function PlannerTab({ group, selected, theme, shells, onSelect, t }: PlannerTabP
       onClick={() => onSelect(plannerKey(group))}
     >
       <AgentGlyph agent={group.agent} theme={theme} size={13} className={styles.glyph} />
-      <span className={styles.dot} aria-hidden />
+      {!external && <span className={styles.dot} aria-hidden />}
       <span className={styles.tabName}>{name}</span>
+      {external && (
+        <span className={styles.externalPlanner}>{t('orchestrator.externalPlanner')}</span>
+      )}
       {alert ? (
         <span className={styles.tabAlert} data-lane={alert.lane}>
           {t(ATTENTION_LABEL[alert.lane], { count: alert.count })}
@@ -1028,6 +1041,12 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   )
   const projectCwd = project?.defaultCwd ?? null
 
+  const resolveExternalProject = useExternalProjectView(projects, snapshot.planners)
+  const registrations = useMemo(
+    () => new Map(snapshot.planners.map((planner) => [planner.id, planner])),
+    [snapshot.planners],
+  )
+
   const projectSubagentNodes = useMemo(
     () => subagentNodes.filter((node) => !node.plannerId || projectTabs.has(node.plannerId)),
     [subagentNodes, projectTabs],
@@ -1039,11 +1058,24 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     const native = nativeSubagentJobs(subagentNodes, nodeCosts)
     const all = native.length > 0 ? [...snapshot.jobs, ...native] : snapshot.jobs
     return all.filter(({ plannerId, cwd }) => {
+      if (plannerId && isExternalPlanner(plannerId)) {
+        return resolveExternalProject(registrations.get(plannerId), cwd)?.id === projectId
+      }
       if (plannerId && workspacePtyIds.has(plannerId)) return projectTabs.has(plannerId)
       // Without a folder nothing ties a closed planner's work to this project.
       return projectCwd ? isCwdWithin(cwd, projectCwd) : !plannerId
     })
-  }, [snapshot.jobs, subagentNodes, nodeCosts, projectTabs, workspacePtyIds, projectCwd])
+  }, [
+    snapshot.jobs,
+    subagentNodes,
+    nodeCosts,
+    projectTabs,
+    workspacePtyIds,
+    projectCwd,
+    registrations,
+    resolveExternalProject,
+    projectId,
+  ])
   // Every planner id these jobs could point at, so a shortcut's visibility can react to that one
   // terminal dying without depending on the whole `byPtyId` map (which changes for any terminal).
   const jobPlannerIds = useMemo(
@@ -1084,15 +1116,39 @@ export const OrchestratorPane = memo(function OrchestratorPane({
   )
   const runs = useMemo(() => activeGroup?.runs ?? [], [activeGroup])
   const plannerId = activeGroup?.id ?? null
-  const liveActivePlannerId = plannerId !== null && projectTabs.has(plannerId) ? plannerId : null
+  const liveActivePlannerId =
+    plannerId !== null && (projectTabs.has(plannerId) || isExternalPlanner(plannerId))
+      ? plannerId
+      : null
+  const externalPlannerIds = useMemo(
+    () =>
+      new Set(
+        snapshot.jobs.flatMap((job) =>
+          job.plannerId && isExternalPlanner(job.plannerId) ? [job.plannerId] : [],
+        ),
+      ),
+    [snapshot.jobs],
+  )
   const shells = useMemo(
     () =>
       shellsForBoard(snapshot.shells, {
         activePlannerId: liveActivePlannerId,
         workspacePtyIds,
         projectCwd,
+        externalPlannerIds,
+        externalShellInProject: (ownerId, cwd) =>
+          resolveExternalProject(registrations.get(ownerId), cwd)?.id === projectId,
       }),
-    [snapshot.shells, liveActivePlannerId, workspacePtyIds, projectCwd],
+    [
+      snapshot.shells,
+      liveActivePlannerId,
+      workspacePtyIds,
+      projectCwd,
+      externalPlannerIds,
+      registrations,
+      resolveExternalProject,
+      projectId,
+    ],
   )
   const shellById = useMemo(() => new Map(shells.map((shell) => [shell.id, shell])), [shells])
   const layoutShells = useMemo<LayoutShell[]>(
@@ -1128,7 +1184,8 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     ? finishedSubagentIds(subagentNodes, menuJob.plannerId)
     : []
   const plannerTarget = useMemo(
-    () => (plannerId ? findPlannerTerminal(projects, plannerId) : null),
+    () =>
+      plannerId && !isExternalPlanner(plannerId) ? findPlannerTerminal(projects, plannerId) : null,
     [projects, plannerId],
   )
   const inspectorTarget = useMemo((): InspectorTarget | null => {
@@ -1760,7 +1817,9 @@ export const OrchestratorPane = memo(function OrchestratorPane({
                 selected={plannerKey(group) === activeKey}
                 theme={theme}
                 shells={
-                  group.id !== null && projectTabs.has(group.id) ? snapshot.shells : EMPTY.shells
+                  group.id !== null && (projectTabs.has(group.id) || isExternalPlanner(group.id))
+                    ? snapshot.shells
+                    : EMPTY.shells
                 }
                 onSelect={openPlanner}
                 t={t}

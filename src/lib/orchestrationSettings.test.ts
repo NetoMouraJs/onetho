@@ -42,6 +42,10 @@ describe('role extras', () => {
         ?.kind,
     ).toBe('flag')
     expect(roleProfileProblem(role({ env: { path: 'x' } }))).toEqual({ kind: 'env', value: 'path' })
+    expect(roleProfileProblem(role({ env: { onetho_worker: '0' } }))).toEqual({
+      kind: 'env',
+      value: 'onetho_worker',
+    })
     expect(roleProfileProblem(role({ env: { AI_MEMORY_X: '1' } }))?.kind).toBe('env')
     expect(roleProfileProblem(role({ extraArgs: ['-c', 'x=1'], env: { CODEX_HOME: 'y' } }))).toBe(
       null,
@@ -56,6 +60,66 @@ describe('role extras', () => {
       kind: 'mcpUnsupported',
       value: 'codex',
     })
+  })
+
+  it.each([
+    '--settings',
+    '--settings=x',
+    '--tools',
+    '--allowedTools',
+    '--allowed-tools',
+    '--mcp-config',
+    '--agents',
+    '--plugin-dir',
+    '-x',
+    'loose value',
+  ])('refuses %s on a read-only Claude role', (arg) => {
+    const readOnly = role({ agent: 'claude', readOnly: true, extraArgs: [arg] })
+    expect(roleProfileProblem(readOnly)).toEqual({ kind: 'claudeReadOnlyArg', value: arg })
+    expect(roleProfileProblem({ ...readOnly, readOnly: false })).toBe(null)
+  })
+
+  it.each([
+    [true, []],
+    [true, ['--add-dir', 'a']],
+    [true, ['--add-dir', 'a', 'b']],
+    [true, ['--add-dir=a']],
+    [true, ['--append-system-prompt', 'value']],
+    [true, ['--append-system-prompt=value']],
+    [true, ['--add-dir=-a', '--append-system-prompt=-value']],
+    [true, ['--add-dir', 'a', 'b', '--append-system-prompt', 'value', '--add-dir=c']],
+    [false, ['--add-dir']],
+    [false, ['--append-system-prompt']],
+    [false, ['--add-dir=']],
+    [false, ['--append-system-prompt=']],
+    [false, ['--add-dir', '']],
+    [false, ['--append-system-prompt', '']],
+    [false, ['--add-dir', '-a']],
+    [false, ['--append-system-prompt', '-value']],
+    [false, ['--add-dir', '--append-system-prompt', 'value']],
+    [false, ['--append-system-prompt', '--add-dir', 'a']],
+    [false, ['--append-system-prompt', 'value', 'extra']],
+    [false, ['--append-system-prompt=value', 'extra']],
+    [false, ['--add-dir=a', 'b']],
+    [false, ['--add-dir', 'a', 'b', '--tools']],
+    [false, ['--append-system-prompt', 'value', '--tools']],
+    [false, ['--add-dir', 'a', '--append-system-prompt']],
+  ] as const)('expects validity %s for read-only Claude arguments %j', (valid, args) => {
+    const problem = roleProfileProblem(
+      role({ agent: 'claude', readOnly: true, extraArgs: [...args] }),
+    )
+    expect(problem?.kind ?? null).toBe(valid ? null : 'claudeReadOnlyArg')
+  })
+
+  it('rejects MCP on a read-only Claude role', () => {
+    const readOnly = role({ agent: 'claude', readOnly: true })
+    expect(roleProfileProblem({ ...readOnly, allowMcp: true })).toEqual({
+      kind: 'claudeReadOnlyMcp',
+    })
+    expect(isValidRole(readOnly)).toBe(true)
+    expect(normalizeOrchestrationSettings({ roles: [readOnly] }).roles).toEqual([
+      { ...readOnly, allowMcp: false },
+    ])
   })
 
   it('keeps the extras of a stored role and drops a role whose extras are malformed', () => {

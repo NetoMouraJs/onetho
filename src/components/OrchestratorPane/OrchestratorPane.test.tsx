@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { OrchestratorShell } from '../../lib/tauri'
+import * as git from '../../lib/tauri/git'
 
 const fixtures = vi.hoisted(() => {
   const project = {
@@ -229,6 +230,78 @@ function groupedWith(ptyId: string | null) {
 }
 
 describe('OrchestratorPane planner ownership', () => {
+  it('shows external sessions by registration folder, with distinct names and no terminal action', async () => {
+    vi.spyOn(git, 'gitExternalRepositoryRoot').mockImplementation(async (path) => path)
+    const [job] = fixtures.snapshot.jobs
+    fixtures.projects = [
+      fixtures.project,
+      { ...fixtures.project, id: 'project-2', defaultCwd: 'C:/repo2', terminals: [] },
+    ]
+    fixtures.jobs.mockResolvedValue({
+      ...fixtures.snapshot,
+      planners: [
+        { id: 'session-one', label: 'repo (11111111)', agent: 'claude', cwd: 'C:/repo' },
+        { id: 'session-two', label: 'repo (22222222)', agent: 'claude', cwd: 'c:/REPO' },
+        { id: 'session-empty', label: 'repo (33333333)', agent: 'claude', cwd: 'C:/repo' },
+        { id: 'session-foreign', label: 'repo2 (44444444)', agent: 'claude', cwd: 'C:/repo2' },
+      ],
+      jobs: [
+        {
+          ...job,
+          id: 'one',
+          plannerId: 'session-one',
+          spec: 'First external job',
+          cwd: 'C:/repo2',
+        },
+        { ...job, id: 'two', plannerId: 'session-two', spec: 'Second external job' },
+        { ...job, id: 'foreign', plannerId: 'session-foreign', spec: 'Foreign external job' },
+      ],
+    })
+    render(board)
+    const first = await screen.findByRole('tab', { name: 'repo (11111111)' })
+    const second = screen.getByRole('tab', { name: 'repo (22222222)' })
+    expect(first).toHaveTextContent('orchestrator.externalPlanner')
+    expect(second).toHaveTextContent('orchestrator.externalPlanner')
+    expect(screen.queryByRole('tab', { name: 'repo (33333333)' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'repo2 (44444444)' })).toBeNull()
+    fireEvent.click(first)
+    expect(screen.getByText('First external job')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: /^orchestrator.externalPlanner repo \(11111111\)/ }),
+    ).toBeDisabled()
+    fireEvent.click(second)
+    expect(screen.getByText('Second external job')).toBeVisible()
+    expect(screen.queryByText('First external job')).toBeNull()
+    expect(screen.queryByText('Foreign external job')).toBeNull()
+  })
+
+  it('does not show an external job in the work folder while Git is resolving its session', async () => {
+    const [job] = fixtures.snapshot.jobs
+    const lookup = vi.spyOn(git, 'gitExternalRepositoryRoot')
+    let resolve!: (root: string) => void
+    lookup.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done
+      }),
+    )
+    lookup.mockImplementation(async (path) => path)
+    fixtures.projects = [
+      fixtures.project,
+      { ...fixtures.project, id: 'project-2', defaultCwd: 'C:/app', terminals: [] },
+    ]
+    fixtures.jobs.mockResolvedValue({
+      ...fixtures.snapshot,
+      planners: [{ id: 'session-linked', label: 'Linked', agent: 'claude', cwd: 'C:/app-feature' }],
+      jobs: [{ ...job, plannerId: 'session-linked', spec: 'Linked job' }],
+    })
+    render(board)
+    await waitFor(() => expect(lookup).toHaveBeenCalledWith('C:/app-feature'))
+    expect(screen.queryByRole('tab', { name: 'Linked' })).toBeNull()
+    await act(async () => resolve('C:/app'))
+    await waitFor(() => expect(lookup).toHaveBeenCalledWith('C:/app'))
+    expect(screen.queryByRole('tab', { name: 'Linked' })).toBeNull()
+  })
+
   it('keeps foreign work off a standalone board and recovers ownerless and historical work by folder', async () => {
     fixtures.projects = [
       fixtures.project,

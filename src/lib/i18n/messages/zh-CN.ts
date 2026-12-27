@@ -910,7 +910,11 @@ export const zhCN: Record<MessageKey, string> = {
   'prefs.orchestrationCustomModel': '使用“{value}”',
   'prefs.orchestrationClaudeModelLatest': '{name}（最新）',
   'prefs.orchestrationClaudeModelExtra': '{name}（最新，可能消耗额外额度）',
-  'prefs.orchestrationCodexOnly': '仅限 Codex 工作者',
+  'prefs.orchestrationClaudeReadOnly':
+    '仅能读取和搜索文件。无法写入、运行命令（包括 git 和测试）、启动子代理、访问网页或 MCP。',
+  'prefs.orchestrationClaudeReadOnlyArg':
+    '只读 Claude 角色的参数无效：{arg}。仅允许使用 --add-dir 和 --append-system-prompt，每个选项都必须提供一个值。',
+  'prefs.orchestrationClaudeReadOnlyMcp': '只读 Claude 角色无法使用 MCP。',
   'prefs.orchestrationCursorReadOnly':
     '默认开启：Ask 模式禁止写入和 Shell。关闭后才是显式可写的 Cursor 工作者（--force；默认绝不用 --yolo）。',
   'prefs.orchestrationGrokReadOnly':
@@ -1531,6 +1535,14 @@ export const zhCN: Record<MessageKey, string> = {
     'Grok 用量卡片显示你的套餐及已用量，所有提供商以相同方式显示加载和错误状态。',
   'whatsNew.fork.v010.note46':
     '带有 OpenAgentLink 角色的 Codex 和 Grok 终端现在可在 Windows 上加载其工具。',
+  'whatsNew.fork.v010.note47':
+    'Onetho 可以在 Windows 上下载并安装来自其自身发布版本的签名更新。安装更新会关闭其中正在运行的终端和代理。',
+  'whatsNew.fork.v010.note48':
+    'Claude 角色可以设为只读：这些工作代理可以读取和搜索文件，但不能写入、运行命令或使用网络。',
+  'whatsNew.fork.v010.note49':
+    '在 Onetho 外部打开的 Claude 会话可以使用其编排功能。请在“编辑项目 → 智能体”中按项目启用；它适用于整个 Git 仓库。',
+  'whatsNew.fork.v010.note50':
+    'Onetho 关闭时，等待发送给工作代理的消息不再丢失。重启会将其转给新的工作代理，失败的工作代理会在报告中列出它们。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',
@@ -1840,6 +1852,19 @@ export const zhCN: Record<MessageKey, string> = {
   'crud.editProjectWorktrees': '工作树',
   'crud.editProjectMerge': '合并',
   'crud.editProjectAgentSettings': '代理设置',
+  'crud.externalClaudeOrchestration': '为外部 Claude 会话启用编排',
+  'crud.externalClaudeOrchestrationDesc':
+    '更改仅对新的 Claude 会话生效，范围涵盖整个 Git 仓库，包括工作树和其中的其他项目。请保持 Onetho 打开。工作代理可以写入文件并消耗配额。',
+  'crud.externalClaudeNoFolder': '请先设置项目文件夹。',
+  'crud.externalClaudeForeign': '此处已有非此桥接器管理的 onetho MCP 条目，将保持原样。',
+  'crud.externalClaudeOtherInstallation': '该条目指向另一个 Onetho 安装。打开开关以使用当前安装。',
+  'crud.externalClaudePreferencesDisabled': '编排已在首选项中禁用。启用编排后才能使用此连接。',
+  'crud.externalClaudeBridgeMissing': 'Onetho 桥接程序缺失。请重启 Onetho 以重新准备桥接程序。',
+  'crud.externalClaudeTaskCopy': '这是 Onetho 的工作副本，而非项目本身。只能关闭已有连接。',
+  'crud.externalClaudeFolderMissing': '已保存的项目文件夹已不存在。',
+  'crud.externalClaudeRoot': 'Claude 项目文件夹',
+  'crud.externalClaudeRootChanged': '文件夹已更改。请确认新路径后再试。',
+  'crud.externalClaudeError': '无法读取或更新 Claude 本地 MCP 配置。',
   'crud.editProjectAgentSettingsDesc': '配置此项目如何创建和验证代理工作树。',
   'crud.editProjectWorktreeMode': '默认工作树模式',
   'crud.editProjectGitWorktree': 'Git 工作树（快速）',
@@ -2530,7 +2555,7 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.modelSourceTitle': '模型：{source}',
   'orchestrator.effortSourceTitle': '推理强度：{source}',
   'orchestrator.readOnly': '只读',
-  'orchestrator.readOnlyTitle': '在只读沙箱中启动：可以读取文件和运行命令，但不能写入',
+  'orchestrator.readOnlyTitle': '以只读权限启动',
   'orchestrator.writable': '可写',
   'orchestrator.writableTitle': '此任务可以在工作目录中写入文件并运行 Shell 命令',
   'orchestrator.status.queued': '等待空位',
@@ -2551,6 +2576,7 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.runCount': '{count} 次运行',
   'orchestrator.selectRun': '打开这个运行并将其显示出来',
   'orchestrator.plannerEyebrow': '计划者',
+  'orchestrator.externalPlanner': '在 Onetho 外部',
   'orchestrator.plannerNodeTitle': '打开该计划器运行的终端',
   'orchestrator.plannerGone': '这个计划程序运行的终端已不再打开',
   'orchestrator.plannerInMainWindow': '从主窗口打开此规划器的终端',
