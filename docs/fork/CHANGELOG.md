@@ -15,6 +15,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- A session can no longer steer, send to, answer, cancel or release a worker that belongs to
+  another session still open. The board can still act on any worker. When the owner has closed,
+  another session can take the work
+  ([#193](https://github.com/NetoMouraJs/onetho/issues/193)).
 - Edit project shows its five section tabs with the full names, and saving keeps the post-merge
   action. A project with no saved choice opens on Close agent terminal, matching the merge
   ([#197](https://github.com/NetoMouraJs/onetho/issues/197)).
