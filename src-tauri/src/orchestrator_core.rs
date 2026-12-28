@@ -1893,6 +1893,8 @@ const NO_MORE_MESSAGES: &str =
 const UNDELIVERED_LIMIT: usize = 8_000;
 /// Outcome of a worker that Restart stopped. Its messages wait for the one that replaces it.
 const OUTCOME_REPLACED: &str = "replaced";
+/// Restart refused because the old job was read-only and the role can now write. The role name follows.
+const RESTART_GAINED_WRITE: &str = "restart_gained_write";
 const OUTCOME_CANCELLED: &str = "cancelled";
 /// The agent's account has no quota left.
 const OUTCOME_USAGE_LIMIT: &str = "usage_limit";
@@ -6092,24 +6094,6 @@ impl Core {
         cancelled
     }
 
-    /// Restart stopped the worker and could not make a new one, so its messages wait after all.
-    fn report_not_replaced(&self, job_id: &str) {
-        {
-            let mut inner = guard(&self.inner);
-            let Some(job) = inner.jobs.get_mut(job_id).filter(|job| job.settled()) else {
-                return;
-            };
-            let outcome = job.outcome.clone();
-            let Some(note) = job.report_waiting() else {
-                return;
-            };
-            inner.push_delivery(DELIVERY_DONE, job_id, outcome, note);
-            self.notify(&inner);
-        }
-        self.persist();
-        self.signal.notify_all();
-    }
-
     fn stop_worker(&self, job_id: &str, outcome: &str, text: &str) {
         let staged = {
             let mut inner = guard(&self.inner);
@@ -8233,41 +8217,31 @@ fn restart_arguments(job: &Job) -> Map<String, Value> {
     arguments
 }
 
-/// The board's Restart: runs a worker's request again as a new worker under the same planner,
-/// stopping the old one first while it is still active. Messages the old one did not get move to the
-/// new one, after its task. If no new one can be made, they stay with the old for another try.
+/// The board's Restart: runs a worker's request again as a new worker under the same planner.
+/// The old one stops only after the new one can be made. Messages the old one did not get move to
+/// the new one, after its task. If no new one can be made, the old one keeps running with them.
 pub fn restart_job(core: &Core, job_id: &str) -> Result<Value, String> {
-    let (arguments, planner, active, playbook) = {
+    let (arguments, planner, playbook) = {
         let inner = guard(&core.inner);
         let job = inner
             .jobs
             .get(job_id)
             .ok_or_else(|| format!("unknown job {job_id}"))?;
-        let active = [STATUS_QUEUED, STATUS_RUNNING, STATUS_BLOCKED].contains(&job.status.as_str());
         (
             restart_arguments(job),
             job.planner_id.clone(),
-            active,
             job.playbook.clone(),
         )
     };
     core.refuse_if_external_disabled(planner.as_deref())?;
     core.refuse_if_day_blocked()?;
-    if active {
-        core.stop_worker(job_id, OUTCOME_REPLACED, "stopped to start again");
-    }
     let restarted = call_tool_for(
         core,
         "oc_delegate",
         &arguments,
         planner.as_deref(),
         Some(job_id),
-    )
-    .inspect_err(|_| {
-        if active {
-            core.report_not_replaced(job_id);
-        }
-    })?;
+    )?;
     core.confirm_room_messages(job_id);
     // The rerun repeats the resolved agent, model and effort, so it keeps the phase it ran for.
     if let Some(tag) = playbook {
@@ -8594,6 +8568,19 @@ fn dispatch_tool_with(
                 (Value::String("never".into()), "workspace-write".to_string())
             };
             let approval_policy = approval_policy.to_string();
+            // A Restart re-resolves the role. Read-only work must not come back writable.
+            if let Some(old_id) = replaces {
+                let old_read_only = guard(&core.inner)
+                    .jobs
+                    .get(old_id)
+                    .ok_or_else(|| format!("unknown job {old_id}"))?
+                    .sandbox
+                    == SANDBOX_READ_ONLY;
+                if old_read_only && sandbox != SANDBOX_READ_ONLY {
+                    let name = role.as_deref().unwrap_or(agent.as_str());
+                    return Err(format!("{RESTART_GAINED_WRITE}:{name}"));
+                }
+            }
             let timeout_ms = match arguments.get("timeoutSeconds").and_then(Value::as_u64) {
                 Some(0) => None,
                 Some(seconds) => Some(seconds.saturating_mul(1000)),
@@ -8682,6 +8669,17 @@ fn dispatch_tool_with(
                 }
             } else {
                 prepared = ids.iter().map(|_| (cwd.clone(), None)).collect();
+            }
+
+            // Stop only now: a refusal above leaves the old worker, its process and its messages.
+            if let Some(old_id) = replaces {
+                let active = guard(&core.inner)
+                    .jobs
+                    .get(old_id)
+                    .is_some_and(|job| !job.settled());
+                if active {
+                    core.stop_worker(old_id, OUTCOME_REPLACED, "stopped to start again");
+                }
             }
 
             let mut created = Vec::new();
@@ -11960,6 +11958,35 @@ mod lifecycle_tests {
         assert!(waiting_texts(&core).is_empty());
     }
 
+    fn role_named(name: &str, agent: &str, read_only: bool) -> Role {
+        serde_json::from_value(json!({
+            "name": name,
+            "agent": agent,
+            "readOnly": read_only,
+        }))
+        .expect("role")
+    }
+
+    fn read_only_role_job(agent: &str, role: &str) -> Job {
+        Job {
+            agent: agent.into(),
+            role: Some(role.into()),
+            sandbox: SANDBOX_READ_ONLY.into(),
+            web_search: false,
+            inbox: waiting_message(),
+            ..limited(0, STATUS_RUNNING)
+        }
+    }
+
+    fn assert_still_running_with_message(core: &Core) {
+        let inner = guard(&core.inner);
+        let job = &inner.jobs["job-01"];
+        assert_eq!(job.status, STATUS_RUNNING);
+        drop(inner);
+        assert_eq!(waiting_texts(core), ["do this instead"]);
+        assert!(guard(&core.inner).deliveries.is_empty());
+    }
+
     #[test]
     fn a_restart_that_fails_keeps_the_message_for_another_try() {
         let core = core_with(vec![Job {
@@ -11970,18 +11997,176 @@ mod lifecycle_tests {
         }]);
         guard(&core.inner).max_concurrent = 0;
         restart_job(&core, "job-01").expect_err("no such role");
-        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_CANCELLED);
-        assert_eq!(waiting_texts(&core), ["do this instead"]);
-        let told = last_delivery(&core);
-        assert!(told.ends_with("do this instead"), "{told}");
-        let report = guard(&core.inner).jobs["job-01"].report.clone();
-        assert!(report.starts_with("stopped to start again"), "{report}");
-        assert!(report.ends_with(&told), "{report}");
+        assert_still_running_with_message(&core);
 
         guard(&core.inner).jobs.get_mut("job-01").expect("job").role = None;
         let new = replacement_of(&core, "job-01");
         assert_eq!(waiting_texts_of(&core, &new), ["do this instead"]);
         assert!(waiting_texts(&core).is_empty());
+    }
+
+    #[test]
+    fn a_restart_refuses_a_read_only_role_that_can_now_write() {
+        for agent in ["codex", "claude", "cursor", "grok"] {
+            let (child, stdin) = holding_stdin();
+            let child = Arc::new(Mutex::new(child));
+            let core = core_with(vec![Job {
+                child: Some(child.clone()),
+                stdin: Some(stdin),
+                ..read_only_role_job(agent, "reviewer")
+            }]);
+            guard(&core.inner).max_concurrent = 0;
+            guard(&core.inner).roles = vec![role_named("reviewer", agent, false)];
+            let error = restart_job(&core, "job-01").expect_err(agent);
+            assert_eq!(error, "restart_gained_write:reviewer", "{agent}: {error}");
+            assert_still_running_with_message(&core);
+            assert!(
+                Arc::ptr_eq(
+                    guard(&core.inner).jobs["job-01"]
+                        .child
+                        .as_ref()
+                        .expect("same process"),
+                    &child
+                ),
+                "{agent}"
+            );
+            assert!(
+                guard(&child).try_wait().expect("wait").is_none(),
+                "{agent} process ended"
+            );
+            kill_tree(&mut guard(&child));
+            let _ = guard(&child).wait();
+        }
+    }
+
+    #[test]
+    fn a_restart_refuses_an_invalid_role_and_leaves_the_worker_running() {
+        let core = core_with(vec![read_only_role_job("grok", "reviewer")]);
+        guard(&core.inner).max_concurrent = 0;
+        guard(&core.inner).roles = vec![serde_json::from_value(json!({
+            "name": "reviewer",
+            "agent": "grok",
+            "readOnly": true,
+            "extraArgs": ["--yolo"],
+        }))
+        .expect("role")];
+        let error = restart_job(&core, "job-01").expect_err("invalid role");
+        assert!(error.contains("cannot pass"), "{error}");
+        assert_still_running_with_message(&core);
+    }
+
+    #[test]
+    fn a_restart_whose_worktree_cannot_be_made_leaves_the_worker_running() {
+        let worktree = PathBuf::from("C:/onetho-181-missing")
+            .join(".alethe")
+            .join("worktrees")
+            .join("job-01");
+        let core = core_with(vec![Job {
+            worktree: Some(worktree.to_string_lossy().into_owned()),
+            cwd: worktree.to_string_lossy().into_owned(),
+            ..read_only_role_job("claude", "reviewer")
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        guard(&core.inner).roles = vec![role_named("reviewer", "claude", true)];
+        let error = restart_job(&core, "job-01").expect_err("worktree");
+        assert!(error.contains("isolate needs a git repository"), "{error}");
+        assert_still_running_with_message(&core);
+    }
+
+    #[test]
+    fn a_restart_runs_when_the_role_is_unchanged_or_becomes_read_only() {
+        let same = core_with(vec![read_only_role_job("claude", "reviewer")]);
+        guard(&same.inner).max_concurrent = 0;
+        guard(&same.inner).roles = vec![role_named("reviewer", "claude", true)];
+        let new = replacement_of(&same, "job-01");
+        assert_eq!(guard(&same.inner).jobs["job-01"].status, STATUS_CANCELLED);
+        assert_eq!(
+            guard(&same.inner).jobs["job-01"].outcome.as_deref(),
+            Some(OUTCOME_REPLACED)
+        );
+        assert_eq!(waiting_texts_of(&same, &new), ["do this instead"]);
+        assert_eq!(guard(&same.inner).jobs[&new].sandbox, SANDBOX_READ_ONLY);
+
+        let narrowed = core_with(vec![Job {
+            sandbox: "workspace-write".into(),
+            ..read_only_role_job("codex", "writer")
+        }]);
+        guard(&narrowed.inner).max_concurrent = 0;
+        guard(&narrowed.inner).roles = vec![role_named("writer", "codex", true)];
+        let new = replacement_of(&narrowed, "job-01");
+        assert_eq!(
+            guard(&narrowed.inner).jobs["job-01"].outcome.as_deref(),
+            Some(OUTCOME_REPLACED)
+        );
+        assert_eq!(guard(&narrowed.inner).jobs[&new].sandbox, SANDBOX_READ_ONLY);
+        assert_eq!(waiting_texts_of(&narrowed, &new), ["do this instead"]);
+    }
+
+    #[test]
+    fn a_restart_refusal_does_not_change_a_job_that_already_ended() {
+        let core = core_with(vec![Job {
+            status: STATUS_DONE.into(),
+            outcome: Some("succeeded".into()),
+            ended_at: Some(2),
+            ..read_only_role_job("claude", "reviewer")
+        }]);
+        guard(&core.inner).roles = vec![role_named("reviewer", "claude", false)];
+        let error = restart_job(&core, "job-01").expect_err("gained write");
+        assert_eq!(error, "restart_gained_write:reviewer");
+        let inner = guard(&core.inner);
+        let job = &inner.jobs["job-01"];
+        assert_eq!(job.status, STATUS_DONE);
+        assert_eq!(job.outcome.as_deref(), Some("succeeded"));
+        assert_eq!(job.inbox.len(), 1);
+    }
+
+    #[test]
+    fn a_planner_repeating_a_task_is_not_the_restart_write_check() {
+        let core = core_with(vec![Job {
+            status: STATUS_FAILED.into(),
+            outcome: Some("failed".into()),
+            ended_at: Some(2),
+            ..read_only_role_job("claude", "reviewer")
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        guard(&core.inner).roles = vec![role_named("reviewer", "claude", false)];
+        let mut arguments = Map::new();
+        arguments.insert("cwd".into(), json!(std::env::temp_dir().to_string_lossy()));
+        arguments.insert(
+            "tasks".into(),
+            json!([guard(&core.inner).jobs["job-01"].spec.clone()]),
+        );
+        arguments.insert("role".into(), json!("reviewer"));
+        dispatch_tool(&core, "oc_delegate", &arguments, Some("p")).expect("planner repeat");
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_FAILED);
+    }
+
+    #[test]
+    fn a_grok_restart_takes_the_role_effort_and_a_message_keeps_the_original() {
+        let core = core_with(vec![Job {
+            effort: Some("high".into()),
+            ..read_only_role_job("grok", "reviewer")
+        }]);
+        guard(&core.inner).max_concurrent = 0;
+        guard(&core.inner).roles = vec![serde_json::from_value(json!({
+            "name": "reviewer",
+            "agent": "grok",
+            "readOnly": true,
+            "effort": "low",
+        }))
+        .expect("role")];
+        core.send_message("job-01", "keep going".into())
+            .expect("message");
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].effort.as_deref(),
+            Some("high")
+        );
+        let new = replacement_of(&core, "job-01");
+        assert_eq!(guard(&core.inner).jobs[&new].effort.as_deref(), Some("low"));
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].effort.as_deref(),
+            Some("high")
+        );
     }
 
     #[test]
@@ -12003,17 +12188,31 @@ mod lifecycle_tests {
         };
         let done = std::sync::atomic::AtomicBool::new(false);
         let seen = thread::scope(|scope| {
-            let watcher = scope.spawn(|| {
+            let (ready_tx, ready_rx) = channel();
+            let done = &done;
+            let copies = &copies;
+            let watcher = scope.spawn(move || {
                 let mut seen = Vec::new();
+                let mut announced = false;
                 loop {
                     // Read before looking, so there is one reading even on a busy machine.
                     let last = done.load(Ordering::SeqCst);
-                    seen.extend(copies());
+                    if let Some(count) = copies() {
+                        seen.push(count);
+                        if !announced {
+                            let _ = ready_tx.send(());
+                            announced = true;
+                        }
+                    }
                     if last {
                         return seen;
                     }
                 }
             });
+            // The watcher can otherwise start after Restart has already finished.
+            ready_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the store was read before restart");
             replacement_of(&core, "job-01");
             done.store(true, Ordering::SeqCst);
             watcher.join().expect("watched")

@@ -2643,6 +2643,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.menuClearFinishedSubagents': '清除已完成的子代理',
   'orchestrator.stopFailed': '无法停止工作者',
   'orchestrator.restartFailed': '无法重启工作者',
+  'orchestrator.restartGainedWrite':
+    '角色 {role} 现在可以写入，而这项工作原本只读。请恢复该角色，或请规划者安排一项新工作。',
   'orchestrator.askLabel': '等你',
   'orchestrator.askCommand': '它想要运行一个命令。',
   'orchestrator.askFileChange': '它想更改文件。',

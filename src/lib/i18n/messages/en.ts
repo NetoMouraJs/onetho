@@ -3074,6 +3074,8 @@ export const en = {
   'orchestrator.menuRemove': 'Remove',
   'orchestrator.menuClearFinishedSubagents': 'Clear finished subagents',
   'orchestrator.restartFailed': 'Could not restart the worker',
+  'orchestrator.restartGainedWrite':
+    'Role {role} can now write, and this work was read-only. Restore the role, or ask the planner for new work.',
   'orchestrator.inspectorClose': 'Close',
   'orchestrator.shellCwd': 'in {path}',
   'orchestrator.noPlannerForShortcuts':

@@ -3124,6 +3124,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.menuRemove': 'Remover',
   'orchestrator.menuClearFinishedSubagents': 'Limpar subagentes concluídos',
   'orchestrator.restartFailed': 'Não foi possível reiniciar o worker',
+  'orchestrator.restartGainedWrite':
+    'O papel {role} agora pode escrever, e este trabalho era somente leitura. Restaure o papel ou peça um trabalho novo ao planner.',
   'orchestrator.inspectorClose': 'Fechar',
   'orchestrator.shellCwd': 'em {path}',
   'orchestrator.noPlannerForShortcuts':
