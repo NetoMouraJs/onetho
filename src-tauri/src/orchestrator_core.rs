@@ -12188,17 +12188,31 @@ mod lifecycle_tests {
         };
         let done = std::sync::atomic::AtomicBool::new(false);
         let seen = thread::scope(|scope| {
-            let watcher = scope.spawn(|| {
+            let (ready_tx, ready_rx) = channel();
+            let done = &done;
+            let copies = &copies;
+            let watcher = scope.spawn(move || {
                 let mut seen = Vec::new();
+                let mut announced = false;
                 loop {
                     // Read before looking, so there is one reading even on a busy machine.
                     let last = done.load(Ordering::SeqCst);
-                    seen.extend(copies());
+                    if let Some(count) = copies() {
+                        seen.push(count);
+                        if !announced {
+                            let _ = ready_tx.send(());
+                            announced = true;
+                        }
+                    }
                     if last {
                         return seen;
                     }
                 }
             });
+            // The watcher can otherwise start after Restart has already finished.
+            ready_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the store was read before restart");
             replacement_of(&core, "job-01");
             done.store(true, Ordering::SeqCst);
             watcher.join().expect("watched")
