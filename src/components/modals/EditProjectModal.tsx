@@ -34,6 +34,8 @@ function isGroupColor(value: string): value is (typeof GROUP_COLORS)[number] {
   return (GROUP_COLORS as readonly string[]).includes(value)
 }
 
+const DEFAULT_MERGE_POST_ACTION = 'closeTerminal' as const
+
 export function EditProjectModal() {
   const t = useT()
   const open = useUiStore((s) => s.openModal === 'editProject')
@@ -53,6 +55,7 @@ export function EditProjectModal() {
   const setConflictAgentModel = useProjectsStore((s) => s.setConflictAgentModel)
   const setGraphifyEnabled = useProjectsStore((s) => s.setGraphifyEnabled)
   const setAutoWorktree = useProjectsStore((s) => s.setAutoWorktree)
+  const setMergePostAction = useProjectsStore((s) => s.setMergePostAction)
   const cleanupOrphanWorktrees = useProjectsStore((s) => s.cleanupOrphanWorktrees)
   const isCleaningOrphans = useProjectsStore((s) => s.isCleaningOrphans)
   const merge = useMergeStore()
@@ -78,7 +81,7 @@ export function EditProjectModal() {
   const [autoWorktree, setAutoWorktreeState] = useState(false)
   const [mergePostAction, setMergePostActionState] = useState<
     'relocateToNewBranch' | 'relocateKeepSession' | 'closeTerminal'
-  >('relocateToNewBranch')
+  >(DEFAULT_MERGE_POST_ACTION)
   const [branches, setBranches] = useState<string[]>([])
   const [mergeSource, setMergeSource] = useState('')
   const [mergeTarget, setMergeTarget] = useState('')
@@ -129,6 +132,7 @@ export function EditProjectModal() {
     setColor(project.color || GROUP_COLORS[0])
     setIconUrl(project.iconUrl ?? '')
     seedAgentFields(project)
+    setMergePostActionState(project.mergePostAction ?? DEFAULT_MERGE_POST_ACTION)
     setActiveTab('focus')
     setIsColorPopoverOpen(false)
 
@@ -270,6 +274,11 @@ export function EditProjectModal() {
 
     if (autoWorktree !== (project.autoWorktree ?? false)) {
       setAutoWorktree(project.id, autoWorktree)
+    }
+
+    const savedPostAction = project.mergePostAction ?? DEFAULT_MERGE_POST_ACTION
+    if (mergePostAction !== savedPostAction) {
+      setMergePostAction(project.id, mergePostAction)
     }
 
     if (gsdWatcherEnabled !== project.gsdWatcherEnabled) {
