@@ -50,6 +50,17 @@ export function statusTitle(status: OrchestratorJob['status'], t: TFunction): st
   return undefined
 }
 
+const RESTART_GAINED_WRITE = 'restart_gained_write:'
+
+/** Why a Restart was refused, in the user's language when the core sends a code. */
+export function restartFailureBody(error: unknown, t: TFunction): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (!message.startsWith(RESTART_GAINED_WRITE)) return message
+  return t('orchestrator.restartGainedWrite', {
+    role: message.slice(RESTART_GAINED_WRITE.length),
+  })
+}
+
 export function playbookChip(
   playbook: OrchestratorJobPlaybook,
   t: TFunction,

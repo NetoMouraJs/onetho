@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { OrchestratorShell } from '../../lib/tauri'
+import { orchestratorRestart, type OrchestratorShell } from '../../lib/tauri'
 import * as git from '../../lib/tauri/git'
 
 const fixtures = vi.hoisted(() => {
@@ -59,6 +59,7 @@ const fixtures = vi.hoisted(() => {
       roles: [],
     },
     jobs: vi.fn(),
+    pushToast: vi.fn(),
     push: undefined as ((snapshot: unknown) => void) | undefined,
     listen: vi.fn((handler: (snapshot: unknown) => void) => {
       fixtures.push = handler
@@ -139,7 +140,7 @@ vi.mock('../../stores/terminalsStore', () => ({
 }))
 vi.mock('../../stores/uiStore', () => {
   const state = {
-    pushToast: vi.fn(),
+    pushToast: fixtures.pushToast,
     openModal_: vi.fn(),
     setActiveTerminal: vi.fn(),
     setActiveView: vi.fn(),
@@ -153,7 +154,19 @@ vi.mock('./OrchestratorInspector', () => ({ OrchestratorInspector: () => null })
 vi.mock('./ShellNode', () => ({
   ShellNode: ({ shell }: { shell: OrchestratorShell }) => <span>{shell.name}</span>,
 }))
-vi.mock('./WorkerContextMenu', () => ({ WorkerContextMenu: () => null }))
+vi.mock('./WorkerContextMenu', () => ({
+  WorkerContextMenu: ({
+    job,
+    onRestart,
+  }: {
+    job: { id: string }
+    onRestart: (id: string) => void
+  }) => (
+    <button type="button" onClick={() => onRestart(job.id)}>
+      Restart
+    </button>
+  ),
+}))
 vi.mock('../XTermView/terminalWrite', () => ({ writePtyChunked: vi.fn() }))
 
 import { OrchestratorPane } from './index'
@@ -187,6 +200,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   resizeCallback = undefined
   fixtures.snapshot.jobs[0].routing = null
+  fixtures.snapshot.jobs[0].status = 'running'
+  fixtures.pushToast.mockClear()
 })
 
 const board = (
@@ -639,5 +654,35 @@ describe('OrchestratorPane routing notes', () => {
     const note = await screen.findByText('orchestrator.routingRule worker')
     expect(note.textContent).not.toContain('undefined')
     expect(note).toHaveAttribute('data-verdict', 'rule')
+  })
+})
+
+describe('OrchestratorPane restart refusal', () => {
+  it('shows why a restart was refused', async () => {
+    fixtures.snapshot.jobs[0].status = 'failed'
+    vi.mocked(orchestratorRestart).mockRejectedValue(new Error('restart_gained_write:reviewer'))
+    render(<OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />)
+    fireEvent.contextMenu(await screen.findByText('Build a thing'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart' }))
+    await waitFor(() => {
+      expect(fixtures.pushToast).toHaveBeenCalledWith({
+        title: 'orchestrator.restartFailed',
+        body: 'orchestrator.restartGainedWrite reviewer',
+      })
+    })
+  })
+
+  it('shows the restart error when the refusal is not the write check', async () => {
+    fixtures.snapshot.jobs[0].status = 'failed'
+    vi.mocked(orchestratorRestart).mockRejectedValue(new Error('unknown role gone'))
+    render(<OrchestratorPane projectId="project-1" terminal={{ id: 'board-terminal' } as never} />)
+    fireEvent.contextMenu(await screen.findByText('Build a thing'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Restart' }))
+    await waitFor(() => {
+      expect(fixtures.pushToast).toHaveBeenCalledWith({
+        title: 'orchestrator.restartFailed',
+        body: 'unknown role gone',
+      })
+    })
   })
 })

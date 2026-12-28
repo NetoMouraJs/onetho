@@ -125,6 +125,7 @@ import {
   formatTokens,
   outcomeLabel,
   playbookChip,
+  restartFailureBody,
   statusTitle,
 } from './nodeFormat'
 import { type InspectorTarget, OrchestratorInspector } from './OrchestratorInspector'
@@ -1403,7 +1404,7 @@ export const OrchestratorPane = memo(function OrchestratorPane({
     try {
       await action()
     } catch (error) {
-      pushToast({ title: failure, body: error instanceof Error ? error.message : String(error) })
+      pushToast({ title: failure, body: restartFailureBody(error, t) })
     }
   }
 

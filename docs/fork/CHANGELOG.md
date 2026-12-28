@@ -15,6 +15,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- Restart no longer gives a worker more access than the job had. If its role can now write and the
+  job was read-only, Restart is refused and the reason is shown. A refused Restart leaves the old
+  worker running, with its process and its waiting messages
+  ([#181](https://github.com/NetoMouraJs/onetho/issues/181)).
 - A correction to a Claude worker that has finished starts it again instead of waiting in silence. Two
   corrections in a row arrive together and in order, one that could not be sent is not kept, and none
   is lost when Onetho closes. A message Claude drops, because it was interrupted at once or its

@@ -387,4 +387,42 @@ describe('AgentsPanel', () => {
     await act(async () => {})
     expect(orchestratorClearFinished).toHaveBeenCalledWith(null)
   })
+
+  it('shows why a restart was refused, including when the action is Resume', async () => {
+    vi.mocked(orchestratorRestart).mockRejectedValue(new Error('restart_gained_write:reviewer'))
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([
+        job({ id: 'job-2', spec: 'Review the parser', status: 'failed' }),
+        job({ id: 'job-3', spec: 'Old work', status: 'interrupted' }),
+      ]),
+    )
+    render(<AgentsPanel />)
+
+    const failed = (await screen.findByText('Review the parser')).closest('article')
+    fireEvent.click(within(failed!).getByRole('button', { name: 'Restart' }))
+    await act(async () => {})
+    expect(useUiStore.getState().toasts.at(-1)?.body).toBe(
+      'Role reviewer can now write, and this work was read-only. Restore the role, or ask the planner for new work.',
+    )
+
+    const interrupted = screen.getByText('Old work').closest('article')
+    fireEvent.click(within(interrupted!).getByRole('button', { name: 'Resume' }))
+    await act(async () => {})
+    expect(useUiStore.getState().toasts.at(-1)?.body).toBe(
+      'Role reviewer can now write, and this work was read-only. Restore the role, or ask the planner for new work.',
+    )
+  })
+
+  it('shows the restart error when the refusal is not the write check', async () => {
+    vi.mocked(orchestratorRestart).mockRejectedValue(new Error('unknown role gone'))
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([job({ id: 'job-2', spec: 'Review the parser', status: 'failed' })]),
+    )
+    render(<AgentsPanel />)
+
+    const card = (await screen.findByText('Review the parser')).closest('article')
+    fireEvent.click(within(card!).getByRole('button', { name: 'Restart' }))
+    await act(async () => {})
+    expect(useUiStore.getState().toasts.at(-1)?.body).toBe('unknown role gone')
+  })
 })
