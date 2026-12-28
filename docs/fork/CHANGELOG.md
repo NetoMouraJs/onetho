@@ -8,6 +8,11 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- Configure reasoning effort for Grok orchestration roles and keep it across worker turns
+  ([#161](https://github.com/NetoMouraJs/onetho/issues/161)).
+
 ### Fixed
 
 - A correction to a Claude worker that has finished starts it again instead of waiting in silence. Two

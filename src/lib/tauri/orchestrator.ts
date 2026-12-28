@@ -300,7 +300,7 @@ export type OrchestratorJob = {
   role: string | null
   /** The model the planner delegated this worker on; null when it runs on the CLI's default. */
   model: string | null
-  /** Codex reasoning effort the planner asked for; null keeps the CLI's own setting. */
+  /** Reasoning effort the planner asked for; null keeps the CLI's own setting. */
   effort: string | null
   /** Started in a read-only sandbox: it can read and run commands but not write. */
   readOnly: boolean

@@ -174,7 +174,7 @@ pub fn find_worker_program_in(bin: &Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::orchestrator_core::{
-        call_tool, Launcher, Planner, Published, RoomItem, ShellHost, WorkerRooms,
+        call_tool, restart_job, Launcher, Planner, Published, RoomItem, ShellHost, WorkerRooms,
     };
     use std::fs;
     use std::sync::Mutex;
@@ -303,6 +303,26 @@ mod tests {
         }
     }
 
+    fn assert_effort(run: &GrokRun, effort: &str) {
+        #[cfg(windows)]
+        {
+            let launch: Value = serde_json::from_str(&launched(run)).unwrap();
+            let args = launch["arguments"].as_array().unwrap();
+            assert!(
+                args.windows(2).any(|pair| {
+                    pair[0] == "--reasoning-effort" && pair[1] == effort
+                }),
+                "{args:?}"
+            );
+        }
+        #[cfg(not(windows))]
+        assert!(
+            run.command.contains(&format!("'--reasoning-effort' '{effort}'")),
+            "{}",
+            run.command
+        );
+    }
+
     #[test]
     fn messages_for_a_queued_grok_worker_follow_its_task() {
         let core = Core::default();
@@ -358,7 +378,7 @@ mod tests {
             serde_json::from_value(json!({
                 "maxConcurrent": 1,
                 "defaultTimeoutSeconds": 0,
-                "roles": [{ "name": "review", "agent": "grok", "readOnly": true }]
+                "roles": [{ "name": "review", "agent": "grok", "readOnly": true, "effort": "high" }]
             }))
             .unwrap(),
         );
@@ -381,6 +401,7 @@ mod tests {
 
         assert_eq!(core.counts(), (1, 1));
         let first = shell(&core, "job-01");
+        assert_effort(&first, "high");
         assert_eq!(
             call(
                 &core,
@@ -399,6 +420,7 @@ mod tests {
         assert!(guard(&host.stopped).contains(&pty_id("job-02", second.serial)));
 
         let follow_up = shell(&core, "job-01");
+        assert_effort(&follow_up, "high");
         assert_ne!(follow_up.serial, first.serial);
         assert_eq!(follow_up.previous_session.as_deref(), Some("grok-session"));
         core.shell_exited(
@@ -423,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_refuses_unsupported_permission_and_effort_options_before_start() {
+    fn grok_refuses_unsupported_permission_and_web_search_options_before_start() {
         let core = Core::default();
         for (parameters, error) in [
             (
@@ -439,8 +461,8 @@ mod tests {
                 "askForApproval is not supported for grok jobs",
             ),
             (
-                json!({ "tasks": ["test"], "agent": "grok", "readOnly": true, "effort": "low" }),
-                "effort",
+                json!({ "tasks": ["test"], "agent": "grok", "readOnly": true, "webSearch": true }),
+                "Grok workers do not support webSearch overrides",
             ),
         ] {
             assert!(call(&core, None, "oc_delegate", parameters)
@@ -448,6 +470,52 @@ mod tests {
                 .contains(error));
         }
         assert!(core.snapshot()["jobs"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn direct_grok_effort_survives_restoring_and_repeating_a_job() {
+        let dir = grok_bin_fixture("effort-restore");
+        let store = dir.join("board.json");
+        let core = Core::default();
+        core.set_store(store.clone());
+        core.set_shell_host(Arc::new(RecordingHost::default()));
+        core.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        let receipt = call(
+            &core,
+            None,
+            "oc_delegate",
+            json!({ "tasks": ["test"], "agent": "grok", "readOnly": true, "effort": "low", "cwd": dir }),
+        )
+        .unwrap();
+        assert_eq!(receipt["accepted"], 1);
+        let first = shell(&core, "job-01");
+        assert_effort(&first, "low");
+        complete(&core, "job-01", &first, "first answer");
+        drop(core);
+
+        let restored = Core::default();
+        restored.set_store(store);
+        restored.restore();
+        restored.set_shell_host(Arc::new(RecordingHost::default()));
+        restored.set_launcher(Launcher::grok_headless(PathBuf::from("fake-grok.exe")));
+        call(
+            &restored,
+            None,
+            "oc_send",
+            json!({ "jobId": "job-01", "message": "Follow up" }),
+        )
+        .unwrap();
+        let resumed = shell(&restored, "job-01");
+        assert_eq!(resumed.previous_session.as_deref(), Some("grok-session"));
+        assert_effort(&resumed, "low");
+        complete(&restored, "job-01", &resumed, "second answer");
+
+        restart_job(&restored, "job-01").unwrap();
+        let repeated = shell(&restored, "job-02");
+        assert_eq!(repeated.previous_session, None);
+        assert_effort(&repeated, "low");
+        complete(&restored, "job-02", &repeated, "repeated answer");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

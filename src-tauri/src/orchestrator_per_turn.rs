@@ -42,6 +42,8 @@ pub enum ArgSlot {
     Cwd(&'static str),
     /// Flag name, then the model; omitted when the opening has no model.
     Model(&'static str),
+    /// Flag name, then the effort; omitted when the opening has no effort.
+    Effort(&'static str),
     /// Flag name, then the session to resume; omitted on the first turn.
     Resume(&'static str),
     /// The prompt as its own argv element (never concatenated into a shell string).
@@ -175,6 +177,7 @@ pub const GROK: PerTurnManifest = PerTurnManifest {
         ArgSlot::Lit("Write,StrReplace,Shell"),
         ArgSlot::Cwd("--cwd"),
         ArgSlot::Model("--model"),
+        ArgSlot::Effort("--reasoning-effort"),
         ArgSlot::Resume("--resume"),
         ArgSlot::Extra,
     ],
@@ -191,6 +194,7 @@ pub const GROK: PerTurnManifest = PerTurnManifest {
         ArgSlot::Lit("Shell(git reset --hard*)"),
         ArgSlot::Cwd("--cwd"),
         ArgSlot::Model("--model"),
+        ArgSlot::Effort("--reasoning-effort"),
         ArgSlot::Resume("--resume"),
         ArgSlot::Extra,
     ],
@@ -499,6 +503,12 @@ pub fn expand_args(
                 if let Some(model) = opening.model {
                     args.push((*flag).into());
                     args.push(model.into());
+                }
+            }
+            ArgSlot::Effort(flag) => {
+                if let Some(effort) = opening.effort {
+                    args.push((*flag).into());
+                    args.push(effort.into());
                 }
             }
             ArgSlot::Resume(flag) => {
@@ -1075,6 +1085,80 @@ mod tests {
             "{message}"
         );
         assert!(message.chars().count() < 400, "{message}");
+    }
+
+    #[test]
+    fn grok_arguments_keep_exact_order_with_or_without_effort_and_resume() {
+        let mut opening = WorkerOpening {
+            cwd: ".",
+            prompt: "task",
+            resume_thread: None,
+            approval_policy: "never",
+            sandbox: "read-only",
+            web_search: false,
+            model: Some("grok-4.7"),
+            effort: None,
+            extra_args: &["--add-dir".into(), "docs".into()],
+            env: &[],
+            allow_mcp: false,
+            memory_args: &[],
+            memory_env: &[],
+        };
+        for (slots, permissions) in [
+            (
+                GROK.args_read_only,
+                vec!["--permission-mode", "plan", "--disallowed-tools", "Write,StrReplace,Shell"],
+            ),
+            (
+                GROK.args_writable,
+                vec![
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--deny",
+                    "Shell(git push*)",
+                    "--deny",
+                    "Shell(git reset --hard*)",
+                ],
+            ),
+        ] {
+            for effort in [None, Some("high")] {
+                opening.effort = effort;
+                for session in [None, Some("sess-1")] {
+                    let mut expected = vec!["-p", "task", "--output-format", "json"];
+                    expected.extend(permissions.iter().copied());
+                    expected.extend(["--cwd", ".", "--model", "grok-4.7"]);
+                    if let Some(effort) = effort {
+                        expected.extend(["--reasoning-effort", effort]);
+                    }
+                    if let Some(session) = session {
+                        expected.extend(["--resume", session]);
+                    }
+                    expected.extend(["--add-dir", "docs"]);
+                    assert_eq!(expand_args(slots, &opening, session), expected);
+                }
+            }
+        }
+        for slots in [CURSOR.args_read_only, CURSOR.args_writable] {
+            opening.effort = None;
+            let without = expand_args(slots, &opening, Some("sess-1"));
+            opening.effort = Some("high");
+            assert_eq!(expand_args(slots, &opening, Some("sess-1")), without);
+        }
+    }
+
+    #[test]
+    fn a_refused_grok_effort_names_the_levels_and_is_not_a_usage_limit() {
+        let reason = "--effort/--reasoning-effort: unknown effort level 'max'; use one of: low, medium, high, xhigh";
+        let json = json!({ "type": "error", "message": reason }).to_string();
+        let stderr = format!("{}Error: {reason}\n", GROK_WARNING.repeat(120));
+        for (output, stderr) in [(json.as_str(), stderr.as_str()), ("", stderr.as_str())] {
+            let failure = failed_turn(&GROK, output, stderr);
+            assert_eq!(
+                failure.message,
+                format!("Grok CLI exited with code 1: {reason}")
+            );
+            assert_eq!(failure.outcome(), "failed");
+        }
     }
 
     #[test]
