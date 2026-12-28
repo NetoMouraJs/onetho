@@ -2841,6 +2841,7 @@ export const zhCN: Record<MessageKey, string> = {
   'update.installing': '下载中… {percent}%',
   'update.later': '稍后',
   'update.error': '更新失败：{error}',
+  'update.installerNotStarted': '安装程序未能启动。终端和代理已关闭，请关闭 Onetho 后重新打开。',
   'update.checkFailedTitle': '无法检查更新',
   'update.checkFailedBody': 'Alethe 无法连接更新服务。请检查您的连接并重试。',
   'update.checkingAgain': '再次检查…',

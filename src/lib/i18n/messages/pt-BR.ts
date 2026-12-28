@@ -3318,6 +3318,8 @@ export const ptBR: Record<MessageKey, string> = {
   'update.installing': 'Baixando… {percent}%',
   'update.later': 'Depois',
   'update.error': 'Falha ao atualizar: {error}',
+  'update.installerNotStarted':
+    'O instalador não iniciou. Os terminais e agentes já foram encerrados, então feche o Onetho e abra-o de novo.',
   'update.checkFailedTitle': 'Não foi possível buscar atualizações',
   'update.checkFailedBody':
     'O Alethe não conseguiu acessar o serviço de atualização. Verifique sua conexão e tente novamente.',

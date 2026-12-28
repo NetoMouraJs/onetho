@@ -13,6 +13,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - A Grok worker that fails because the account has no quota left says so, with the time it resets,
   instead of pointing at the installation and the login. Other Grok and Cursor failures show what the
   CLI said ([#173](https://github.com/NetoMouraJs/onetho/issues/173)).
+- Updating from inside the app installs the new version. In 0.1.0-rc08 and 0.1.0-rc09 Onetho
+  downloaded the update and closed, but the installer closed with it and nothing was installed.
+  Those two versions still have that fault, so 0.1.0-rc10 has to be installed by hand; updates from
+  it on install by themselves ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
+- If the installer cannot start, Onetho shows its window again and says that it has to be reopened
+  ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
 
 ## [0.1.0] - 2026-12-26
 
