@@ -47,6 +47,7 @@ import {
   diffLineClass,
   formatElapsed,
   formatTokens,
+  outcomeLabel,
   playbookChip,
   statusTitle,
 } from '../OrchestratorPane/nodeFormat'
@@ -388,7 +389,7 @@ function WorkerView({ job, receivedAt, onClose }: WorkerViewProps) {
               {!showFeed ? briefBlock : null}
               <span className={styles.label}>{t('orchestrator.reportTab')}</span>
               {job.status === 'failed' && job.outcome ? (
-                <p className={styles.outcome}>{job.outcome}</p>
+                <p className={styles.outcome}>{outcomeLabel(job.outcome, t)}</p>
               ) : null}
               {report ? (
                 <div className={styles.reportBody}>

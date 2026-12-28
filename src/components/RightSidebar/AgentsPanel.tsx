@@ -26,6 +26,7 @@ import {
   sumJobCost,
 } from '../../lib/agentsPanelGroups'
 import { fmtUsd } from '../../lib/costFormat'
+import { isExternalPlanner, useExternalProjectView } from '../../lib/externalPlannerProject'
 import { useT } from '../../lib/i18n'
 import { canAnswerJob } from '../../lib/jobCapabilities'
 import { nativeSubagentJobs } from '../../lib/orchestratorSubagents'
@@ -132,9 +133,17 @@ export function AgentsPanel() {
     return scoped ? visible.filter((job) => job.plannerId === plannerPtyId) : visible
   }, [snapshot, subagentNodes, nodeCosts, plannerPtyId, scoped])
 
+  const resolveExternalProject = useExternalProjectView(projects, snapshot?.planners)
   const groups = useMemo(
-    () => groupAgentJobs(jobs, projects, snapshot?.planners ?? [], activeProject?.id ?? null),
-    [jobs, projects, snapshot?.planners, activeProject?.id],
+    () =>
+      groupAgentJobs(
+        jobs,
+        projects,
+        snapshot?.planners ?? [],
+        activeProject?.id ?? null,
+        resolveExternalProject,
+      ),
+    [jobs, projects, snapshot?.planners, activeProject?.id, resolveExternalProject],
   )
 
   const runningCount = jobs.filter((job) => job.status === 'running').length
@@ -378,10 +387,15 @@ function PlannerBlock({ planner, projectId, theme, onOpenBoard }: PlannerBlockPr
   const activeTab =
     terminal?.tabs.find((tab) => tab.id === terminal.activeTabId) ?? terminal?.tabs[0]
   const chatTitle = useSidebarChatTitle(activeTab)
+  const external = isExternalPlanner(planner.plannerId)
   const name = terminal
     ? sidebarTerminalDisplayName(terminal, chatTitle)
     : (planner.label ??
-      (planner.plannerId ? t('agentsPanel.plannerClosed') : t('agentsPanel.noPlanner')))
+      (external
+        ? planner.plannerId
+        : planner.plannerId
+          ? t('agentsPanel.plannerClosed')
+          : t('agentsPanel.noPlanner')))
   const canReveal = terminal !== null && projectId !== null
   const total = planner.active.length + planner.finished.length
 
@@ -395,13 +409,18 @@ function PlannerBlock({ planner, projectId, theme, onOpenBoard }: PlannerBlockPr
         title={
           canReveal
             ? t('orchestrator.plannerNodeTitle')
-            : planner.plannerId
-              ? t('orchestrator.plannerGone')
-              : undefined
+            : external
+              ? t('orchestrator.externalPlanner')
+              : planner.plannerId
+                ? t('orchestrator.plannerGone')
+                : undefined
         }
       >
         <AgentGlyph agent={planner.agent} theme={theme} size={13} className={styles.glyph} />
-        <span className={styles.plannerName}>{name}</span>
+        <span className={styles.plannerName}>
+          {name}
+          {external && ' · ' + t('orchestrator.externalPlanner')}
+        </span>
         <span className={styles.plannerCount}>{total}</span>
       </button>
       <div className={styles.plannerJobs}>

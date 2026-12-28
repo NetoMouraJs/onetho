@@ -40,6 +40,40 @@ describe('orchestrator shells', () => {
 })
 
 describe('shellsForBoard', () => {
+  it('attaches only the selected external session and leaves a jobless session detached', () => {
+    const shells = ['session-one', 'session-two', 'session-empty'].map((id) =>
+      makeShell({ id, owner: { kind: 'planner', id }, cwd: 'C:/elsewhere' }),
+    )
+    const common = {
+      workspacePtyIds: new Set<string>(),
+      projectCwd: 'C:/proj',
+      externalPlannerIds: new Set(['session-one', 'session-two']),
+      externalShellInProject: () => true,
+    }
+    expect(
+      shellsForBoard(shells, { ...common, activePlannerId: 'session-one' }).map(
+        ({ id, attachment }) => [id, attachment],
+      ),
+    ).toEqual([
+      ['session-one', 'attached'],
+      ['session-empty', 'detached'],
+    ])
+    expect(
+      shellsForBoard(shells, { ...common, activePlannerId: 'session-two' }).map(
+        ({ id, attachment }) => [id, attachment],
+      ),
+    ).toEqual([
+      ['session-two', 'attached'],
+      ['session-empty', 'detached'],
+    ])
+    expect(
+      shellsForBoard(shells, {
+        ...common,
+        activePlannerId: null,
+        externalShellInProject: () => false,
+      }),
+    ).toEqual([])
+  })
   it("keeps the active planner's shells regardless of cwd", () => {
     const shell = makeShell({ id: 'a', owner: { kind: 'planner', id: 'p1' }, cwd: 'C:\\elsewhere' })
     const result = shellsForBoard([shell], {

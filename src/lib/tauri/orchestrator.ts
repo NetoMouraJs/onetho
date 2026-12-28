@@ -352,6 +352,7 @@ export type OrchestratorPlanner = {
   id: string
   label: string
   agent: string
+  cwd?: string | null
 }
 
 export type OrchestratorShellStatus = 'running' | 'exited' | 'stopped'
@@ -421,8 +422,11 @@ export async function orchestratorSetConcurrency(limit: number): Promise<void> {
 }
 
 /** Hands the roles and limits from Preferences to the orchestrator. */
-export async function orchestratorApplySettings(settings: OrchestrationSettings): Promise<void> {
-  return invoke<void>('orchestrator_apply_settings', { settings })
+export async function orchestratorApplySettings(
+  settings: OrchestrationSettings,
+  enabled: boolean,
+): Promise<void> {
+  return invoke<void>('orchestrator_apply_settings', { settings: { ...settings, enabled } })
 }
 
 /** A model the installed Codex offers, with the efforts it accepts. */

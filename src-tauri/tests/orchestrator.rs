@@ -2332,7 +2332,7 @@ fn cancelling_through_the_core_settles_the_worker() {
 }
 
 #[test]
-fn steering_a_settled_claude_worker_queues_the_next_turn() {
+fn steering_a_settled_claude_worker_starts_the_next_turn() {
     let dir = workspace("claude-steer-idle");
     let core = Core::default();
     let transcript = concat!(
@@ -2341,29 +2341,149 @@ fn steering_a_settled_claude_worker_queues_the_next_turn() {
         r#"{"type":"result","is_error":false,"result":"CLAUDE_DONE_OK"}"#,
         "\n",
     );
-    core.set_launcher(fake_claude_launcher(&dir, transcript));
+    core.set_launcher(fake_claude_holding_launcher(&dir, transcript));
 
     call(
         &core,
         "oc_delegate",
         json!({ "tasks": ["finish quickly"], "cwd": dir.to_string_lossy(), "agent": "claude" }),
     );
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while core.snapshot()["jobs"][0]["status"] != "done" {
+        assert!(std::time::Instant::now() < deadline, "never settled");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let job_id = core.snapshot()["jobs"][0]["id"]
         .as_str()
         .expect("a job id")
         .to_string();
-    assert_eq!(core.snapshot()["jobs"][0]["status"], "done");
 
     let steered = call(
         &core,
         "oc_steer",
         json!({ "jobId": &job_id, "message": "one more thing" }),
     );
-    assert_eq!(steered["queued"], json!(job_id), "{steered}");
-    assert_eq!(steered["waiting"], json!(1), "{steered}");
+    assert_eq!(steered["sent"], json!(job_id), "{steered}");
+    assert_eq!(core.snapshot()["jobs"][0]["status"], "running");
+    core.cancel_jobs(&[job_id]);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "spawns the real Claude CLI and spends a few small requests"]
+fn a_real_claude_worker_takes_corrections_and_reports_a_conversation_that_is_gone() {
+    let dir = workspace("claude-real");
+    let launcher = || Launcher::claude_headless("claude".into());
+    let settled = |core: &Core| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            let job = core.snapshot()["jobs"][0].clone();
+            if !["queued", "running"].contains(&job["status"].as_str().unwrap_or_default()) {
+                return job;
+            }
+            assert!(std::time::Instant::now() < deadline, "never settled: {job}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    let steer = |core: &Core, message: &str| {
+        let arguments = json!({ "jobId": "job-01", "message": message });
+        call(core, "oc_steer", arguments)
+    };
+
+    let core = Core::default();
+    core.set_launcher(launcher());
+    call(
+        &core,
+        "oc_delegate",
+        json!({
+            "tasks": ["Reply with the single word: ready"],
+            "cwd": dir.to_string_lossy(),
+            "agent": "claude",
+            "model": "haiku",
+        }),
+    );
+    assert_eq!(settled(&core)["status"], "done");
+
+    let steered = steer(&core, "Reply with the single word: corrected");
+    assert_eq!(steered["sent"], "job-01", "{steered}");
+    let job = settled(&core);
+    let summary = job["summary"].to_string().to_lowercase();
+    assert!(summary.contains("corrected"), "{job}");
+
+    call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "Run the shell command: sleep 25. Then reply: late" }),
+    );
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    steer(&core, "Do not run anything. Reply with the word: alpha");
+    steer(&core, "After alpha, also write the word: beta");
+    let report = settled(&core)["summary"].to_string().to_lowercase();
+    assert!(
+        report.contains("alpha") && report.contains("beta"),
+        "{report}"
+    );
+    assert!(!report.contains("late"), "{report}");
+    core.cancel_jobs(&["job-01".into()]);
+
+    // Corrected as soon as it can be, which is before Claude takes the task or just after.
+    let core = Core::default();
+    core.set_launcher(launcher());
+    call(
+        &core,
+        "oc_delegate",
+        json!({
+            "tasks": ["Write the word: gamma. Nothing else, no tools."],
+            "cwd": dir.to_string_lossy(),
+            "agent": "claude",
+            "model": "haiku",
+        }),
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while core.snapshot()["jobs"][0]["threadId"].is_null() {
+        assert!(std::time::Instant::now() < deadline, "never started");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let steered = steer(&core, "In the same reply, also write the word: delta");
+    assert_eq!(steered["steered"], "job-01", "{steered}");
+    let report = settled(&core)["summary"].to_string().to_lowercase();
+    assert!(
+        report.contains("gamma") && report.contains("delta"),
+        "{report}"
+    );
+    core.cancel_jobs(&["job-01".into()]);
+
+    // The same worker after its conversation was deleted. Claude refuses it without a request.
+    let store = dir.join("orchestrator.json");
+    let record = json!({
+        "id": "job-01",
+        "agent": "claude",
+        "runId": "run-01",
+        "spec": "task",
+        "cwd": dir.to_string_lossy(),
+        "status": "done",
+        "threadId": "00000000-0000-4000-8000-000000000000",
+    });
+    std::fs::write(
+        &store,
+        json!({ "version": 2, "jobs": [record] }).to_string(),
+    )
+    .expect("store");
+    let core = Core::default();
+    core.set_launcher(launcher());
+    core.set_store(store);
+    core.restore();
+    call(
+        &core,
+        "oc_send",
+        json!({ "jobId": "job-01", "message": "keep this" }),
+    );
+    let job = settled(&core);
+    assert_eq!(job["status"], "failed", "{job}");
+    let report = job["summary"].as_str().unwrap_or_default();
+    assert!(report.starts_with("No conversation found"), "{report}");
+    assert!(report.ends_with("keep this"), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

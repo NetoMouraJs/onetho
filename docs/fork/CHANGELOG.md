@@ -10,26 +10,27 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Added
 
-- A stdio bridge lets external Claude sessions connect to a running Onetho with
-  their own planner identity and recover the connection when Onetho restarts.
-  Workers cannot use the bridge to delegate
-  ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
-- Claude roles can run read-only workers that read and search files without writing, running
-  commands (including git and tests), launching subagents, using the web or accessing MCP. Older
-  versions discard read-only Claude roles when loading orchestration settings
-  ([#151](https://github.com/NetoMouraJs/onetho/issues/151)).
-- Onetho can download and install signed Windows updates from its own GitHub releases.
 - Configure reasoning effort for Grok orchestration roles and keep it across worker turns
   ([#161](https://github.com/NetoMouraJs/onetho/issues/161)).
 
 ### Fixed
 
-- A message sent to a worker that is still waiting is no longer lost when Onetho closes: Restart takes
-  it to the new worker. When a worker fails with messages waiting, its report includes them.
-  Cancelling a worker discards what it had waiting, whichever agent it runs
-  ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).
+- A correction to a Claude worker that has finished starts it again instead of waiting in silence. Two
+  corrections in a row arrive together and in order, one that could not be sent is not kept, and none
+  is lost when Onetho closes. A message Claude drops, because it was interrupted at once or its
+  conversation no longer exists, goes with the correction or back to the queue
+  ([#188](https://github.com/NetoMouraJs/onetho/issues/188)).
+- A Grok worker that fails because the account has no quota left says so, with the time it resets,
+  instead of pointing at the installation and the login. Other Grok and Cursor failures show what the
+  CLI said ([#173](https://github.com/NetoMouraJs/onetho/issues/173)).
+- Updating from inside the app installs the new version. In 0.1.0-rc08 and 0.1.0-rc09 Onetho
+  downloaded the update and closed, but the installer closed with it and nothing was installed.
+  Those two versions still have that fault, so 0.1.0-rc10 has to be installed by hand; updates from
+  it on install by themselves ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
+- If the installer cannot start, Onetho shows its window again and says that it has to be reopened
+  ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
 
-## [0.1.0] - 2026-12-23
+## [0.1.0] - 2026-12-26
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
 
@@ -155,6 +156,16 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   saves the profile configuration. The Features row links to that page and warns
   while the option is on and setup is not ready
   ([#130](https://github.com/NetoMouraJs/onetho/issues/130)).
+- Enable orchestration for Claude sessions opened outside Onetho in Edit project (for Git
+  projects, the entire repository and its worktrees). Their jobs appear under distinct session
+  names on the project's board, and the connection recovers when Onetho restarts. Orchestration
+  must be enabled in Preferences
+  ([#163](https://github.com/NetoMouraJs/onetho/issues/163)).
+- Claude roles can run read-only workers that read and search files without writing, running
+  commands (including git and tests), launching subagents, using the web or accessing MCP. Older
+  versions discard read-only Claude roles when loading orchestration settings
+  ([#151](https://github.com/NetoMouraJs/onetho/issues/151)).
+- Onetho can download and install signed Windows updates from its own GitHub releases.
 
 ### Changed
 
@@ -279,3 +290,7 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
   ([#128](https://github.com/NetoMouraJs/onetho/issues/128)). Onetho now asks the Grok CLI
   (`grok usage --json`), which reads it with its own sign-in, and only falls back to reading the
   usage service itself when the CLI cannot answer.
+- A message sent to a worker that is still waiting is no longer lost when Onetho closes: Restart takes
+  it to the new worker. When a worker fails with messages waiting, its report includes them.
+  Cancelling a worker discards what it had waiting, whichever agent it runs
+  ([#170](https://github.com/NetoMouraJs/onetho/issues/170)).

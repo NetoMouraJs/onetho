@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatJobTokens } from './nodeFormat'
+import { formatJobTokens, outcomeLabel } from './nodeFormat'
+
+describe('outcomeLabel', () => {
+  const t = ((key: string) => key) as Parameters<typeof outcomeLabel>[1]
+
+  it('names a worker that ran out of quota and leaves other outcomes as they are', () => {
+    expect(outcomeLabel('usage_limit', t)).toBe('orchestrator.outcomeUsageLimit')
+    expect(outcomeLabel('failed', t)).toBe('failed')
+  })
+})
 
 describe('formatJobTokens', () => {
   const tokens = { total: { totalTokens: 844_402 } }

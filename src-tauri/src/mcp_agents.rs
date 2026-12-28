@@ -498,13 +498,23 @@ fn claude_project_key(repo: &Path) -> String {
     repo.to_string_lossy().replace('\\', "/")
 }
 
-fn normalized_project_key(raw: &str) -> String {
-    raw.replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
+pub(crate) fn normalized_project_key(raw: &str) -> String {
+    let windows = (raw.as_bytes().get(1) == Some(&b':') && raw.as_bytes()[0].is_ascii_alphabetic())
+        || raw.starts_with("\\\\")
+        || raw.starts_with("//");
+    if windows {
+        raw.replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    } else {
+        raw.trim_end_matches('/').to_string()
+    }
 }
 
 fn resolve_project_key(projects: &Map<String, Value>, wanted: &str) -> Option<String> {
+    if projects.contains_key(wanted) {
+        return Some(wanted.to_string());
+    }
     let needle = normalized_project_key(wanted);
     projects
         .keys()

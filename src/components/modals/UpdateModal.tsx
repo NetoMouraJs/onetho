@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { useT } from '../../lib/i18n'
-import { installPendingUpdate } from '../../lib/updater'
+import { installPendingUpdate, updateErrorKey } from '../../lib/updater'
 import { useUiStore } from '../../stores/uiStore'
 import controls from './controls.module.css'
 import { Modal } from './Modal'
@@ -64,7 +64,9 @@ export function UpdateModal() {
           <div className={styles.progressBar} style={{ transform: `scaleX(${percent / 100})` }} />
         </div>
       ) : null}
-      {phase === 'error' ? <p className={styles.error}>{t('update.error', { error })}</p> : null}
+      {phase === 'error' ? (
+        <p className={styles.error}>{t(updateErrorKey(error), { error })}</p>
+      ) : null}
     </Modal>
   )
 }

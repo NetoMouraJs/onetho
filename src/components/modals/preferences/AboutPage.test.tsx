@@ -34,6 +34,7 @@ vi.mock('../../../lib/dialog', () => ({
 }))
 
 vi.mock('../../../lib/updater', () => ({
+  updateErrorKey: vi.fn(() => 'update.error'),
   checkForUpdate: vi.fn(async () => null),
   installPendingUpdate: vi.fn(async () => {}),
   installRelease: vi.fn(() => new Promise<void>(() => {})),
