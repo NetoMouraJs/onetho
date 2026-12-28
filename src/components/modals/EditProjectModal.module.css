@@ -1,34 +1,39 @@
-.tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  margin: 0 0 16px;
-  padding: 3px;
+.layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-1);
   background: var(--bg-sunken);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
 }
-.tab {
-  min-width: 0;
+.navItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   min-height: 30px;
-  padding: 0 6px;
+  padding: 0 var(--space-2);
   color: var(--fg-muted);
   border-radius: var(--radius-sm);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
-.tab:hover {
+.navItem:hover {
   color: var(--fg);
   background: var(--panel-hover);
 }
-.tabActive {
+.navItemActive {
   color: var(--fg);
   background: var(--panel);
-  box-shadow: 0 0 0 1px var(--border-strong) inset;
+  box-shadow: 0 0 0 1px var(--accent) inset;
 }
 .panel {
   min-width: 0;
@@ -92,9 +97,4 @@
   font-size: 11px;
   line-height: 1.35;
   cursor: pointer;
-}
-@media (max-width: 520px) {
-  .tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
