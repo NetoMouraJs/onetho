@@ -64,7 +64,9 @@ export function UpdateModal() {
           <div className={styles.progressBar} style={{ transform: `scaleX(${percent / 100})` }} />
         </div>
       ) : null}
-      {phase === 'error' ? <p className={styles.error}>{t(updateErrorKey(error), { error })}</p> : null}
+      {phase === 'error' ? (
+        <p className={styles.error}>{t(updateErrorKey(error), { error })}</p>
+      ) : null}
     </Modal>
   )
 }
