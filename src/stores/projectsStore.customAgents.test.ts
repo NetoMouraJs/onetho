@@ -2,14 +2,19 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { relaunchAgentPty } from '../lib/agentRelaunch'
 import { customAgentTab } from '../lib/projectCustomAgents'
-import { worktreeProvision } from '../lib/tauri'
+import { gitInit, listenEventBus, worktreeProvision } from '../lib/tauri'
+import { getProjectRepoRoot } from '../lib/terminalFactory'
 import { EMPTY_PROJECTS_FILE, type Project, type SubTab } from '../lib/types'
 import { useProjectsStore } from './projectsStore'
 import { migrate } from './projectsStore.migrations'
+import { useSchedulerStore } from './schedulerStore'
 
 vi.mock('../lib/agentRelaunch', () => ({ relaunchAgentPty: vi.fn(async () => ({ args: [] })) }))
 vi.mock('../lib/tauri', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/tauri')>()),
+  listenEventBus: vi.fn(async () => () => {}),
+  publishEvent: vi.fn(async () => {}),
+  getSchedulerTasks: vi.fn(async () => []),
   worktreeProvision: vi.fn(async () => ({ path: 'D:/worktree' })),
   gitInit: vi.fn(async () => undefined),
 }))
@@ -21,6 +26,7 @@ const projectById = (id: string) => store().projects.find((project) => project.i
 beforeEach(() => {
   vi.mocked(relaunchAgentPty).mockClear()
   vi.mocked(worktreeProvision).mockClear()
+  vi.mocked(gitInit).mockClear()
   useProjectsStore.setState({ ...structuredClone(EMPTY_PROJECTS_FILE), hydrated: false })
 })
 
@@ -85,6 +91,21 @@ describe('project custom agents in the store', () => {
     expect(projectById(project.id).terminals).toEqual(before)
   })
 
+  it('keeps the project folder for an existing shell but moves it for a new shell', () => {
+    const project = store().createProject({ name: 'Repo', defaultCwd: 'D:/repo' })
+    const cwd = 'D:/elsewhere'
+    const view = store().createTerminal(project.id, {
+      name: 'Existing shell',
+      cwd,
+      firstTab: { type: 'shell', cwd, ptyId: 'orchestrator-shell-1' },
+    })
+    expect(view.tabs[0].ptyId).toBe('orchestrator-shell-1')
+    expect(view.cwd).toBe(cwd)
+    expect(projectById(project.id).defaultCwd).toBe('D:/repo')
+    store().createTerminal(project.id, { name: 'New shell', cwd, firstTab: { type: 'shell', cwd } })
+    expect(projectById(project.id).defaultCwd).toBe(cwd)
+  })
+
   it.each([
     ['keeps the folder of the project for a custom agent', 'claude --model opus', 'D:/repo'],
     ['moves it for a built-in agent, as before', null, 'D:/elsewhere'],
@@ -144,6 +165,77 @@ describe('project custom agents in the store', () => {
   })
 })
 
+describe('Onetho task folders', () => {
+  const root = 'D:/repo'
+  const modes = ['gitWorktree', 'localCopy'] as const
+
+  it.each(modes)('keeps the project folder on a scheduled %s task', (mode) => {
+    const project = store().createProject({ name: 'Repo', defaultCwd: root })
+    store().setWorktreeMode(project.id, mode)
+    const cwd = root + '/.alethe/worktrees/' + mode
+    const stop = useSchedulerStore.getState().initListener()
+    try {
+      const notify = vi.mocked(listenEventBus).mock.calls.at(-1)![0]
+      notify({
+        event_type: 'AgentSpawnRequested',
+        timestamp_ms: 0,
+        correlation_id: 'test',
+        task_id: project.id,
+        agent_id: mode,
+        data: { task_id: mode, worktree_path: cwd, task_title: 'Task' },
+      })
+      expect(projectById(project.id).terminals[0].cwd).toBe(cwd)
+      expect(projectById(project.id).defaultCwd).toBe(root)
+    } finally {
+      stop()
+    }
+  })
+
+  describe.each(modes)('%s', (mode) => {
+    it.each([
+      ['review', 'claude', { ephemeralUtility: true }],
+      ['pr-review', 'claude', {}],
+      ['test', 'shell', { ephemeralUtility: true }],
+      ['manual', 'claude', {}],
+    ] as const)('opens %s in the task folder without moving the project', (name, type, flags) => {
+      const project = store().createProject({ name: 'Repo', defaultCwd: root })
+      store().setWorktreeMode(project.id, mode)
+      const cwd = root + '/.alethe/worktrees/' + mode
+      const terminal = store().createTerminal(project.id, {
+        name,
+        cwd,
+        firstTab: { type, cwd, ...(name === 'manual' ? {} : { initialInput: 'Task' }) },
+        ...flags,
+      })
+      expect(terminal).toMatchObject({ cwd, tabs: [{ cwd }] })
+      expect(projectById(project.id).defaultCwd).toBe(root)
+    })
+  })
+
+  it.each(['conflict', 'retry'])('keeps the project folder during merge %s', (name) => {
+    const project = store().createProject({ name: 'Repo', defaultCwd: root })
+    const cwd = 'D:\\repo\\.alethe\\merge-envs\\task'
+    const terminal = store().createTerminal(project.id, {
+      name,
+      cwd,
+      firstTab: { type: 'claude', cwd, initialInput: name },
+      ephemeralConflictAgent: true,
+    })
+    expect(terminal.cwd).toBe(cwd)
+    expect(projectById(project.id).defaultCwd).toBe(root)
+  })
+
+  // The outside sessions switch shows this folder as a copy and refuses to connect it.
+  it('does not guess the repository of an unmarked local copy', () => {
+    const project = store().createProject({ name: 'Repo' })
+    const cwd = root + '/.alethe/worktrees/copy'
+    store().createTerminal(project.id, { name: 'Copy', cwd, firstTab: { type: 'claude', cwd } })
+    const current = projectById(project.id)
+    expect(current.defaultCwd).toBeFalsy()
+    expect(getProjectRepoRoot(current)).toBe(cwd)
+  })
+})
+
 describe('a new session in a project with automatic worktrees', () => {
   async function open(tab: Pick<SubTab, 'type' | 'extraArgs' | 'customLaunch'>) {
     const project = store().createProject({ name: 'Repo', defaultCwd: 'D:/repo' })
@@ -167,6 +259,23 @@ describe('a new session in a project with automatic worktrees', () => {
     expect(worktreeProvision).not.toHaveBeenCalled()
     expect(terminal.worktreeAgentId).toBeUndefined()
     expect(terminal).toMatchObject({ cwd: 'D:/repo', tabs: [{ cwd: 'D:/repo' }] })
+  })
+
+  // The folder above may not be a repository, and `gitInit` would create one there.
+  it('never leaves a repository the user keeps under a task folder path', async () => {
+    const cwd = 'D:/Lab/.alethe/worktrees/Client'
+    const project = store().createProject({ name: 'Client', defaultCwd: cwd })
+    store().createTerminal(project.id, { name: 'Shell', cwd, firstTab: { type: 'shell', cwd } })
+    store().setAutoWorktree(project.id, true)
+
+    await store().createAgentTerminal(project.id, {
+      name: 'Claude',
+      cwd,
+      firstTab: { type: 'claude', cwd },
+    })
+
+    expect(vi.mocked(gitInit).mock.calls).toEqual([[cwd]])
+    expect(worktreeProvision).toHaveBeenCalledWith(cwd, expect.any(String), 'gitWorktree')
   })
 
   it.each([

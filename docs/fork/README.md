@@ -13,6 +13,7 @@ its own file here and a line in this index.
 - [`BRANCHES.md`](BRANCHES.md) — GitFlow as Onetho uses it: which branch each change starts from and goes to, and branch naming.
 - [`BUILD_CACHE.md`](BUILD_CACHE.md) — the two shared Cargo targets (Normal + buildTest); no per-worktree `target/`.
 - [Orchestration board interactions](ORCHESTRATION_BOARD.md) — card controls, terminal navigation and preview updates.
+- [External Claude orchestration](EXTERNAL_CLAUDE_ORCHESTRATION.md) — project connection, configuration and session limits.
 - [OpenAgentLink integration pilot](OPENAGENTLINK_PILOT.md) — design, implementation phases and acceptance checks.
 - [OpenAgentLink pilot backend](OPENAGENTLINK_BACKEND.md) — local pilot configuration and job timeline commands.
 - [`brand/`](brand/README.md) — the Onetho mark and icons, and how every bitmap is generated.

@@ -1794,13 +1794,21 @@ fn answer_planner(
         let _ = request.respond(tiny_http::Response::empty(503));
         return;
     }
-    let accepted = serde_json::from_str::<crate::orchestrator_core::Planner>(body)
-        .ok()
-        .is_some_and(|planner| {
+    if !core.external_enabled() {
+        let _ = request.respond(tiny_http::Response::empty(403));
+        return;
+    }
+    let status = match serde_json::from_str::<crate::orchestrator_core::Planner>(body) {
+        Ok(planner) => {
             restore();
-            core.register_external_planner(planner).is_ok()
-        });
-    let status = if accepted { 200 } else { 400 };
+            match core.register_external_planner(planner) {
+                Ok(()) => 200,
+                Err(crate::orchestrator_core::EXTERNAL_ORCHESTRATION_DISABLED) => 403,
+                Err(_) => 400,
+            }
+        }
+        Err(_) => 400,
+    };
     let _ = request.respond(tiny_http::Response::empty(status));
 }
 
@@ -1812,12 +1820,17 @@ fn answer_mcp(
     handle: impl FnOnce() -> Option<String>,
 ) {
     if planner.is_some_and(|id| id.starts_with("session-"))
-        && !core.settings_applied()
         && serde_json::from_str::<serde_json::Value>(body)
             .is_ok_and(|message| message["method"] == "tools/call")
     {
-        let _ = request.respond(tiny_http::Response::empty(503));
-        return;
+        if !core.settings_applied() {
+            let _ = request.respond(tiny_http::Response::empty(503));
+            return;
+        }
+        if !core.external_enabled() {
+            let _ = request.respond(tiny_http::Response::empty(403));
+            return;
+        }
     }
     match handle() {
         Some(payload) => {
@@ -2650,8 +2663,13 @@ mod tests {
     }
 
     fn apply_test_preferences(core: &crate::orchestrator_core::Core) {
+        apply_test_preferences_enabled(core, true);
+    }
+
+    fn apply_test_preferences_enabled(core: &crate::orchestrator_core::Core, enabled: bool) {
         core.apply_settings(
             serde_json::from_value(serde_json::json!({
+                "enabled": enabled,
                 "maxConcurrent": 1,
                 "defaultTimeoutSeconds": 60,
                 "dayTokenLimit": 1000
@@ -2690,6 +2708,9 @@ mod tests {
         assert_eq!(request_status("session-valid", "claude"), 503);
         assert_eq!(restores.get(), 0);
         assert_eq!(core.snapshot()["planners"].as_array().unwrap().len(), 1);
+        apply_test_preferences_enabled(&core, false);
+        assert_eq!(request_status("session-valid", "claude"), 403);
+        assert_eq!(restores.get(), 0);
         apply_test_preferences(&core);
         for id in ["terminal", "session-", "session-invalid_", "session-ä"] {
             assert_eq!(request_status(id, "claude"), 400);
@@ -2747,6 +2768,22 @@ mod tests {
         apply_test_preferences(&core);
         assert_eq!(request_status("session-valid", "tools/call"), 200);
         assert_eq!(handled.get(), 3);
+        apply_test_preferences_enabled(&core, false);
+        assert_eq!(request_status("session-valid", "tools/call"), 403);
+        assert_eq!(handled.get(), 3);
+        let error = crate::orchestrator_core::call_tool(
+            &core,
+            "oc_status",
+            &serde_json::Map::new(),
+            Some("session-valid"),
+        );
+        assert_eq!(
+            error.unwrap_err(),
+            crate::orchestrator_core::EXTERNAL_ORCHESTRATION_DISABLED
+        );
+        assert_eq!(request_status("terminal", "tools/call"), 200);
+        apply_test_preferences_enabled(&core, true);
+        assert_eq!(request_status("session-valid", "tools/call"), 200);
     }
 
     #[test]

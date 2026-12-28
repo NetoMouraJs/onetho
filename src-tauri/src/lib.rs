@@ -7,6 +7,7 @@ mod ai_memory;
 mod ai_memory_hooks;
 mod antigravity_sessions;
 mod antigravity_usage;
+mod app_exit;
 mod audio_out;
 mod backup;
 mod brand;
@@ -250,7 +251,6 @@ pub fn run() {
     let browser_session_state = browser_session::BrowserSessionState::default();
     let browser_pane_state = browser_pane::BrowserPaneState::default();
     let codex_app_server_state = codex_app_server::CodexAppServerState::default();
-    let sessions_for_exit = Arc::clone(&sessions);
     let sessions_for_resources = Arc::clone(&sessions);
     let resource_supervisor = Arc::new(resources::ResourceSupervisor::default());
     let resource_supervisor_for_setup = Arc::clone(&resource_supervisor);
@@ -525,6 +525,7 @@ pub fn run() {
             backup::export_backup,
             backup::export_profile_backup,
             backup::import_backup,
+            release_install::download_update,
             release_install::download_release,
             release_install::install_downloaded_release,
             github_sync::github_sync_status,
@@ -555,6 +556,7 @@ pub fn run() {
             github_pr::github_pr_find,
             github_pr::github_pr_merge,
             github_pr::github_pr_list_mine,
+            git_control::git_external_repository_root,
             git_control::git_init,
             git_control::git_status,
             git_control::git_diff,
@@ -763,6 +765,8 @@ pub fn run() {
             mcp_store::mcp_scan,
             mcp_store::mcp_config_paths,
             mcp_store::mcp_capabilities,
+            mcp_store::mcp_external_bridge_status,
+            mcp_store::mcp_set_external_bridge,
             mcp_store::mcp_upsert,
             mcp_store::mcp_remove,
             mcp_store::mcp_set_enabled,
@@ -799,15 +803,7 @@ pub fn run() {
             // Tear down on ExitRequested: on Windows `Exit` can arrive late and leave shells alive.
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
-                agent_events::release_all_permissions(_app_handle);
-                agent_events::cleanup_settings_files();
-                openagentlink_hub::stop_owned_hub_before_exit(_app_handle);
-                pty::kill_all_sessions_background(&sessions_for_exit);
-                browser_session::kill_running_session(
-                    &_app_handle.state::<browser_session::BrowserSessionState>(),
-                );
-                router9::stop_managed(&_app_handle.state::<router9::Router9Process>());
-                ai_memory::stop_managed(&_app_handle.state::<ai_memory::AiMemoryProcess>());
+                app_exit::tear_down(_app_handle);
             }
 
             if let tauri::RunEvent::Exit = event {
@@ -909,18 +905,14 @@ mod tests {
     }
 
     #[test]
-    fn exit_stops_the_owned_hub_before_killing_sessions() {
+    fn exit_runs_the_shared_teardown() {
         let source = include_str!("lib.rs");
         let body = source
             .split("RunEvent::ExitRequested")
             .nth(1)
             .expect("ExitRequested is handled");
-        let hub = body
-            .find("stop_owned_hub_before_exit")
-            .expect("exit stops the Hub Onetho started");
-        let teardown = body
-            .find("kill_all_sessions_background")
-            .expect("exit tears the terminals down");
-        assert!(hub < teardown);
+        let body = &body[..body.find("RunEvent::Exit ").expect("Exit is handled next")];
+        // Its steps and their order are asserted in app_exit.rs.
+        assert!(body.contains("app_exit::tear_down(_app_handle);"));
     }
 }

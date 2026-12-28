@@ -460,6 +460,8 @@ impl Default for SkillOrchestrationSettings {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrchestrationSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub roles: Vec<Role>,
     pub max_concurrent: usize,
@@ -1892,6 +1894,8 @@ const UNDELIVERED_LIMIT: usize = 8_000;
 /// Outcome of a worker that Restart stopped. Its messages wait for the one that replaces it.
 const OUTCOME_REPLACED: &str = "replaced";
 const OUTCOME_CANCELLED: &str = "cancelled";
+/// The agent's account has no quota left.
+const OUTCOME_USAGE_LIMIT: &str = "usage_limit";
 /// Outcome of a `DELIVERY_BLOCKED` that is a question; an approval carries `blocked`.
 const OUTCOME_QUESTION: &str = "question";
 
@@ -2105,6 +2109,7 @@ pub struct Core {
     /// Distinguishes "the app never spoke" from "the person removed them all".
     rules_injected: Arc<AtomicBool>,
     settings_applied: Arc<AtomicBool>,
+    external_enabled: Arc<AtomicBool>,
     /// How long a worker waits for an answer to its question. Tests shorten it.
     question_wait: Arc<Mutex<Duration>>,
     /// The last model list Codex gave, and when; see `list_codex_models`.
@@ -2135,6 +2140,7 @@ impl Default for Core {
             rule_sets: Arc::new(Mutex::new(Vec::new())),
             rules_injected: Arc::new(AtomicBool::new(false)),
             settings_applied: Arc::new(AtomicBool::new(false)),
+            external_enabled: Arc::new(AtomicBool::new(true)),
             question_wait: Arc::new(Mutex::new(QUESTION_WAIT)),
             codex_models: Arc::new(Mutex::new(None)),
             activity: Arc::default(),
@@ -3050,6 +3056,9 @@ impl Core {
         }
         {
             let mut inner = guard(&self.inner);
+            if !self.external_enabled() {
+                return Err(EXTERNAL_ORCHESTRATION_DISABLED);
+            }
             inner.planner_seen.insert(planner.id.clone(), now_ms());
             if inner.planners.get(&planner.id) == Some(&planner) {
                 return Ok(());
@@ -4653,6 +4662,8 @@ impl Core {
     pub fn apply_settings(&self, settings: OrchestrationSettings) {
         {
             let mut inner = guard(&self.inner);
+            self.external_enabled
+                .store(settings.enabled, Ordering::Release);
             inner.max_concurrent = settings.max_concurrent.clamp(1, 16);
             inner.default_timeout_ms = match settings.default_timeout_seconds {
                 0 => None,
@@ -4675,6 +4686,17 @@ impl Core {
     /// Whether Preferences have reached this core during the current app run.
     pub fn settings_applied(&self) -> bool {
         self.settings_applied.load(Ordering::Acquire)
+    }
+
+    pub fn external_enabled(&self) -> bool {
+        self.external_enabled.load(Ordering::Acquire)
+    }
+
+    fn refuse_if_external_disabled(&self, planner: Option<&str>) -> Result<(), String> {
+        if planner.is_some_and(|id| id.starts_with("session-")) && !self.external_enabled() {
+            return Err(EXTERNAL_ORCHESTRATION_DISABLED.into());
+        }
+        Ok(())
     }
 
     /// The models the installed Codex offers. Each ask starts a short-lived `app-server`, and
@@ -8227,6 +8249,7 @@ pub fn restart_job(core: &Core, job_id: &str) -> Result<Value, String> {
             job.playbook.clone(),
         )
     };
+    core.refuse_if_external_disabled(planner.as_deref())?;
     core.refuse_if_day_blocked()?;
     if active {
         core.stop_worker(job_id, OUTCOME_REPLACED, "stopped to start again");
@@ -8251,6 +8274,9 @@ pub fn restart_job(core: &Core, job_id: &str) -> Result<Value, String> {
     Ok(restarted)
 }
 
+pub const EXTERNAL_ORCHESTRATION_DISABLED: &str =
+    "Orchestration is disabled in Onetho Preferences. Enable it to use these tools.";
+
 /// Every tool answers with the current per-agent headroom, because a tool result is the only
 /// channel this transport can push to the planner — see the roadmap's Phase 5 note on why a
 /// `tools/list_changed` notification is not an option here.
@@ -8271,6 +8297,7 @@ fn call_tool_for(
     planner: Option<&str>,
     replaces: Option<&str>,
 ) -> Result<Value, String> {
+    core.refuse_if_external_disabled(planner)?;
     // Older planners can still call their cached tool names after an upgrade.
     let alias = name.strip_prefix("alethe_").map(|suffix| format!("oc_{suffix}"));
     let name = alias.as_deref().unwrap_or(name);
@@ -9416,6 +9443,33 @@ mod restart_tests {
         assert_eq!(waiting.len(), 1);
         assert_ne!(waiting[0], "job-02");
         assert_eq!(inner.jobs[waiting[0].as_str()].status, STATUS_QUEUED);
+    }
+
+    // The board's Restart does not go through `call_tool`, and must refuse before it stops anything.
+    #[test]
+    fn restarting_an_outside_worker_follows_the_orchestration_preference() {
+        let core = core_with_a_queued_worker();
+        for (id, planner) in [("job-01", "session-outside"), ("job-02", "terminal")] {
+            guard(&core.inner).jobs.get_mut(id).expect("job").planner_id = Some(planner.into());
+        }
+        core.external_enabled.store(false, Ordering::Release);
+
+        assert_eq!(
+            restart_job(&core, "job-01"),
+            Err(EXTERNAL_ORCHESTRATION_DISABLED.into())
+        );
+        {
+            let inner = guard(&core.inner);
+            assert_eq!(inner.jobs["job-01"].status, STATUS_RUNNING);
+            assert_eq!(inner.jobs.len(), 2);
+        }
+        restart_job(&core, "job-02").expect("a terminal's worker restarts");
+        assert_eq!(guard(&core.inner).jobs["job-02"].status, STATUS_CANCELLED);
+
+        core.external_enabled.store(true, Ordering::Release);
+        guard(&core.inner).max_concurrent = 0;
+        restart_job(&core, "job-01").expect("restart");
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_CANCELLED);
     }
 
     use super::{
