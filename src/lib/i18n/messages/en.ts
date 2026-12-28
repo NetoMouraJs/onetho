@@ -3654,6 +3654,15 @@ export const en = {
   'multiAgent.cleaningOrphans': 'Cleaning up…',
   'multiAgent.orphanCleanupTitle': 'Orphaned worktree cleanup',
   'multiAgent.removeEnvConfirm': 'Delete the environment of agent “{agentId}”?',
+  'multiAgent.removeEnvClean': 'This folder has no uncommitted changes.',
+  'multiAgent.removeEnvDirty': 'Uncommitted changes in {count} file(s) will be lost.',
+  'multiAgent.removeEnvStatusUnknown':
+    'Could not read whether this folder has uncommitted changes. If it does, they will be lost.',
+  'multiAgent.removeEnvOpenTerminal': 'An Onetho terminal is open in this folder.',
+  'multiAgent.removeEnvWorkerBusyTitle': 'Could not delete the agent environment',
+  'multiAgent.removeEnvWorkerBusy': 'Worker {worker} is still using this folder.',
+  'multiAgent.removeEnvWorkerUnknown':
+    'Could not check whether an orchestration worker is using this folder.',
   'multiAgent.removeEnvFailed': 'Could not delete the agent environment',
   'multiAgent.createEnvFailed': 'Could not create the agent environment',
   'imageInput.previewTitle': 'Photo/icon preview',
@@ -3701,6 +3710,9 @@ export const en = {
   'merge.analyze': 'Analyze',
   'merge.analyzing': 'Analyzing…',
   'merge.start': 'Start merge',
+  'merge.startConfirm': 'Merge {source} into {target}?',
+  'merge.startConfirmNoValidation':
+    'Merge {source} into {target}? This project has no saved validation commands, so nothing will be tested.',
   'merge.finalize': 'Finalize merge',
   'merge.finalizing': 'Finalizing…',
   'merge.abort': 'Abort',

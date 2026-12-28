@@ -277,3 +277,116 @@ describe('Edit project post-merge action', () => {
     expect(screen.getByRole('radio', { name: 'Close agent terminal' })).toBeChecked()
   })
 })
+
+describe('Edit project start merge confirmation', () => {
+  it('does not start the merge when the confirmation is cancelled', async () => {
+    const start = vi.fn()
+    useMergeStore.setState({ start })
+    dialog.confirmAction.mockResolvedValue(false)
+    openModal(setupProject({ validationCommands: ['npm test'] }))
+    await openMergeTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Start merge' }))
+    await waitFor(() => expect(dialog.confirmAction).toHaveBeenCalled())
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toContain('feat')
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toContain('main')
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('starts the merge after confirmation and names the saved branches', async () => {
+    const start = vi.fn()
+    useMergeStore.setState({ start })
+    dialog.confirmAction.mockResolvedValue(true)
+    openModal(setupProject({ validationCommands: ['npm test'] }))
+    await openMergeTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Start merge' }))
+    await waitFor(() => expect(start).toHaveBeenCalled())
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toMatch(/feat/)
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toMatch(/main/)
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).not.toMatch(/nothing will be tested/i)
+  })
+
+  it('warns that nothing will be tested when the project has no saved validation commands', async () => {
+    const start = vi.fn()
+    useMergeStore.setState({ start })
+    openModal(setupProject())
+    await openMergeTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Start merge' }))
+    await waitFor(() => expect(dialog.confirmAction).toHaveBeenCalled())
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toMatch(/nothing will be tested/i)
+    await waitFor(() => expect(start).toHaveBeenCalled())
+  })
+})
+
+describe('Edit project delete worktree', () => {
+  it('asks before deleting a clean worktree and then removes it', async () => {
+    openModal(setupProject())
+    await openWorktreesTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await waitFor(() => expect(dialog.confirmAction).toHaveBeenCalled())
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toMatch(/no uncommitted changes/i)
+    await waitFor(() => expect(tauri.worktreeRemove).toHaveBeenCalledWith(REPO, AGENT_ID, true))
+  })
+
+  it('names how many files have uncommitted changes before deleting', async () => {
+    tauri.gitStatus.mockResolvedValue(dirtyStatus())
+    openModal(setupProject())
+    await openWorktreesTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await waitFor(() => expect(dialog.confirmAction).toHaveBeenCalled())
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toMatch(/2/)
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toMatch(/uncommitted/i)
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).not.toMatch(/no uncommitted changes/i)
+  })
+
+  it('says the git status could not be read instead of calling the folder clean', async () => {
+    tauri.gitStatus.mockRejectedValue(new Error('git failed'))
+    tauri.worktreePendingChanges.mockRejectedValue(new Error('git failed'))
+    openModal(setupProject())
+    await openWorktreesTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await waitFor(() => expect(dialog.confirmAction).toHaveBeenCalled())
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).toMatch(/could not read/i)
+    expect(dialog.confirmAction.mock.calls[0]?.[0]).not.toMatch(/no uncommitted changes/i)
+  })
+
+  it('refuses to delete while an orchestration worker is using the folder', async () => {
+    tauri.orchestratorJobs.mockResolvedValue(snapshotOf(job({ status: 'running' })))
+    openModal(setupProject())
+    await openWorktreesTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await waitFor(() =>
+      expect(
+        useUiStore.getState().toasts.some((toast) => /job-17/.test(`${toast.title} ${toast.body}`)),
+      ).toBe(true),
+    )
+    expect(dialog.confirmAction).not.toHaveBeenCalled()
+    expect(tauri.worktreeRemove).not.toHaveBeenCalled()
+  })
+
+  it('refuses to delete when a worker starts while the confirmation is open', async () => {
+    let jobs: OrchestratorJob[] = []
+    tauri.orchestratorJobs.mockImplementation(async () => snapshotOf(...jobs))
+    dialog.confirmAction.mockImplementation(async () => {
+      jobs = [
+        job({
+          id: 'job-queued-during-confirm',
+          status: 'queued',
+          cwd: 'c:/repo/.alethe/worktrees/coder',
+        }),
+      ]
+      return true
+    })
+    openModal(setupProject())
+    await openWorktreesTab()
+    fireEvent.click(screen.getByRole('button', { name: 'Excluir' }))
+    await waitFor(() => expect(dialog.confirmAction).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(
+        useUiStore
+          .getState()
+          .toasts.some((toast) => /job-queued-during-confirm/.test(`${toast.title} ${toast.body}`)),
+      ).toBe(true),
+    )
+    expect(tauri.worktreeRemove).not.toHaveBeenCalled()
+  })
+})

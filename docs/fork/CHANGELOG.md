@@ -18,6 +18,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - Edit project shows its five section tabs with the full names, and saving keeps the post-merge
   action. A project with no saved choice opens on Close agent terminal, matching the merge
   ([#197](https://github.com/NetoMouraJs/onetho/issues/197)).
+- Start merge asks for confirmation with the source and target branches, and says when nothing will
+  be tested. Deleting an agent worktree says how many files have uncommitted changes, refuses while
+  an orchestration worker is using that folder, and warns when an Onetho terminal is open there
+  ([#198](https://github.com/NetoMouraJs/onetho/issues/198)).
 - Restart no longer gives a worker more access than the job had. If its role can now write and the
   job was read-only, Restart is refused and the reason is shown. A refused Restart leaves the old
   worker running, with its process and its waiting messages

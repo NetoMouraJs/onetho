@@ -3709,6 +3709,15 @@ export const ptBR: Record<MessageKey, string> = {
   'multiAgent.cleaningOrphans': 'Limpando…',
   'multiAgent.orphanCleanupTitle': 'Limpeza de worktrees órfãs',
   'multiAgent.removeEnvConfirm': 'Excluir o ambiente do agente “{agentId}”?',
+  'multiAgent.removeEnvClean': 'Esta pasta não tem alterações sem commit.',
+  'multiAgent.removeEnvDirty': 'As alterações sem commit em {count} arquivo(s) serão perdidas.',
+  'multiAgent.removeEnvStatusUnknown':
+    'Não foi possível ler se esta pasta tem alterações sem commit. Se tiver, serão perdidas.',
+  'multiAgent.removeEnvOpenTerminal': 'Há um terminal do Onetho aberto nesta pasta.',
+  'multiAgent.removeEnvWorkerBusyTitle': 'Não foi possível excluir o ambiente do agente',
+  'multiAgent.removeEnvWorkerBusy': 'O worker {worker} ainda está usando esta pasta.',
+  'multiAgent.removeEnvWorkerUnknown':
+    'Não foi possível verificar se um worker da orquestração está usando esta pasta.',
   'multiAgent.removeEnvFailed': 'Não foi possível excluir o ambiente do agente',
   'multiAgent.createEnvFailed': 'Não foi possível criar o ambiente do agente',
   'imageInput.previewTitle': 'Prévia da foto/ícone',
@@ -3756,6 +3765,9 @@ export const ptBR: Record<MessageKey, string> = {
   'merge.analyze': 'Analisar',
   'merge.analyzing': 'Analisando…',
   'merge.start': 'Iniciar merge',
+  'merge.startConfirm': 'Fazer merge de {source} em {target}?',
+  'merge.startConfirmNoValidation':
+    'Fazer merge de {source} em {target}? Este projeto não tem comandos de validação salvos, então nada será testado.',
   'merge.finalize': 'Finalizar merge',
   'merge.finalizing': 'Finalizando…',
   'merge.abort': 'Abortar',
