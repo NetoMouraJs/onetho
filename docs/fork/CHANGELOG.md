@@ -10,6 +10,11 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- A correction to a Claude worker that has finished starts it again instead of waiting in silence. Two
+  corrections in a row arrive together and in order, one that could not be sent is not kept, and none
+  is lost when Onetho closes. A message Claude drops, because it was interrupted at once or its
+  conversation no longer exists, goes with the correction or back to the queue
+  ([#188](https://github.com/NetoMouraJs/onetho/issues/188)).
 - A Grok worker that fails because the account has no quota left says so, with the time it resets,
   instead of pointing at the installation and the login. Other Grok and Cursor failures show what the
   CLI said ([#173](https://github.com/NetoMouraJs/onetho/issues/173)).
