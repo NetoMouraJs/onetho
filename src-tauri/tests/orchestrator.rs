@@ -22,8 +22,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use orchestrator_core::{
-    handle_mcp_body, restart_job, Core, Launcher, OrchestrationSettings, Planner, RuleSet,
-    ShellHost,
+    handle_mcp_body, restart_job, Core, Launcher, OrchestrationSettings,
+    Planner, RuleSet, ShellHost,
 };
 
 fn rpc(core: &Core, id: u32, method: &str, params: Value) -> Value {
@@ -83,6 +83,8 @@ struct FakeShellHost {
     refuse_open: bool,
     /// Planners whose terminal is gone. Everyone else still counts as present.
     gone_planners: Mutex<HashSet<String>>,
+    /// Closed terminals that still have scrollback: `planner_exists` stays true, `planner_alive` does not.
+    scrollback_planners: Mutex<HashSet<String>>,
 }
 
 impl ShellHost for FakeShellHost {
@@ -115,12 +117,34 @@ impl ShellHost for FakeShellHost {
     }
 
     fn planner_exists(&self, planner_id: &str) -> bool {
+        let gone = self
+            .gone_planners
+            .lock()
+            .expect("gone planners")
+            .contains(planner_id);
+        let scrollback = self
+            .scrollback_planners
+            .lock()
+            .expect("scrollback planners")
+            .contains(planner_id);
+        orchestrator_core::planner_still_present(Some(!gone), Some(scrollback || !gone))
+    }
+
+    fn planner_alive(&self, planner_id: &str) -> bool {
         !self
             .gone_planners
             .lock()
             .expect("gone planners")
             .contains(planner_id)
     }
+}
+
+fn close_terminal_keeping_scrollback(host: &FakeShellHost, planner_id: &str) {
+    forget_planner(host, planner_id);
+    host.scrollback_planners
+        .lock()
+        .expect("scrollback planners")
+        .insert(planner_id.to_string());
 }
 
 fn forget_planner(host: &FakeShellHost, planner_id: &str) {
@@ -471,6 +495,57 @@ fn a_planner_takes_a_running_shell_that_has_no_owner() {
     let adopted = open_as(&core, Some("planner-b"));
     assert_eq!(adopted["reused"], json!(true), "{adopted}");
     assert_eq!(shell_owner(&core)["id"], "planner-b");
+    assert_eq!(open_calls(&host), 1);
+}
+
+fn register_external(core: &Core, id: &str, label: &str) {
+    core.register_external_planner(Planner {
+        id: id.into(),
+        label: label.into(),
+        agent: "claude".into(),
+        cwd: Some("C:\\app".into()),
+    })
+    .expect("external planner");
+}
+
+#[test]
+fn a_present_external_session_keeps_its_shell_when_another_opens_the_same_command() {
+    let (core, host) = shell_core();
+    register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+    register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+    let first = open_as(&core, Some("session-a"));
+    assert_eq!(first["shellId"], "shell-01", "{first}");
+
+    let second = open_as(&core, Some("session-b"));
+    assert_eq!(second["reused"], json!(true), "{second}");
+    assert_eq!(second["ownedByAnotherPlanner"], json!(true), "{second}");
+    assert_eq!(shell_owner(&core)["id"], "session-a");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn an_absent_external_session_lets_the_next_one_take_the_shell() {
+    let (core, host) = shell_core();
+    register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+    register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+    open_as(&core, Some("session-a"));
+    core.age_external_planner_for_test("session-a");
+
+    let second = open_as(&core, Some("session-b"));
+    assert_eq!(second["reused"], json!(true), "{second}");
+    assert!(second.get("ownedByAnotherPlanner").is_none(), "{second}");
+    assert_eq!(shell_owner(&core)["id"], "session-b");
+    assert_eq!(open_calls(&host), 1);
+}
+
+#[test]
+fn a_closed_onetho_terminal_with_scrollback_still_keeps_its_shell() {
+    let (core, host) = shell_core();
+    open_as(&core, Some("planner-a"));
+    close_terminal_keeping_scrollback(&host, "planner-a");
+    let second = open_as(&core, Some("planner-b"));
+    assert_eq!(second["ownedByAnotherPlanner"], json!(true), "{second}");
+    assert_eq!(shell_owner(&core)["id"], "planner-a");
     assert_eq!(open_calls(&host), 1);
 }
 

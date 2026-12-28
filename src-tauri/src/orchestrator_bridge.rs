@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 #[path = "bridge_proof.rs"]
@@ -85,10 +86,16 @@ struct ConnectionState {
     restart_pending: bool,
 }
 
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+
 struct Bridge {
     path: Option<PathBuf>,
     identity: Option<Identity>,
     state: Mutex<ConnectionState>,
+    heartbeat_interval: Mutex<Duration>,
+    tools_used: AtomicBool,
+    stop: Mutex<bool>,
+    stop_wake: Condvar,
 }
 
 impl Bridge {
@@ -97,7 +104,16 @@ impl Bridge {
             path,
             identity,
             state: Mutex::default(),
+            heartbeat_interval: Mutex::new(HEARTBEAT_INTERVAL),
+            tools_used: AtomicBool::new(false),
+            stop: Mutex::new(false),
+            stop_wake: Condvar::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn set_heartbeat_interval_for_test(&self, interval: Duration) {
+        *self.heartbeat_interval.lock().unwrap() = interval;
     }
 
     fn endpoint(&self) -> Option<Endpoint> {
@@ -144,6 +160,10 @@ impl Bridge {
             }
             Ok(response)
         })();
+        if method == "tools/call" && reply.is_ok() {
+            self.tools_used.store(true, Ordering::SeqCst);
+            self.stop_wake.notify_all();
+        }
         let mut response = reply.unwrap_or_else(|error| match error {
             PostError::Starting => local_reply(line, id, method, Some(STARTING)),
             PostError::OrchestrationDisabled => local_reply(
@@ -198,6 +218,10 @@ impl Bridge {
                 let _ = writeln!(output, "{reply}").and_then(|()| output.flush());
             }
         });
+        if self.identity.is_some() {
+            let bridge = Arc::clone(self);
+            std::thread::spawn(move || bridge.heartbeat_loop());
+        }
         for line in input {
             if line.trim().is_empty() {
                 continue;
@@ -213,8 +237,63 @@ impl Bridge {
             });
         }
         // Close the queue at EOF and drain completed replies, without joining pending HTTP calls.
+        {
+            let mut stop = self.stop.lock().unwrap();
+            *stop = true;
+            self.stop_wake.notify_all();
+        }
         replies.lock().unwrap().take();
         let _ = writer.join();
+    }
+
+    fn heartbeat_loop(&self) {
+        loop {
+            let stop = self.stop.lock().unwrap();
+            if *stop {
+                return;
+            }
+            if self.tools_used.load(Ordering::SeqCst) {
+                break;
+            }
+            drop(stop);
+            let interval = *self.heartbeat_interval.lock().unwrap();
+            let stop = self.stop.lock().unwrap();
+            drop(
+                self.stop_wake
+                    .wait_timeout_while(stop, interval, |stopped| {
+                        !*stopped && !self.tools_used.load(Ordering::SeqCst)
+                    })
+                    .unwrap(),
+            );
+        }
+        loop {
+            if !self.wait_heartbeat_interval() {
+                return;
+            }
+            self.pulse();
+        }
+    }
+
+    fn wait_heartbeat_interval(&self) -> bool {
+        let interval = *self.heartbeat_interval.lock().unwrap();
+        let stop = self.stop.lock().unwrap();
+        // Interval is read first so this never nests the two locks the other way.
+        let (stop, _) = self
+            .stop_wake
+            .wait_timeout_while(stop, interval, |stopped| !*stopped)
+            .unwrap();
+        !*stop
+    }
+
+    fn pulse(&self) {
+        let Some(identity) = &self.identity else {
+            return;
+        };
+        // Read the endpoint without keeping `state` across the HTTP call.
+        let Some(endpoint) = self.endpoint() else {
+            return;
+        };
+        let _ = post(&endpoint, &identity.id, "/planner", &identity.registration);
     }
 }
 
@@ -776,5 +855,125 @@ mod tests {
     #[test]
     fn eof_returns_while_a_call_is_still_pending() {
         exercise_concurrent_calls(false);
+    }
+
+    fn serve_with(
+        fixture: &Fixture,
+        interval: Duration,
+    ) -> (
+        std::sync::mpsc::Sender<String>,
+        std::sync::mpsc::Receiver<Vec<u8>>,
+        std::sync::mpsc::Receiver<()>,
+        thread::JoinHandle<()>,
+    ) {
+        fixture.bridge.set_heartbeat_interval_for_test(interval);
+        let (send, input) = std::sync::mpsc::channel();
+        let (flushed, received) = std::sync::mpsc::channel();
+        let (finished, exited) = std::sync::mpsc::channel();
+        let bridge = Arc::clone(&fixture.bridge);
+        let serve = thread::spawn(move || {
+            bridge.serve(
+                input.into_iter(),
+                NotifyingWriter {
+                    output: Vec::new(),
+                    flushed,
+                },
+            );
+            finished.send(()).unwrap();
+        });
+        (send, received, exited, serve)
+    }
+
+    fn wait_reply(received: &std::sync::mpsc::Receiver<Vec<u8>>) -> Value {
+        let bytes = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        serde_json::from_str(&String::from_utf8(bytes).unwrap()).unwrap()
+    }
+
+    fn answer_mcp(server: &Server, token: &str) {
+        let (request, body) = receive(server, token);
+        if request.url() == "/planner" {
+            registration(request, &body);
+            let (request, body) = receive(server, token);
+            reply(request, &body["id"], json!({ "content": [] }));
+            return;
+        }
+        reply(request, &body["id"], json!({ "live": true }));
+    }
+
+    #[test]
+    fn the_bridge_sends_no_heartbeat_before_the_first_tool_and_one_after_it() {
+        let fixture = Fixture::new();
+        let server = fixture.open(TOKEN);
+        let (send, received, exited, serve) = serve_with(&fixture, Duration::from_millis(80));
+        send.send(rpc(1, "initialize")).unwrap();
+        answer_mcp(&server, TOKEN);
+        assert_eq!(wait_reply(&received)["id"], 1);
+        send.send(rpc(2, "tools/list")).unwrap();
+        answer_mcp(&server, TOKEN);
+        assert_eq!(wait_reply(&received)["id"], 2);
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(250))
+                .unwrap()
+                .is_none(),
+            "no heartbeat before the first tool"
+        );
+
+        send.send(rpc(3, "tools/call")).unwrap();
+        answer_mcp(&server, TOKEN);
+        assert_eq!(wait_reply(&received)["id"], 3);
+        let (request, body) = receive(&server, TOKEN);
+        registration(request, &body);
+
+        drop(send);
+        exited.recv_timeout(Duration::from_secs(5)).unwrap();
+        serve.join().unwrap();
+        assert!(
+            server
+                .recv_timeout(Duration::from_millis(250))
+                .unwrap()
+                .is_none(),
+            "heartbeat stops when stdin ends"
+        );
+    }
+
+    #[test]
+    fn a_heartbeat_survives_onetho_closing_and_returns_when_it_opens() {
+        let fixture = Fixture::new();
+        let server = fixture.open(TOKEN);
+        let (send, received, exited, serve) = serve_with(&fixture, Duration::from_millis(80));
+        send.send(rpc(1, "tools/call")).unwrap();
+        answer_mcp(&server, TOKEN);
+        assert_eq!(wait_reply(&received)["id"], 1);
+
+        server.unblock();
+        drop(server);
+
+        let server = fixture.open(TOKEN);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(proof) = server.recv_timeout(Duration::from_millis(50)).unwrap() {
+                assert_eq!(proof.url(), bridge_proof::ROUTE);
+                let peer = *proof.remote_addr().unwrap();
+                bridge_proof::answer(proof, TOKEN);
+                let mut request = server
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .expect("planner after reopen");
+                assert_eq!(request.remote_addr(), Some(&peer));
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                registration(request, &serde_json::from_str(&body).unwrap());
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "heartbeat did not return after Onetho opened"
+            );
+        }
+
+        drop(send);
+        exited.recv_timeout(Duration::from_secs(5)).unwrap();
+        serve.join().unwrap();
     }
 }
