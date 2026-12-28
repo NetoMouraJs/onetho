@@ -38,7 +38,12 @@ import {
   releasePageUrl,
 } from '../../../lib/releases'
 import { openDataFolder, openInBrowser, openLogsFolder } from '../../../lib/tauri/filesystem'
-import { checkForUpdate, installPendingUpdate, installRelease } from '../../../lib/updater'
+import {
+  checkForUpdate,
+  installPendingUpdate,
+  installRelease,
+  updateErrorKey,
+} from '../../../lib/updater'
 import { useUiStore } from '../../../stores/uiStore'
 import controls from '../controls.module.css'
 import styles from '../PreferencesModal.module.css'
@@ -254,7 +259,7 @@ function UpdatesSection({ version }: { version: string }) {
           ) : null}
         </div>
       )}
-      {error ? <p className={styles.updateError}>{t('update.error', { error })}</p> : null}
+      {error ? <p className={styles.updateError}>{t(updateErrorKey(error), { error })}</p> : null}
     </SettingsSection>
   )
 }
@@ -314,7 +319,9 @@ function OlderVersionsSection({ version }: { version: string }) {
       setError(
         reason.includes('release_not_installable')
           ? t('prefs.aboutOlderNotInstallable', { version: target })
-          : t('prefs.aboutOlderInstallError', { version: target, error: reason }),
+          : updateErrorKey(reason) === 'update.installerNotStarted'
+            ? t('update.installerNotStarted')
+            : t('prefs.aboutOlderInstallError', { version: target, error: reason }),
       )
     }
   }

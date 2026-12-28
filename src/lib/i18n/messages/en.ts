@@ -3269,6 +3269,8 @@ export const en = {
   'update.installing': 'Downloading… {percent}%',
   'update.later': 'Later',
   'update.error': 'Update failed: {error}',
+  'update.installerNotStarted':
+    'The installer did not start. The terminals and agents were already closed, so close Onetho and open it again.',
   'update.checkFailedTitle': 'Could not check for updates',
   'update.checkFailedBody':
     'Alethe could not reach the update service. Check your connection and try again.',

@@ -131,9 +131,18 @@ pub fn start(app: AppHandle) {
 }
 
 pub fn mark_clean_exit() {
+    set_clean_exit(true);
+}
+
+/// An update that marked the exit as clean and then did not exit.
+pub fn mark_still_running() {
+    set_clean_exit(false);
+}
+
+fn set_clean_exit(clean: bool) {
     if let Some(state) = STATE.get() {
         let mut rec = state.lock().unwrap_or_else(|p| p.into_inner());
-        rec.clean_exit = true;
+        rec.clean_exit = clean;
         write_record(&rec);
     }
 }
