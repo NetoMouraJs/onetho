@@ -2924,6 +2924,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.dayTokensTitle': 'Os workers usaram {spent} de {limit} tokens hoje',
   'orchestrator.outcomeTimeout': 'Parado no limite de tempo',
   'orchestrator.outcomeTokenLimit': 'Parado no limite de tokens',
+  'orchestrator.outcomeUsageLimit': 'Sem cota disponível',
   'orchestrator.costTitle': 'Custo da sessão informado por este worker',
   'orchestrator.noPrice': 'sem preço',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens nesta sessão do planner',

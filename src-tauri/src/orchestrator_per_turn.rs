@@ -391,37 +391,75 @@ impl PerTurnRun {
         }
     }
 
-    pub fn read_result(&self, code: Option<i32>) -> Result<PerTurnResult, String> {
-        let stderr = read_stderr_prefix(&self.dir.join("stderr.txt"));
+    pub fn read_result(&self, code: Option<i32>) -> Result<PerTurnResult, TurnFailure> {
+        let stderr = read_text(&self.dir.join("stderr.txt"));
+        let reported = (code != Some(0))
+            .then(|| {
+                reported_error(&read_text(&self.dir.join(self.manifest.output_file)))
+                    .or_else(|| stderr_error(&stderr))
+            })
+            .flatten();
+        let said = format!("{stderr}\n{}", reported.as_deref().unwrap_or_default());
+        let said = said.to_ascii_lowercase();
         if self
             .manifest
             .auth_stderr
             .iter()
-            .any(|needle| stderr.contains(*needle))
+            .any(|needle| said.contains(*needle))
         {
-            return Err(self.manifest.auth_message.into());
+            return Err(self.manifest.auth_message.to_string().into());
+        }
+        if let Some(reason) = reported {
+            let exit = code.map_or_else(
+                || format!("{} CLI stopped", self.manifest.label),
+                |code| format!("{} CLI exited with code {code}", self.manifest.label),
+            );
+            return Err(self.failure(&exit, &reason));
         }
         if code != Some(0) {
-            return Err(match code {
+            return Err(TurnFailure::from(match code {
                 Some(code) => self
                     .manifest
                     .exit_code_message
                     .replace("{code}", &code.to_string()),
                 None => self.manifest.no_exit_code_message.into(),
-            });
+            }));
         }
         let path = self.dir.join(self.manifest.output_file);
         let file = fs::File::open(&path)
             .map_err(|_| self.manifest.missing_output_message.to_string())?;
-        let turn = parse_output(self.manifest, BufReader::new(file))?;
+        let turn = parse_output(self.manifest, BufReader::new(file)).map_err(|error| {
+            if is_usage_limit(&error) {
+                self.failure("", &error)
+            } else {
+                error.into()
+            }
+        })?;
         if self
             .previous_session
             .as_ref()
             .is_some_and(|expected| expected != &turn.session)
         {
-            return Err(self.manifest.bad_session_message.into());
+            return Err(self.manifest.bad_session_message.to_string().into());
         }
         Ok(turn)
+    }
+
+    /// What the CLI said went wrong, after `exit` unless it is the usage limit, which needs no
+    /// exit code to be understood.
+    fn failure(&self, exit: &str, reason: &str) -> TurnFailure {
+        let reason = shown_reason(reason);
+        if !is_usage_limit(&reason) {
+            return format!("{exit}: {reason}").into();
+        }
+        // Grok adds an offer to buy credits after ".: ".
+        let limit = reason
+            .split_once(".: ")
+            .map_or_else(|| reason.clone(), |(limit, _)| format!("{limit}."));
+        TurnFailure {
+            message: format!("{} has no quota left: {limit}", self.manifest.label),
+            usage_limit: true,
+        }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -630,16 +668,125 @@ fn parse_grok_json(reader: impl BufRead) -> Result<PerTurnResult, String> {
     })
 }
 
-fn read_stderr_prefix(path: &Path) -> String {
+/// Why a turn failed, for the board and the planner.
+#[derive(Debug)]
+pub struct TurnFailure {
+    pub message: String,
+    /// The account has no quota left, so the same agent fails again until it resets.
+    pub usage_limit: bool,
+}
+
+impl TurnFailure {
+    pub fn outcome(&self) -> &'static str {
+        if self.usage_limit {
+            super::OUTCOME_USAGE_LIMIT
+        } else {
+            "failed"
+        }
+    }
+}
+
+impl From<String> for TurnFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            usage_limit: false,
+        }
+    }
+}
+
+impl std::fmt::Display for TurnFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Enough for the error after a warning per unsupported rule, which Grok writes first.
+const OUTPUT_READ_LIMIT: u64 = 256 * 1024;
+const REASON_LIMIT: usize = 300;
+
+fn read_text(path: &Path) -> String {
     fs::File::open(path)
         .ok()
         .map(|file| {
             use std::io::Read;
-            let mut prefix = Vec::new();
-            let _ = file.take(8192).read_to_end(&mut prefix);
-            decode_stderr(&prefix).to_ascii_lowercase()
+            let mut bytes = Vec::new();
+            let _ = file.take(OUTPUT_READ_LIMIT).read_to_end(&mut bytes);
+            decode_stderr(&bytes)
         })
         .unwrap_or_default()
+}
+
+fn is_usage_limit(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("usage limit")
+}
+
+/// The error a CLI wrote as JSON where its reply goes, before it exited with a failure.
+fn reported_error(output: &str) -> Option<String> {
+    let output = output.trim_start_matches('\u{feff}').trim();
+    let failed = |event: &Value| {
+        event["type"] == "error" || event["is_error"] == true || !event["error"].is_null()
+    };
+    let event = serde_json::from_str::<Value>(output).ok().or_else(|| {
+        output
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+            .find(|event| failed(event))
+    })?;
+    if !failed(&event) {
+        return None;
+    }
+    for text in [
+        &event["error"]["message"],
+        &event["error"],
+        &event["message"],
+        &event["result"],
+    ] {
+        let text = text.as_str().unwrap_or_default().trim();
+        if !text.is_empty() {
+            return Some(text.to_string());
+        }
+    }
+    None
+}
+
+/// The last error on stderr. Windows PowerShell wraps long lines, so what follows it belongs to it
+/// until a blank line.
+fn stderr_error(stderr: &str) -> Option<String> {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).collect();
+    let at = lines.iter().rposition(|line| {
+        line.get(..6)
+            .is_some_and(|start| start.eq_ignore_ascii_case("error:"))
+    })?;
+    let text = lines[at..]
+        .iter()
+        .take_while(|line| !line.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = text[6..].trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// One short line without anything that looks like a key.
+fn shown_reason(reason: &str) -> String {
+    let words: Vec<&str> = reason
+        .split_whitespace()
+        .map(|word| if looks_secret(word) { "[hidden]" } else { word })
+        .collect();
+    super::head(&words.join(" "), REASON_LIMIT)
+}
+
+fn looks_secret(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    let named = ["sk-", "xai-", "token=", "key=", "eyj"]
+        .iter()
+        .any(|mark| lower.contains(mark));
+    named
+        || word
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|part| part.len() >= 32)
 }
 
 fn decode_stderr(bytes: &[u8]) -> String {
@@ -853,6 +1000,81 @@ mod tests {
         assert_eq!(grok[1], "say hi; rm -rf /");
         assert!(grok.windows(2).any(|pair| pair == ["--permission-mode", "plan"]));
         assert!(grok.windows(2).any(|pair| pair == ["--cwd", r"C:\repo"]));
+    }
+
+    /// One of the warnings Grok writes first, wrapped as Windows PowerShell does.
+    const GROK_WARNING: &str = "warning: Deny rule `PowerShell(*example*)` in settings.json isn't enforced: Grok has no \ntool named PowerShell. Fix or remove it.\n";
+    /// What Grok says without quota, seen on 2026-12-24.
+    const GROK_LIMIT: &str = "Weekly usage limit reached. It resets in 2 days.: Buy credits to keep going now, or upgrade your plan for more weekly usage.";
+
+    fn failed_turn(manifest: &'static PerTurnManifest, output: &str, stderr: &str) -> TurnFailure {
+        let dir = std::env::temp_dir().join(format!("onetho-173-{}", nanoid::nanoid!(8)));
+        fs::create_dir_all(&dir).expect("dir");
+        fs::write(dir.join(manifest.output_file), output).expect("output");
+        fs::write(dir.join("stderr.txt"), stderr).expect("stderr");
+        let run = PerTurnRun {
+            manifest,
+            serial: 1,
+            dir,
+            command: String::new(),
+            previous_session: None,
+            started: Default::default(),
+        };
+        run.read_result(Some(1)).expect_err("a failure")
+    }
+
+    #[test]
+    fn a_grok_usage_limit_is_named_with_its_reset() {
+        let json = json!({ "type": "error", "message": GROK_LIMIT }).to_string();
+        let wrapped = GROK_LIMIT.replace("more weekly", "more \nweekly");
+        let stderr = format!("{}Error: {wrapped}\n\n", GROK_WARNING.repeat(120));
+        for (output, stderr) in [(json.as_str(), ""), ("", stderr.as_str())] {
+            let failure = failed_turn(&GROK, output, stderr);
+            assert_eq!(
+                failure.message,
+                "Grok has no quota left: Weekly usage limit reached. It resets in 2 days."
+            );
+            assert_eq!(failure.outcome(), "usage_limit");
+        }
+    }
+
+    #[test]
+    fn another_failure_shows_what_the_cli_said_and_a_login_keeps_its_help() {
+        let stderr = format!("{GROK_WARNING}Error: model not found\n");
+        let failure = failed_turn(&GROK, "", &stderr);
+        assert_eq!(
+            failure.message,
+            "Grok CLI exited with code 1: model not found"
+        );
+        assert_eq!(failure.outcome(), "failed");
+
+        let login = json!({ "type": "error", "message": "Not logged in" }).to_string();
+        assert_eq!(failed_turn(&GROK, &login, "").message, GROK.auth_message);
+
+        // Warnings alone say nothing about the failure.
+        let unknown = failed_turn(&GROK, "", GROK_WARNING).message;
+        assert!(unknown.contains("grok --version"), "{unknown}");
+
+        let lines = "{\"type\":\"system\"}\n{\"type\":\"result\",\"is_error\":true,\"result\":\"no such model\"}\n";
+        assert_eq!(
+            failed_turn(&CURSOR, lines, "").message,
+            "Cursor CLI exited with code 1: no such model"
+        );
+    }
+
+    #[test]
+    fn a_reason_is_short_and_hides_what_looks_like_a_key() {
+        let key = "a1".repeat(20);
+        let said = format!(
+            "Error: request with xai-abc and {key} failed {}",
+            "x ".repeat(400)
+        );
+        let message = failed_turn(&GROK, "", &said).message;
+        assert!(
+            message.contains("with [hidden] and [hidden] failed"),
+            "{message}"
+        );
+        assert!(message.chars().count() < 400, "{message}");
     }
 
     #[test]
