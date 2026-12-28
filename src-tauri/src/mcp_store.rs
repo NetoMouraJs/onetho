@@ -743,11 +743,14 @@ fn external_bridge_status(
     let root = bridge_root(raw)?;
     let wanted = source.project_key.as_deref().ok_or("unsupported_scope")?;
     let mut status = Disabled;
+    let copy = is_onetho_task_folder(wanted);
     for (key, entry) in bridge_entries(&root, wanted)? {
         let Some(entry) = entry else { continue };
         match bridge_entry_status(entry, command, args) {
             Foreign => return Ok(Foreign),
-            Enabled if key == wanted => status = Enabled,
+            // `bridge_entries` only returns spellings of this folder. A copy can only be turned
+            // off, so any of them counts; Claude itself reads the exact key.
+            Enabled if copy || key == wanted => status = Enabled,
             OtherInstallation if status != Enabled => status = OtherInstallation,
             _ => {}
         }
@@ -816,6 +819,18 @@ fn set_external_bridge(
     enabled: bool,
     backups: Option<&Path>,
 ) -> Result<ExternalBridgeStatus, String> {
+    set_external_bridge_checked(source, command, args, enabled, backups, None, None)
+}
+
+fn set_external_bridge_checked(
+    source: &McpSource,
+    command: &Path,
+    args: &[String],
+    enabled: bool,
+    backups: Option<&Path>,
+    repo: Option<&str>,
+    expected_root: Option<&str>,
+) -> Result<ExternalBridgeStatus, String> {
     use ExternalBridgeStatus::*;
     let _guard = WRITE_LOCK.lock().map_err(|_| "write_lock_failed")?;
     let raw = read_bridge_source(source)?;
@@ -868,6 +883,13 @@ fn set_external_bridge(
         if let (Some(_), Some(dir)) = (&raw, backups) {
             backup(dir, McpAgent::Claude, source.kind, &source.path);
         }
+        if let (Some(repo), Some(expected_root)) = (repo, expected_root) {
+            let current = crate::git_control::external_project_key(repo)?;
+            if current != expected_root {
+                return Err("external_bridge_root_changed".into());
+            }
+        }
+        // Last, because Claude writes this file too and the Git check above takes time.
         ensure_configuration_unchanged(&source.path, raw.as_deref())?;
         atomic_write(&source.path, &next)?;
         if let Ok(mut guard) = cache().lock() {
@@ -891,8 +913,28 @@ struct ExternalBridgeChange<'a> {
     backups: Option<&'a Path>,
 }
 
+fn collapse_path_separators(path: &str) -> String {
+    let unc = path.starts_with("//") || path.starts_with("\\\\");
+    let mut collapsed = String::with_capacity(path.len());
+    let mut chars = path.chars().peekable();
+    if unc {
+        collapsed.push(chars.next().unwrap_or('/'));
+        collapsed.push(chars.next().unwrap_or('/'));
+    }
+    let mut previous_separator = false;
+    for ch in chars {
+        let separator = ch == '/' || ch == '\\';
+        if separator && previous_separator {
+            continue;
+        }
+        collapsed.push(if separator { '/' } else { ch });
+        previous_separator = separator;
+    }
+    collapsed
+}
+
 fn is_onetho_task_folder(root: &str) -> bool {
-    let path = root.replace('\\', "/").to_ascii_lowercase();
+    let path = collapse_path_separators(&root.replace('\\', "/")).to_ascii_lowercase();
     path.contains("/.alethe/worktrees/") || path.contains("/.alethe/merge-envs/")
 }
 
@@ -909,7 +951,8 @@ fn external_bridge_request(
     if matches!(repo.try_exists(), Ok(false)) {
         return Err("external_bridge_folder_missing".into());
     }
-    let root = crate::git_control::external_project_key(&repo.to_string_lossy())?;
+    let repo_text = repo.to_string_lossy().into_owned();
+    let root = crate::git_control::external_project_key(&repo_text)?;
     let source = McpSource {
         path: config,
         kind: McpSourceKind::Local,
@@ -922,7 +965,15 @@ fn external_bridge_request(
         if change.enabled && is_onetho_task_folder(&root) {
             return Err("external_bridge_task_copy".into());
         }
-        set_external_bridge(&source, command, args, change.enabled, change.backups)?
+        set_external_bridge_checked(
+            &source,
+            command,
+            args,
+            change.enabled,
+            change.backups,
+            Some(&repo_text),
+            Some(change.expected_root),
+        )?
     } else {
         let raw = read_bridge_source(&source)?;
         external_bridge_status(raw.as_deref(), &source, command, args)?
@@ -1852,6 +1903,77 @@ name = "gate"
                 Ok(Enabled)
             );
         }
+    }
+
+    #[test]
+    fn mcp_external_bridge_copy_status_accepts_another_spelling_of_the_key() {
+        use crate::git_control::checked_output;
+        let dir = scratch("external-copy-case");
+        let main = dir.join("main");
+        fs::create_dir(&main).unwrap();
+        checked_output(&main, &["init"]).unwrap();
+        let copies = main.join(".alethe").join("worktrees");
+        fs::create_dir_all(&copies).unwrap();
+        checked_output(&copies, &["clone", "--local", "../..", "copy"]).unwrap();
+        let copy = copies.join("copy");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let shown = external_bridge_request(
+            copy.to_string_lossy().into_owned(),
+            dir.join(".claude.json"),
+            &command,
+            &args,
+            None,
+        )
+        .unwrap();
+        let alias_key = if cfg!(windows) {
+            shown.root.to_ascii_lowercase()
+        } else {
+            shown.root.clone()
+        };
+        if alias_key == shown.root && !cfg!(windows) {
+            return;
+        }
+        let connected = serde_json::json!({
+            "projects": {
+                alias_key: { "mcpServers": { "onetho": { "type": "stdio", "command": command, "args": args } } }
+            }
+        })
+        .to_string();
+        fs::write(dir.join(".claude.json"), &connected).unwrap();
+        let source = local_source(dir.join(".claude.json"), &shown.root);
+        assert_eq!(
+            external_bridge_status(Some(&connected), &source, &command, &args),
+            Ok(ExternalBridgeStatus::Enabled)
+        );
+        assert_eq!(
+            set_external_bridge(&source, &command, &args, false, None),
+            Ok(ExternalBridgeStatus::Disabled)
+        );
+    }
+
+    #[test]
+    fn mcp_external_bridge_normal_folder_status_still_requires_the_exact_key() {
+        let dir = scratch("external-normal-case");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let source = local_source(dir.join(".claude.json"), "C:/Work/Project");
+        let raw = serde_json::json!({
+            "projects": {
+                "c:/work/project": { "mcpServers": { "onetho": { "type": "stdio", "command": command, "args": args } } }
+            }
+        })
+        .to_string();
+        assert_eq!(
+            external_bridge_status(Some(&raw), &source, &command, &args),
+            Ok(ExternalBridgeStatus::Disabled)
+        );
+    }
+
+    #[test]
+    fn is_onetho_task_folder_accepts_repeated_separators() {
+        assert!(is_onetho_task_folder("D:/Lab/.alethe//worktrees/Client"));
+        assert!(is_onetho_task_folder("D:\\Lab\\.alethe\\\\worktrees\\Client"));
+        assert!(is_onetho_task_folder("D:/Lab/.alethe//merge-envs/task"));
+        assert!(!is_onetho_task_folder("\\\\server\\share\\repo"));
     }
 
     #[test]

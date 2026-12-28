@@ -188,6 +188,96 @@ describe('useWorkersOnScreen', () => {
     expect(workers(otherId)).toHaveLength(0)
   })
 
+  it('does not open a worker while git fails, then opens it in the recovered project', async () => {
+    const { appId, otherId } = setup()
+    showOnly(otherId)
+    await start([])
+    vi.useFakeTimers()
+    let plannerLookups = 0
+    const lookup = vi.spyOn(git, 'gitExternalRepositoryRoot').mockImplementation(async (path) => {
+      if (path === 'C:/recover-feature') {
+        plannerLookups += 1
+        if (plannerLookups === 1) throw new Error('git failed')
+        return 'C:/app'
+      }
+      return path
+    })
+    const snapshot = {
+      ...snapshotOf(job('recover', { plannerId: 'session-recover', cwd: 'C:/other' })),
+      planners: [
+        { id: 'session-recover', label: 'Outside', agent: 'claude', cwd: 'C:/recover-feature' },
+      ],
+    }
+    await act(async () => bridge.push?.(snapshot))
+    expect(workers(appId)).toHaveLength(0)
+    expect(workers(otherId)).toHaveLength(0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(workers(appId)).toHaveLength(1)
+    expect(workers(appId).map((pane) => pane.workerJobId)).toEqual(['recover'])
+    expect(workers(otherId)).toHaveLength(0)
+    expect(
+      lookup.mock.calls.filter(([path]) => path === 'C:/recover-feature').length,
+    ).toBeGreaterThan(1)
+  })
+
+  it('opens the pane after git keeps failing, without retrying forever', async () => {
+    const { appId, otherId } = setup()
+    showOnly(otherId)
+    await start([])
+    vi.useFakeTimers()
+    const lookup = vi
+      .spyOn(git, 'gitExternalRepositoryRoot')
+      .mockRejectedValue(new Error('git failed'))
+    const snapshot = {
+      ...snapshotOf(job('give-up', { plannerId: 'session-fail', cwd: 'C:/other' })),
+      planners: [
+        { id: 'session-fail', label: 'Outside', agent: 'claude', cwd: 'C:/giveup-feature' },
+      ],
+    }
+    await act(async () => bridge.push?.(snapshot))
+    expect(workers(appId)).toHaveLength(0)
+    expect(workers(otherId)).toHaveLength(0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000)
+    })
+    expect(workers(otherId).length + workers(appId).length).toBe(1)
+    const calls = lookup.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000)
+    })
+    expect(lookup.mock.calls.length).toBe(calls)
+
+    // A drive that comes back is noticed later, without opening a second pane.
+    lookup.mockResolvedValue(null)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+    })
+    const recovered = lookup.mock.calls.length
+    expect(recovered).toBeGreaterThan(calls)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+    })
+    expect(lookup.mock.calls.length).toBe(recovered)
+    expect(workers(otherId).length + workers(appId).length).toBe(1)
+  })
+
+  it('opens at once when the folder is not a repository', async () => {
+    const { appId, otherId } = setup()
+    vi.spyOn(git, 'gitExternalRepositoryRoot').mockResolvedValue(null)
+    showOnly(otherId)
+    await start([])
+    await act(async () => {
+      bridge.push?.({
+        ...snapshotOf(job('plain', { plannerId: 'session-plain', cwd: 'C:/other' })),
+        planners: [{ id: 'session-plain', label: 'Outside', agent: 'claude', cwd: 'C:/app' }],
+      })
+    })
+    await waitFor(() => expect(workers(appId).map((pane) => pane.workerJobId)).toEqual(['plain']))
+    expect(workers(otherId)).toHaveLength(0)
+  })
+
   it('opens external workers in their project and never falls back to the active project', async () => {
     const { appId, otherId } = setup()
     vi.spyOn(git, 'gitExternalRepositoryRoot').mockResolvedValue(null)

@@ -9,6 +9,7 @@ import {
   collectTerminalPtyIds,
   getProjectDefaultCwd,
   getProjectRepoRoot,
+  isDeducedProjectRepoRoot,
   isOnethoTaskFolder,
   makeDefaultTerminal,
   makeDiffPane,
@@ -133,22 +134,29 @@ export function createTerminalsSlice({
       if (project && wantsIsolation) {
         // worktree_provision resolves the real root through `--git-common-dir`.
 
+        const explicit = project.defaultCwd?.trim() ?? ''
+        const ownRoot = explicit ? '' : getProjectRepoRoot(project)
         const repo =
-          getProjectRepoRoot(project) ||
-          getProjectDefaultCwd(project, state.projects) ||
-          args.cwd.trim()
+          explicit || ownRoot || getProjectDefaultCwd(project, state.projects) || args.cwd.trim()
+        const deduced = !explicit && isDeducedProjectRepoRoot(project) && repo === ownRoot
         if (repo) {
           const agentId = `${args.firstTab.type.slice(0, 2)}-${nanoid(6)}`.replace(
             /[^A-Za-z0-9_-]/g,
             'x',
           )
           try {
-            const { worktreeProvision, gitInit } = await import('../lib/tauri')
+            const { worktreeProvision, gitInit, gitExternalRepositoryRoot } =
+              await import('../lib/tauri')
 
-            try {
-              await gitInit(repo)
-            } catch (initErr) {
-              console.warn('[projectsStore] auto-gitInit on spawn failed:', initErr)
+            if (deduced) {
+              const existing = await gitExternalRepositoryRoot(repo)
+              if (!existing) throw new Error(`no Git repository in ${repo}`)
+            } else {
+              try {
+                await gitInit(repo)
+              } catch (initErr) {
+                console.warn('[projectsStore] auto-gitInit on spawn failed:', initErr)
+              }
             }
             const info = await worktreeProvision(
               repo,

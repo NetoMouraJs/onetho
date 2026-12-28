@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { relaunchAgentPty } from '../lib/agentRelaunch'
 import { customAgentTab } from '../lib/projectCustomAgents'
-import { gitInit, listenEventBus, worktreeProvision } from '../lib/tauri'
+import { gitExternalRepositoryRoot, gitInit, listenEventBus, worktreeProvision } from '../lib/tauri'
 import { getProjectRepoRoot } from '../lib/terminalFactory'
 import { EMPTY_PROJECTS_FILE, type Project, type SubTab } from '../lib/types'
 import { useProjectsStore } from './projectsStore'
@@ -17,6 +17,7 @@ vi.mock('../lib/tauri', async (importOriginal) => ({
   getSchedulerTasks: vi.fn(async () => []),
   worktreeProvision: vi.fn(async () => ({ path: 'D:/worktree' })),
   gitInit: vi.fn(async () => undefined),
+  gitExternalRepositoryRoot: vi.fn(async (path: string) => path),
 }))
 
 const UUID = '11111111-1111-4111-8111-111111111111'
@@ -25,8 +26,11 @@ const projectById = (id: string) => store().projects.find((project) => project.i
 
 beforeEach(() => {
   vi.mocked(relaunchAgentPty).mockClear()
-  vi.mocked(worktreeProvision).mockClear()
+  vi.mocked(worktreeProvision).mockReset()
+  vi.mocked(worktreeProvision).mockImplementation(async () => ({ path: 'D:/worktree' }))
   vi.mocked(gitInit).mockClear()
+  vi.mocked(gitExternalRepositoryRoot).mockReset()
+  vi.mocked(gitExternalRepositoryRoot).mockImplementation(async (path: string) => path)
   useProjectsStore.setState({ ...structuredClone(EMPTY_PROJECTS_FILE), hydrated: false })
 })
 
@@ -276,6 +280,100 @@ describe('a new session in a project with automatic worktrees', () => {
 
     expect(vi.mocked(gitInit).mock.calls).toEqual([[cwd]])
     expect(worktreeProvision).toHaveBeenCalledWith(cwd, expect.any(String), 'gitWorktree')
+  })
+
+  it.each(['gitWorktree', 'localCopy'] as const)(
+    'opens a %s session in the path the provisioner returns',
+    async (mode) => {
+      const project = store().createProject({ name: 'Repo', defaultCwd: 'D:/repo' })
+      store().setAutoWorktree(project.id, true)
+      store().setWorktreeMode(project.id, mode)
+      vi.mocked(worktreeProvision).mockResolvedValueOnce({
+        agentId: 'cl-1',
+        path: `D:/repo/.alethe/worktrees/${mode}`,
+        branch: 'alethe/agent-cl-1',
+        mode,
+        createdAt: 0,
+      })
+
+      const terminal = await store().createAgentTerminal(project.id, {
+        name: 'Claude',
+        cwd: 'D:/repo',
+        firstTab: { type: 'claude', cwd: 'D:/repo' },
+      })
+
+      expect(worktreeProvision).toHaveBeenCalledWith('D:/repo', expect.any(String), mode)
+      expect(terminal.cwd).toBe(`D:/repo/.alethe/worktrees/${mode}`)
+      expect(terminal.tabs[0].cwd).toBe(`D:/repo/.alethe/worktrees/${mode}`)
+    },
+  )
+
+  it('never initialises a repository above a project stored under a task folder', async () => {
+    const cwd = 'D:/Lab/.alethe/worktrees/Client'
+    const project = store().createProject({ name: 'Client' })
+    store().setAutoWorktree(project.id, true)
+    vi.mocked(worktreeProvision).mockImplementation(async (repo, agentId, mode) => ({
+      agentId,
+      path: `${repo}/.alethe/worktrees/${agentId}`,
+      branch: `alethe/agent-${agentId}`,
+      mode,
+      createdAt: 0,
+    }))
+    await store().createAgentTerminal(project.id, {
+      name: 'Claude',
+      cwd,
+      firstTab: { type: 'claude', cwd },
+    })
+    vi.mocked(gitInit).mockClear()
+    vi.mocked(worktreeProvision).mockClear()
+    vi.mocked(gitExternalRepositoryRoot).mockResolvedValue(null)
+
+    await store().createAgentTerminal(project.id, {
+      name: 'Claude 2',
+      cwd,
+      firstTab: { type: 'claude', cwd },
+    })
+
+    expect(gitInit).not.toHaveBeenCalled()
+    expect(worktreeProvision).not.toHaveBeenCalled()
+  })
+
+  it('provisions from an existing deduced repository without calling gitInit', async () => {
+    const cwd = 'D:/Lab/.alethe/worktrees/Client'
+    const project = store().createProject({ name: 'Client', defaultCwd: cwd })
+    store().setAutoWorktree(project.id, true)
+    vi.mocked(worktreeProvision).mockImplementation(async (repo, agentId, mode) => ({
+      agentId,
+      path: `${repo}/.alethe/worktrees/${agentId}`,
+      branch: `alethe/agent-${agentId}`,
+      mode,
+      createdAt: 0,
+    }))
+    await store().createAgentTerminal(project.id, {
+      name: 'Claude',
+      cwd,
+      firstTab: { type: 'claude', cwd },
+    })
+    useProjectsStore.setState({
+      projects: store().projects.map((entry) =>
+        entry.id === project.id ? { ...entry, defaultCwd: undefined } : entry,
+      ),
+    })
+    vi.mocked(gitInit).mockClear()
+    vi.mocked(worktreeProvision).mockClear()
+    vi.mocked(gitExternalRepositoryRoot).mockImplementation(async (path: string) =>
+      path === 'D:/Lab' ? 'D:/Lab' : path,
+    )
+
+    await store().createAgentTerminal(project.id, {
+      name: 'Claude 2',
+      cwd,
+      firstTab: { type: 'claude', cwd },
+    })
+
+    expect(gitExternalRepositoryRoot).toHaveBeenCalledWith('D:/Lab')
+    expect(gitInit).not.toHaveBeenCalled()
+    expect(worktreeProvision).toHaveBeenCalledWith('D:/Lab', expect.any(String), 'gitWorktree')
   })
 
   it.each([

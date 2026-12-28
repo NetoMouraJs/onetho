@@ -247,6 +247,71 @@ export function resetTerminalRuntime(terminal: Terminal): Terminal {
   }
 }
 
+/** Matches the `.alethe/worktrees/` OR `.alethe/merge-envs/` segment (Windows or
+ *  POSIX) anywhere in the path — including nested worktrees, where the
+ *  leftmost match still points at the outermost segment (the real root).
+ *  Repeated separators (`//`, `\\`) still count. `merge-envs` is the
+ *  conflict-resolution agent's ephemeral environment (`conflict_resolution.rs`)
+ *  — same class of "isolated path that doesn't represent the project's main
+ *  folder" as regular worktrees. */
+const ALETHE_WORKTREES_SEGMENT = /[\\/]+\.alethe[\\/]+(?:worktrees|merge-envs)[\\/]+/i
+
+/** App-shell views keep this prefix after save (`orchestrator_shells.rs`). */
+const ORCHESTRATOR_SHELL_PTY_PREFIX = 'orchestrator-shell-'
+
+export function isOnethoTaskFolder(cwd: string): boolean {
+  return ALETHE_WORKTREES_SEGMENT.test(cwd)
+}
+
+function deriveRepoRootFromWorktreeCwd(cwd: string): string {
+  const match = cwd.match(ALETHE_WORKTREES_SEGMENT)
+  if (!match || match.index === undefined) return ''
+  return cwd.slice(0, match.index)
+}
+
+function isExistingPtyView(terminal: Terminal): boolean {
+  return terminal.tabs.some((tab) => tab.ptyId?.startsWith(ORCHESTRATOR_SHELL_PTY_PREFIX))
+}
+
+/** Terminals whose folder may stand for the project. Isolated, worker, ephemeral
+ *  and existing-PTY views stay out; both folder helpers share this list. */
+function projectFolderTerminals(project: Project): Terminal[] {
+  return project.terminals
+    .filter(
+      (terminal) =>
+        terminal.kind !== 'worker' &&
+        !terminal.worktreeAgentId &&
+        !terminal.gsdSyncViewer &&
+        !terminal.ephemeralConflictAgent &&
+        !terminal.ephemeralUtility &&
+        !isExistingPtyView(terminal),
+    )
+    .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
+}
+
+function isolatedFolderTerminals(project: Project): Terminal[] {
+  return project.terminals
+    .filter((terminal) => terminal.kind !== 'worker' && !isExistingPtyView(terminal))
+    .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
+}
+
+function cwdFromTerminals(terminals: Terminal[]): string {
+  for (const terminal of terminals) {
+    const cwd = resolveTerminalCwd(terminal)
+    if (cwd) return cwd
+  }
+  return ''
+}
+
+function derivedRootFromTerminals(terminals: Terminal[]): string {
+  for (const terminal of terminals) {
+    const cwd = resolveTerminalCwd(terminal)
+    const derived = cwd && deriveRepoRootFromWorktreeCwd(cwd)
+    if (derived) return derived
+  }
+  return ''
+}
+
 export function getProjectDefaultCwd(
   project: Project | null | undefined,
   projects: Project[] = [],
@@ -259,63 +324,26 @@ export function getProjectDefaultCwd(
   }
 
   for (const candidate of candidates) {
-    const terminals = [...candidate.terminals].sort(
-      (a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0),
-    )
-    for (const terminal of terminals) {
-      const cwd = resolveTerminalCwd(terminal)
-      if (cwd) return cwd
-    }
+    // A project's own isolated terminals say more about it than another project of the group.
+    const cwd =
+      cwdFromTerminals(projectFolderTerminals(candidate)) ||
+      derivedRootFromTerminals(isolatedFolderTerminals(candidate))
+    if (cwd) return cwd
   }
   return ''
-}
-
-/** Matches the `.alethe/worktrees/` OR `.alethe/merge-envs/` segment (Windows or
- *  POSIX) anywhere in the path — including nested worktrees, where the
- *  leftmost match still points at the outermost segment (the real root).
- *  `merge-envs` is the conflict-resolution agent's ephemeral environment
- *  (`conflict_resolution.rs`) — same class of "isolated path that doesn't
- *  represent the project's main folder" as regular worktrees. */
-const ALETHE_WORKTREES_SEGMENT = /[\\/]\.alethe[\\/](?:worktrees|merge-envs)[\\/]/i
-
-export function isOnethoTaskFolder(cwd: string): boolean {
-  return ALETHE_WORKTREES_SEGMENT.test(cwd)
-}
-
-function deriveRepoRootFromWorktreeCwd(cwd: string): string {
-  const match = cwd.match(ALETHE_WORKTREES_SEGMENT)
-  if (!match || match.index === undefined) return ''
-  return cwd.slice(0, match.index)
 }
 
 export function getProjectRepoRoot(project: Project | null | undefined): string {
   if (!project) return ''
-  const sorted = project.terminals
-    .filter((terminal) => terminal.kind !== 'worker')
-    .sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))
+  const cwd = cwdFromTerminals(projectFolderTerminals(project))
+  if (cwd) return cwd
+  return derivedRootFromTerminals(isolatedFolderTerminals(project))
+}
 
-  // `gsdSyncViewer`/`ephemeralConflictAgent`/`ephemeralUtility` never count as
-  // "pure": their cwd IS the agent's worktree (they just lack
-  // `worktreeAgentId` because they aren't the isolated agent itself — they're
-  // a secondary viewer, the ephemeral conflict agent, or a "Review"/"Test"
-  // session). Without this exclusion any of them can become the root
-  // reference by mistake, returning the worktree path instead of the real repo.
-  const pure = sorted.filter(
-    (terminal) =>
-      !terminal.worktreeAgentId &&
-      !terminal.gsdSyncViewer &&
-      !terminal.ephemeralConflictAgent &&
-      !terminal.ephemeralUtility,
-  )
-  for (const terminal of pure) {
-    const cwd = resolveTerminalCwd(terminal)
-    if (cwd) return cwd
-  }
-
-  for (const terminal of sorted) {
-    const cwd = resolveTerminalCwd(terminal)
-    const derived = cwd && deriveRepoRootFromWorktreeCwd(cwd)
-    if (derived) return derived
-  }
-  return ''
+/** True when the repository path was cut from an isolated task folder, not taken
+ *  from `defaultCwd` or a normal terminal. */
+export function isDeducedProjectRepoRoot(project: Project | null | undefined): boolean {
+  if (!project || project.defaultCwd?.trim()) return false
+  if (cwdFromTerminals(projectFolderTerminals(project))) return false
+  return Boolean(derivedRootFromTerminals(isolatedFolderTerminals(project)))
 }

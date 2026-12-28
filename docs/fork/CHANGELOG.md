@@ -15,6 +15,13 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- A project keeps its own folder. It no longer takes the one of a worker, an isolated terminal or a
+  shell opened from another project, and Ctrl+Alt+T in another project uses that project's folder.
+  Automatic worktrees never create a repository in a folder Onetho only guessed
+  ([#191](https://github.com/NetoMouraJs/onetho/issues/191)).
+- A worker opens in the right project when Git fails for a moment, and the switch for outside Claude
+  sessions can be turned off in a copy saved under another spelling of its path
+  ([#191](https://github.com/NetoMouraJs/onetho/issues/191)).
 - Edit project shows its five section tabs with the full names, and saving keeps the post-merge
   action. A project with no saved choice opens on Close agent terminal, matching the merge
   ([#197](https://github.com/NetoMouraJs/onetho/issues/197)).
