@@ -5,7 +5,7 @@ description = "Onetho — terminal multiplexer GUI (fork of Alethe)"
 authors = ["Kauã Miguel", "Neto Moura"]
 license = "AGPL-3.0-or-later"
 edition = "2021"
-# Two binaries in this crate (alethe + alethe-orchestrator-mcp). Without
+# Two binaries in this crate (alethe + onetho-orchestrator-mcp). Without
 # default-run, the bare `cargo run` that `tauri dev` issues cannot pick one and
 # aborts before the app ever starts.
 default-run = "alethe"

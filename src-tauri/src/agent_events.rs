@@ -933,14 +933,7 @@ const CODEX_HOOKS_MARK_END: &str = "# alethe-managed-hooks-end";
 // changed command and ask to trust the hooks again. The exe path keeps dev and prod apart.
 fn install_tag() -> &'static str {
     static TAG: OnceLock<String> = OnceLock::new();
-    TAG.get_or_init(|| {
-        use sha2::{Digest, Sha256};
-        let exe = std::env::current_exe()
-            .map(|p| p.to_string_lossy().to_lowercase())
-            .unwrap_or_else(|_| "alethe".to_string());
-        let digest = Sha256::digest(exe.as_bytes());
-        digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
-    })
+    TAG.get_or_init(|| bridge_tag_for_paths(std::env::current_exe().ok().as_deref(), None))
 }
 
 fn toml_string(value: &str) -> String {
@@ -961,7 +954,7 @@ fn write_codex_hook_forwarder(dir: &Path, port: u16) -> Result<PathBuf, String> 
     let script = "try {\r\n\
          \x20\x20$listener = Get-Content -Raw -ErrorAction Stop -LiteralPath (Join-Path $PSScriptRoot 'listener.json') | ConvertFrom-Json\r\n\
          } catch {\r\n\
-         \x20\x20[Console]::Error.WriteLine('[alethe-hook] Alethe is not running: ' + $_.Exception.Message)\r\n\
+         \x20\x20[Console]::Error.WriteLine('[alethe-hook] __BRAND__ is not running: ' + $_.Exception.Message)\r\n\
          \x20\x20exit 0\r\n\
          }\r\n\
          $body = [Console]::In.ReadToEnd()\r\n\
@@ -982,6 +975,7 @@ fn write_codex_hook_forwarder(dir: &Path, port: u16) -> Result<PathBuf, String> 
          }\r\n";
     let name = format!("{CODEX_HOOK_FORWARDER}{}.ps1", install_tag());
     let path = dir.join(&name);
+    let script = script.replace("__BRAND__", crate::brand::NAME);
     std::fs::write(&path, script).map_err(|e| format!("write_failed:{e}"))?;
     // Copies earlier versions left in the temp folder still carry a token.
     let _ = std::fs::remove_file(std::env::temp_dir().join(name));
@@ -1023,6 +1017,10 @@ const CODEX_MCP_DEFAULT_FILE: &str = "alethe-codex-mcp-default.txt";
 
 fn codex_mcp_endpoint_file(tag: &str) -> String {
     format!("alethe-codex-mcp-{tag}.json")
+}
+
+fn codex_mcp_bridge_script() -> String {
+    CODEX_MCP_BRIDGE_SCRIPT.replace("__BRAND__", crate::brand::NAME)
 }
 
 // Must stay ASCII: Windows PowerShell 5.1 reads a BOM-less script in the ANSI code page.
@@ -1088,7 +1086,7 @@ while ($true) {
   try {
     $endpoint = Get-Endpoint
   } catch {
-    $reason = 'Alethe planner endpoint not found; reopen this Codex terminal from Alethe: ' + $_.Exception.Message
+    $reason = '__BRAND__ planner endpoint not found; reopen this Codex terminal from __BRAND__: ' + $_.Exception.Message
     [Console]::Error.WriteLine('[alethe-mcp] ' + $reason)
     Send-RpcError $id -32000 $reason
     continue
@@ -1125,11 +1123,11 @@ while ($true) {
       $webError.Response.Close()
     }
     if ($status -eq 401) {
-      $reason = 'Alethe rejected this planner token. Another Alethe instance (for example a dev build next to the installed app) owns this repository''s Codex planner config; reopen this Codex terminal from the Alethe window that should run it.'
+      $reason = '__BRAND__ rejected this planner token. Another __BRAND__ instance (for example a dev build next to the installed app) owns this repository''s Codex planner config; reopen this Codex terminal from the __BRAND__ window that should run it.'
     } elseif ($status -ne 0) {
-      $reason = 'Alethe answered HTTP ' + $status + ' to the planner request.'
+      $reason = '__BRAND__ answered HTTP ' + $status + ' to the planner request.'
     } else {
-      $reason = 'Alethe is not reachable on port ' + $endpoint.port + ': ' + $_.Exception.Message
+      $reason = '__BRAND__ is not reachable on port ' + $endpoint.port + ': ' + $_.Exception.Message
     }
     [Console]::Error.WriteLine('[alethe-mcp] ' + $reason)
     Send-RpcError $id -32000 $reason
@@ -1163,7 +1161,7 @@ fn write_codex_mcp_bridge(
     write_file_if_changed(&dir.join(codex_mcp_endpoint_file(tag)), endpoint.as_bytes())?;
     write_file_if_changed(&dir.join(CODEX_MCP_DEFAULT_FILE), tag.as_bytes())?;
     let path = dir.join(CODEX_MCP_BRIDGE_FILE);
-    write_file_if_changed(&path, CODEX_MCP_BRIDGE_SCRIPT.as_bytes())?;
+    write_file_if_changed(&path, codex_mcp_bridge_script().as_bytes())?;
     let _ = std::fs::remove_file(dir.join(format!("alethe-codex-mcp-bridge-{tag}.ps1")));
     Ok(path)
 }
@@ -2067,13 +2065,30 @@ fn publish_bridge_endpoint(local_data: &Path, tag: &str, port: u16, token: &str)
     write_private_file(&dir.join(format!("{tag}.json")), body.to_string().as_bytes())
 }
 
+/// The tags name saved connections and the hook Codex was told to trust, so they outlive the
+/// rename of the program: the new name is hashed as the old one.
+fn hashed_executable_path(path: &Path) -> String {
+    let mut owned = path.to_path_buf();
+    if let Some(name) = owned.file_name().and_then(|name| name.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        if lower == "onetho.exe" {
+            owned.set_file_name("alethe.exe");
+        } else if lower == "onetho" {
+            owned.set_file_name("alethe");
+        }
+    }
+    owned.to_string_lossy().to_lowercase()
+}
+
 fn bridge_tag_for_paths(executable: Option<&Path>, appimage: Option<&Path>) -> String {
     use sha2::{Digest, Sha256};
-    let path = appimage
-        .filter(|path| !path.as_os_str().is_empty())
-        .or(executable)
-        .map(|path| path.to_string_lossy().to_lowercase())
-        .unwrap_or_else(|| "alethe".to_string());
+    let path = if let Some(path) = appimage.filter(|path| !path.as_os_str().is_empty()) {
+        path.to_string_lossy().to_lowercase()
+    } else if let Some(path) = executable {
+        hashed_executable_path(path)
+    } else {
+        "alethe".to_string()
+    };
     let digest = Sha256::digest(path.as_bytes());
     digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect()
 }
@@ -2117,8 +2132,18 @@ fn refresh_external_bridge(app: &AppHandle) -> Result<(), String> {
     let source = std::env::current_exe()
         .map_err(|error| error.to_string())?
         .with_file_name(bridge_install::SOURCE_NAME);
-    let (destination, _) = external_bridge_command(app)?;
-    bridge_install::refresh(&source, &destination).map_err(|error| error.to_string())
+    let (destination, args) = external_bridge_command(app)?;
+    bridge_install::refresh(&source, &destination).map_err(|error| error.to_string())?;
+    if !destination.is_file() {
+        return Ok(());
+    }
+    let dir = app.path().local_data_dir().map_err(|error| error.to_string())?;
+    let legacy = bridge_install::legacy_copy_path(&dir, bridge_tag());
+    if let Err(error) = bridge_install::refresh_legacy_if_present(&source, &legacy) {
+        eprintln!("[agent_events] failed to refresh the old bridge copy: {error}");
+    }
+    crate::mcp_store::rewrite_saved_bridge_commands(app, &destination, &args)?;
+    Ok(())
 }
 
 pub fn start_listener(app: AppHandle) {
@@ -2854,6 +2879,31 @@ mod tests {
         assert_eq!(tag(first, Some(image)), tag(image, None));
         let current = std::env::current_exe().unwrap();
         assert_eq!(tag(&current, None), super::install_tag());
+    }
+
+    #[test]
+    fn bridge_tag_treats_onetho_exe_as_alethe_exe() {
+        use std::path::Path;
+        let tag = |exe| super::bridge_tag_for_paths(Some(exe), None);
+        #[cfg(windows)]
+        {
+            let alethe = Path::new(r"C:\Users\netom\AppData\Local\Onetho\alethe.exe");
+            let onetho = Path::new(r"C:\Users\netom\AppData\Local\Onetho\onetho.exe");
+            assert_eq!(tag(alethe), "42a98394");
+            assert_eq!(tag(onetho), "42a98394");
+        }
+        #[cfg(not(windows))]
+        {
+            let alethe = Path::new("/home/user/.local/share/Onetho/alethe");
+            let onetho = Path::new("/home/user/.local/share/Onetho/onetho");
+            assert_eq!(tag(alethe), tag(onetho));
+        }
+        let image = Path::new("/home/user/Onetho.AppImage");
+        let mounted = Path::new("/tmp/.mount_one/usr/bin/onetho");
+        assert_eq!(
+            super::bridge_tag_for_paths(Some(mounted), Some(image)),
+            super::bridge_tag_for_paths(Some(image), None)
+        );
     }
 
     #[test]
@@ -3670,7 +3720,7 @@ mod tests {
 
     #[test]
     fn codex_mcp_bridge_script_speaks_utf8_both_ways() {
-        let script = super::CODEX_MCP_BRIDGE_SCRIPT;
+        let script = super::codex_mcp_bridge_script();
 
         assert!(
             script.is_ascii(),
@@ -3689,12 +3739,12 @@ mod tests {
 
     #[test]
     fn codex_mcp_bridge_script_answers_failures_with_a_json_rpc_error() {
-        let script = super::CODEX_MCP_BRIDGE_SCRIPT;
+        let script = super::codex_mcp_bridge_script();
 
         assert!(script.contains("Send-RpcError $id -32000 $reason"));
         assert!(script.contains("if ($null -eq $id) { return }"));
         assert!(script.contains("if ($status -eq 401)"));
-        assert!(script.contains("Another Alethe instance"));
+        assert!(script.contains("Another Onetho instance"));
         assert!(script.contains("[Console]::Error.WriteLine('[alethe-mcp] ' + $reason)"));
     }
 
@@ -3713,7 +3763,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(path.file_name().unwrap(), "alethe-codex-mcp-bridge.ps1");
-        assert_eq!(script, super::CODEX_MCP_BRIDGE_SCRIPT);
+        assert_eq!(script, super::codex_mcp_bridge_script());
         assert!(!script.contains("tok'en") && !script.contains("8123"));
         assert_eq!(endpoint["port"], 8123);
         assert_eq!(endpoint["token"], "tok'en");
