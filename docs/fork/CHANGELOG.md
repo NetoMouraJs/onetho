@@ -13,6 +13,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - Configure reasoning effort for Grok orchestration roles and keep it across worker turns
   ([#161](https://github.com/NetoMouraJs/onetho/issues/161)).
 
+### Changed
+
+- The installed programs are now `onetho` and `onetho-orchestrator-mcp`. Existing Claude
+  connections keep working, and About links to the original Alethe project
+  ([#200](https://github.com/NetoMouraJs/onetho/issues/200)).
+
 ### Fixed
 
 - A session can no longer steer, send to, answer, cancel or release a worker that belongs to

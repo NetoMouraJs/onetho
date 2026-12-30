@@ -267,8 +267,10 @@ fn role_profile_problem(role: &Role) -> Option<String> {
         let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
         if owned.contains(&flag) {
             return Some(format!(
-                "role {} cannot pass {flag}: Alethe sets it for {} workers",
-                role.name, role.agent
+                "role {} cannot pass {flag}: {} sets it for {} workers",
+                role.name,
+                crate::brand::NAME,
+                role.agent
             ));
         }
     }
@@ -282,8 +284,8 @@ fn role_profile_problem(role: &Role) -> Option<String> {
         let upper = key.to_ascii_uppercase();
         if RESERVED_WORKER_ENV.contains(&upper.as_str()) || upper.starts_with("AI_MEMORY_") {
             return Some(format!(
-                "role {} cannot set {key}: Alethe sets it for workers",
-                role.name
+                "role {} cannot set {key}: {} sets it for workers",
+                role.name, crate::brand::NAME
             ));
         }
     }

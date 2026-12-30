@@ -7,7 +7,7 @@ grow its own `src-tauri/target` (that duplicated ~150 GB on one machine).
 | Name | Path (primary checkout) | Use |
 |---|---|---|
 | **Normal** | `src-tauri/target` | `tauri dev`, day-to-day `cargo`/`tauri build`, official NSIS ([RELEASES.md](RELEASES.md)) |
-| **buildTest** | `.ai/.local/build/buildTest` | Installer QA, `cargo test` while Normal holds `alethe.exe`, E2E (`npm run test:e2e:build`) |
+| **buildTest** | `.ai/.local/build/buildTest` | Installer QA, `cargo test` while Normal holds the Cargo binary, E2E (`npm run test:e2e:build`) |
 
 Both paths sit under the **primary** clone
 (`C:\Workspace\Projects\Onetho\onetho` on this machine). Worktrees under
@@ -27,7 +27,8 @@ Under `.ai/` (gitexcluded locally):
 Versioned E2E uses `node scripts/with-build-test-target.mjs …`, which sets
 `CARGO_TARGET_DIR` to `<repo>/.ai/.local/build/buildTest` and creates the folder
 if needed. The WDIO launcher reads the binary from
-`.ai/.local/build/buildTest/debug/alethe(.exe)`.
+`.ai/.local/build/buildTest/debug/onetho(.exe)` after `tauri build`, which renames the Cargo
+binary. `tauri dev` and a plain `cargo build` still produce `alethe(.exe)`.
 
 ## Rules
 

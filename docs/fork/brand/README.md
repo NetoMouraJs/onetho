@@ -28,12 +28,7 @@ The option ids and file names are upstream's, kept so stored preferences and cod
 |---|---|---|
 | `src-tauri/icons/*` (exe, installer, window, store logos) | `app-icon-indigo.svg` | `npx tauri icon docs/fork/brand/app-icon-indigo.svg` |
 | `src/assets/theme-icons/elite-*.png` (220 px) and `32/`, `48/`, `64/` | `app-icon-*.svg` | `npx tauri icon <svg> -o <tmp> -p 220,32,48,64`, then copy each size |
-| `src/assets/theme-icons/dark.png` (default profile picture) | `app-icon-indigo.svg` | the 220 px render |
 | `src/assets/alethe-mark.svg` (workspace empty state, CSS mask) | `mark.svg` | copy |
 | `src-tauri/installer/header.bmp`, `sidebar.bmp` | `installer-*.svg` | render at the exact size, save as 24-bit BMP |
 
-## Not replaced yet
-
-The other `src/assets/theme-icons/*` images and `alethe-logo.png`, `logo-loading.png` and
-`alethe-loading-mark.png` are not shown anywhere in the app, but `themeIcons.ts` globs every PNG under
-`theme-icons/*/`, so the 32/48/64 ones still ship in the bundle.
+The unused upstream theme images and the old Alethe logo files are no longer in the tree.
