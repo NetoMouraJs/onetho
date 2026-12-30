@@ -1,12 +1,12 @@
 name: Showcase submission
-description: Add something you built with Alethe to the Built with Alethe page
+description: Add something you built with Onetho to the Built with Onetho page
 labels: [showcase]
 body:
   - type: markdown
     attributes:
       value: |
         Prefer to open a pull request? Edit [`SHOWCASE.md`](https://github.com/NetoMouraJs/onetho/blob/main/SHOWCASE.md)
-        directly — it's one line, and you end up in the contributors list.
+        directly — it's one line.
 
         Otherwise fill this in and it will be added for you.
 
@@ -45,7 +45,7 @@ body:
   - type: textarea
     id: usage
     attributes:
-      label: How did Alethe fit into building it?
+      label: How did Onetho fit into building it?
       description: Optional, but the interesting part — how many agents, what kind of work, what it replaced.
     validations:
       required: false

@@ -2,6 +2,7 @@ import overview from '../../docs/OVERVIEW.md?raw'
 import privacy from '../../docs/PRIVACY.md?raw'
 import readme from '../../README.md?raw'
 import security from '../../SECURITY.md?raw'
+import { BRAND_REPOSITORY_URL } from './brand'
 
 const normalize = (value: string) => value.replace(/\s+/g, ' ').trim()
 
@@ -10,7 +11,8 @@ describe('security and privacy documentation', () => {
     const text = normalize(security)
 
     expect(text).toContain('Supported versions')
-    expect(text).toContain('contact@kc1t.com')
+    expect(text).toContain('Report a vulnerability')
+    expect(text).toContain(`${BRAND_REPOSITORY_URL}/security/advisories/new`)
     expect(text).toContain('Do not open a public issue')
     expect(text).toContain('Coordinated disclosure')
     expect(text).toContain('Bugs, questions, and feature requests')
@@ -32,8 +34,8 @@ describe('security and privacy documentation', () => {
       'Handoff artifacts and redaction limits',
       'Embedded content, CSP, and privileged commands',
       'Automatic update check | **On**',
-      'Provider usage polling | **On**',
-      'Discord Rich Presence | **On**',
+      'Provider usage polling | **Off in a new profile**',
+      'Discord Rich Presence | **Off**',
       'Spotify Now Playing | **Off / unconfigured**',
       'GitHub Sync | **Off / disconnected; manual**',
       'MCP registry | **MCP feature on; search on demand**',
@@ -70,8 +72,7 @@ describe('security and privacy documentation', () => {
     expect(readmeText).toContain(
       '“Local-first” describes workspace persistence, not an internet-free guarantee',
     )
-    expect(readmeText).toContain('update checks and provider usage polling are on by default')
-    expect(readmeText).toContain('Manual GitHub Gist Sync is already available')
+    expect(readmeText).toContain('update checks are on by default')
     expect(readmeText).toContain('Redaction is best effort')
     expect(readmeText).toContain('unencrypted HTTP/WebSocket transport')
     expect(readmeText).toContain('Clean profiles are read-only')
