@@ -8,55 +8,14 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
-### Added
-
-- Configure reasoning effort for Grok orchestration roles and keep it across worker turns
-  ([#161](https://github.com/NetoMouraJs/onetho/issues/161)).
-
-### Changed
-
-- The installed programs are now `onetho` and `onetho-orchestrator-mcp`. Existing Claude
-  connections keep working, and About links to the original Alethe project
-  ([#200](https://github.com/NetoMouraJs/onetho/issues/200)).
-
-### Fixed
-
-- A session can no longer steer, send to, answer, cancel or release a worker that belongs to
-  another session still open. The board can still act on any worker. When the owner has closed,
-  another session can take the work
-  ([#193](https://github.com/NetoMouraJs/onetho/issues/193)).
-- Edit project shows its five section tabs with the full names, and saving keeps the post-merge
-  action. A project with no saved choice opens on Close agent terminal, matching the merge
-  ([#197](https://github.com/NetoMouraJs/onetho/issues/197)).
-- Start merge asks for confirmation with the source and target branches, and says when nothing will
-  be tested. Deleting an agent worktree says how many files have uncommitted changes, refuses while
-  an orchestration worker is using that folder, and warns when an Onetho terminal is open there
-  ([#198](https://github.com/NetoMouraJs/onetho/issues/198)).
-- Restart no longer gives a worker more access than the job had. If its role can now write and the
-  job was read-only, Restart is refused and the reason is shown. A refused Restart leaves the old
-  worker running, with its process and its waiting messages
-  ([#181](https://github.com/NetoMouraJs/onetho/issues/181)).
-- A correction to a Claude worker that has finished starts it again instead of waiting in silence. Two
-  corrections in a row arrive together and in order, one that could not be sent is not kept, and none
-  is lost when Onetho closes. A message Claude drops, because it was interrupted at once or its
-  conversation no longer exists, goes with the correction or back to the queue
-  ([#188](https://github.com/NetoMouraJs/onetho/issues/188)).
-- A Grok worker that fails because the account has no quota left says so, with the time it resets,
-  instead of pointing at the installation and the login. Other Grok and Cursor failures show what the
-  CLI said ([#173](https://github.com/NetoMouraJs/onetho/issues/173)).
-- Updating from inside the app installs the new version. In 0.1.0-rc08 and 0.1.0-rc09 Onetho
-  downloaded the update and closed, but the installer closed with it and nothing was installed.
-  Those two versions still have that fault, so 0.1.0-rc10 has to be installed by hand; updates from
-  it on install by themselves ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
-- If the installer cannot start, Onetho shows its window again and says that it has to be reopened
-  ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
-
-## [0.1.0] - 2026-12-26
+## [0.1.0] - 2026-12-30
 
 Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836e8f5`).
 
 ### Added
 
+- Configure reasoning effort for Grok orchestration roles and keep it across worker turns
+  ([#161](https://github.com/NetoMouraJs/onetho/issues/161)).
 - Its own identity: the name Onetho, the `onetho` terminal command, the `com.netomoura.onetho`
   identifier, and updates from this repository's releases.
 - Its own icon, the Open orbit ring, in the executable, the installer, the taskbar and the four
@@ -190,6 +149,9 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
 
 ### Changed
 
+- The installed programs are now `onetho` and `onetho-orchestrator-mcp`. Existing Claude
+  connections keep working, and About links to the original Alethe project
+  ([#200](https://github.com/NetoMouraJs/onetho/issues/200)).
 - Synced with upstream Alethe `v1.7.7-1-g836e8f5` (WebGL terminals, leaner re-renders, Windows
   startup/close fixes, Agents panel upgrades, memory-pressure deadlock fix, dead Agent Canvas and
   macOS tree removed from this repo). Fork identity, usage/Codex fixes, external editor preference
@@ -224,6 +186,35 @@ Upstream base: Alethe 1.7.7 plus upstream `main` up to `836e8f5` (`v1.7.7-1-g836
 
 ### Fixed
 
+- A session can no longer steer, send to, answer, cancel or release a worker that belongs to
+  another session still open. The board can still act on any worker. When the owner has closed,
+  another session can take the work
+  ([#193](https://github.com/NetoMouraJs/onetho/issues/193)).
+- Edit project shows its five section tabs with the full names, and saving keeps the post-merge
+  action. A project with no saved choice opens on Close agent terminal, matching the merge
+  ([#197](https://github.com/NetoMouraJs/onetho/issues/197)).
+- Start merge asks for confirmation with the source and target branches, and says when nothing will
+  be tested. Deleting an agent worktree says how many files have uncommitted changes, refuses while
+  an orchestration worker is using that folder, and warns when an Onetho terminal is open there
+  ([#198](https://github.com/NetoMouraJs/onetho/issues/198)).
+- Restart no longer gives a worker more access than the job had. If its role can now write and the
+  job was read-only, Restart is refused and the reason is shown. A refused Restart leaves the old
+  worker running, with its process and its waiting messages
+  ([#181](https://github.com/NetoMouraJs/onetho/issues/181)).
+- A correction to a Claude worker that has finished starts it again instead of waiting in silence. Two
+  corrections in a row arrive together and in order, one that could not be sent is not kept, and none
+  is lost when Onetho closes. A message Claude drops, because it was interrupted at once or its
+  conversation no longer exists, goes with the correction or back to the queue
+  ([#188](https://github.com/NetoMouraJs/onetho/issues/188)).
+- A Grok worker that fails because the account has no quota left says so, with the time it resets,
+  instead of pointing at the installation and the login. Other Grok and Cursor failures show what the
+  CLI said ([#173](https://github.com/NetoMouraJs/onetho/issues/173)).
+- Updating from inside the app installs the new version. In 0.1.0-rc08 and 0.1.0-rc09 Onetho
+  downloaded the update and closed, but the installer closed with it and nothing was installed.
+  Those two versions still have that fault, so 0.1.0-rc10 has to be installed by hand; updates from
+  it on install by themselves ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
+- If the installer cannot start, Onetho shows its window again and says that it has to be reopened
+  ([#6](https://github.com/NetoMouraJs/onetho/issues/6)).
 - Onetho no longer offers Alethe releases as updates. A merge from upstream had replaced
   the update address, the window title and the publisher with those of Alethe
   ([#168](https://github.com/NetoMouraJs/onetho/issues/168)).
