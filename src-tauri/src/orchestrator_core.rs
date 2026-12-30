@@ -32,6 +32,10 @@ mod rules;
 mod runtime;
 use runtime::{unsupported_capability, JobCapabilities, WorkerOpening, WorkerRuntime, WorkerSteer};
 
+#[path = "orchestrator_steps.rs"]
+mod steps;
+use steps::{steps_brief, Steps, STEPS_ENV};
+
 #[path = "orchestrator_per_turn.rs"]
 mod per_turn;
 #[allow(unused_imports)]
@@ -811,6 +815,10 @@ fn trimmed_job(mut job: Value) -> Value {
         let earlier = plan.len().saturating_sub(STATUS_PLAN_STEPS);
         plan.drain(..earlier);
     }
+    // For the person's list; the planner would pay for them on every check.
+    if let Some(job) = job.as_object_mut() {
+        job.remove("steps");
+    }
     if let Some(total) = job
         .get("tokens")
         .and_then(|tokens| tokens.get("total"))
@@ -1143,6 +1151,7 @@ struct Job {
     /// and only reaches the conclusion at the end, so the two are not the same thing.
     report: String,
     plan: Vec<String>,
+    steps: Steps,
     diff: Option<String>,
     tokens: Option<Value>,
     /// Tokens the limits count. Separate from `tokens`, which the board still displays.
@@ -1327,6 +1336,7 @@ impl Job {
             "seconds": elapsed,
             "role": self.role,
             "plan": self.plan,
+            "steps": self.steps.to_value(),
             "tokens": self.tokens,
             "tokenSpend": self.token_counter.spent(),
             "costUsd": self.cost_usd,
@@ -1378,6 +1388,7 @@ impl Job {
             "threadId": self.thread_id,
             "outcome": self.outcome,
             "plan": self.plan,
+            "steps": self.steps.to_value(),
             "tokens": self.tokens,
             "tokenCounter": self.token_counter.to_value(),
             "costCounter": self.cost_counter.to_value(),
@@ -1466,6 +1477,7 @@ impl Job {
                         .collect()
                 })
                 .unwrap_or_default(),
+            steps: Steps::from_value(value.get("steps")),
             diff: None,
             tokens: value
                 .get("tokens")
@@ -2700,6 +2712,9 @@ fn resolve_playbook(
     playbooks::delegation(&loaded, arguments, kind, effort_class, fitness, spent).map(Some)
 }
 
+/// Reading, plus the worker's own checklist, which touches no file.
+const CLAUDE_READ_ONLY_TOOLS: &str = "Read,Grep,Glob,TaskCreate,TaskUpdate";
+
 /// What a Claude worker's command line adds to its launcher: the session to resume, if any, and the
 /// model and effort the planner chose, with permissions derived from the job's sandbox.
 fn claude_worker_args(
@@ -2712,8 +2727,8 @@ fn claude_worker_args(
     if sandbox == SANDBOX_READ_ONLY {
         args.extend([
             "dontAsk".to_string(),
-            "--tools=Read,Grep,Glob".to_string(),
-            "--allowedTools=Read,Grep,Glob".to_string(),
+            format!("--tools={CLAUDE_READ_ONLY_TOOLS}"),
+            format!("--allowedTools={CLAUDE_READ_ONLY_TOOLS}"),
         ]);
     } else {
         args.push("bypassPermissions".to_string());
@@ -5036,6 +5051,7 @@ impl Core {
             // Without a thread there is no conversation yet: the task leads, and what was sent while
             // the worker waited, or came back with a restart, follows it.
             let waiting = if job.thread_id.is_none() {
+                job.steps = Steps::default();
                 None
             } else {
                 job.take_opening(batch)
@@ -5091,6 +5107,10 @@ impl Core {
             if let Some(brief) = question_brief(&agent, &sandbox, exe.as_deref(), hook.is_some()) {
                 spec.push_str("\n\n");
                 spec.push_str(&brief);
+            }
+            if let Some(brief) = steps_brief(&agent, &profile.env) {
+                spec.push_str("\n\n");
+                spec.push_str(brief);
             }
         }
         let grok_env = hook_env(&profile.env, hook.as_ref());
@@ -6156,6 +6176,7 @@ impl Core {
                 reply: String::new(),
                 report: String::new(),
                 plan: Vec::new(),
+                steps: Steps::default(),
                 diff: None,
                 tokens: None,
                 token_counter: JobTokenCounter::default(),
@@ -6547,6 +6568,20 @@ impl Core {
     /// Flat `{"type": ...}` events, no request/response envelope like Codex's.
     fn on_claude_message(&self, job_id: &str, message: &Value) {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
+        let steps_changed = {
+            let mut inner = guard(&self.inner);
+            let changed = inner
+                .jobs
+                .get_mut(job_id)
+                .is_some_and(|job| job.steps.observe(message));
+            if changed {
+                self.notify(&inner);
+            }
+            changed
+        };
+        if steps_changed {
+            self.persist();
+        }
         match kind {
             "rate_limit_event" => {
                 let Some(info) = message.get("rate_limit_info").cloned() else {
@@ -7179,6 +7214,9 @@ fn worker_command(
     command.args(opening.extra_args);
     // A worker that inherited the planner's id would get the planner tools too.
     command.env_remove(PLANNER_ENV);
+    if runtime == WorkerRuntime::Claude {
+        command.env(STEPS_ENV, "1");
+    }
     for (key, value) in launcher
         .env
         .iter()
@@ -7651,8 +7689,8 @@ mod tests {
                 if sandbox == SANDBOX_READ_ONLY {
                     expected.extend([
                         "dontAsk",
-                        "--tools=Read,Grep,Glob",
-                        "--allowedTools=Read,Grep,Glob",
+                        "--tools=Read,Grep,Glob,TaskCreate,TaskUpdate",
+                        "--allowedTools=Read,Grep,Glob,TaskCreate,TaskUpdate",
                     ]);
                 } else {
                     expected.push("bypassPermissions");
@@ -7667,6 +7705,39 @@ mod tests {
                     .collect::<Vec<_>>();
                 assert_eq!(actual, expected);
             }
+        }
+    }
+
+    #[test]
+    fn a_claude_worker_starts_with_the_task_tools_unless_its_role_says_otherwise() {
+        let role = vec![(STEPS_ENV.to_string(), "0".to_string())];
+        for (launcher, runtime, env, expected) in [
+            (Launcher::claude_headless("claude".into()), WorkerRuntime::Claude, &[][..], Some("1")),
+            (Launcher::claude_headless("claude".into()), WorkerRuntime::Claude, &role[..], Some("0")),
+            (Launcher::codex_app_server("codex".into()), WorkerRuntime::Codex, &[][..], None),
+        ] {
+            let opening = WorkerOpening {
+                cwd: ".",
+                prompt: "p",
+                resume_thread: None,
+                approval_policy: "never",
+                sandbox: SANDBOX_READ_ONLY,
+                web_search: false,
+                model: None,
+                effort: None,
+                extra_args: &[],
+                env,
+                allow_mcp: false,
+                memory_args: &[],
+                memory_env: &[],
+            };
+            let command = worker_command(&launcher, runtime, &opening);
+            let found = command
+                .get_envs()
+                .find(|(key, _)| *key == STEPS_ENV)
+                .and_then(|(_, value)| value)
+                .map(|value| value.to_string_lossy().into_owned());
+            assert_eq!(found.as_deref(), expected);
         }
     }
 
@@ -8975,6 +9046,7 @@ fn dispatch_tool_with(
                             reply: String::new(),
                             report: String::new(),
                             plan: Vec::new(),
+                            steps: Steps::default(),
                             diff: None,
                             tokens: None,
                             token_counter: JobTokenCounter::default(),
@@ -9525,6 +9597,7 @@ mod restart_tests {
             reply: String::new(),
             report: String::new(),
             plan: Vec::new(),
+            steps: Steps::default(),
             diff: None,
             tokens: None,
             token_counter: JobTokenCounter::default(),
@@ -9576,6 +9649,20 @@ mod restart_tests {
             rules_name: None,
             playbook: None,
         }
+    }
+
+    #[test]
+    fn a_job_keeps_its_steps_in_the_store_and_out_of_the_planner_status() {
+        let mut job = finished_job(None, "\"never\"", None);
+        let list = json!([{ "id": "1", "text": "Read", "state": "running" }]);
+        job.steps = Steps::from_value(Some(&list));
+        let record = job.record();
+        assert_eq!(Job::from_record(&record).expect("restore").snapshot()["steps"], list);
+        assert!(trimmed_job(job.snapshot()).get("steps").is_none());
+
+        let mut legacy = record;
+        legacy.as_object_mut().unwrap().remove("steps");
+        assert_eq!(Job::from_record(&legacy).expect("restore").snapshot()["steps"], json!([]));
     }
 
     // The board's Restart runs the same request again as a new worker (#242).
@@ -9905,8 +9992,8 @@ mod restart_tests {
             [
                 "--permission-mode",
                 "dontAsk",
-                "--tools=Read,Grep,Glob",
-                "--allowedTools=Read,Grep,Glob"
+                "--tools=Read,Grep,Glob,TaskCreate,TaskUpdate",
+                "--allowedTools=Read,Grep,Glob,TaskCreate,TaskUpdate"
             ]
         );
         assert_eq!(
@@ -9919,8 +10006,8 @@ mod restart_tests {
             [
                 "--permission-mode",
                 "dontAsk",
-                "--tools=Read,Grep,Glob",
-                "--allowedTools=Read,Grep,Glob",
+                "--tools=Read,Grep,Glob,TaskCreate,TaskUpdate",
+                "--allowedTools=Read,Grep,Glob,TaskCreate,TaskUpdate",
                 "--resume",
                 "session-1",
                 "--model",
@@ -12656,6 +12743,31 @@ mod lifecycle_tests {
             stdin: Some(Arc::clone(stdin)),
             ..limited(0, STATUS_RUNNING)
         }
+    }
+
+    #[test]
+    fn the_steps_of_a_running_claude_worker_survive_closing_the_app() {
+        let core = core_with(vec![Job {
+            agent: "claude".into(),
+            ..limited(0, STATUS_RUNNING)
+        }]);
+        let dir = std::env::temp_dir().join(format!("onetho-213-{}", nanoid::nanoid!(8)));
+        core.set_store(dir.join("orchestrator.json"));
+        core.on_claude_message("job-01", &json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "t1", "name": "TaskCreate", "input": { "subject": "Read" } }
+        ] } }));
+        core.on_claude_message("job-01", &json!({ "type": "user",
+            "tool_use_result": { "task": { "id": "1", "subject": "Read" } },
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1" }] } }));
+
+        let reopened = Core::default();
+        reopened.set_store(dir.join("orchestrator.json"));
+        reopened.restore();
+        assert_eq!(
+            reopened.snapshot()["jobs"][0]["steps"],
+            json!([{ "id": "1", "text": "Read", "state": "pending" }])
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

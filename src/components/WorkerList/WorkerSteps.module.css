@@ -1,0 +1,52 @@
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--fg);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.step {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.step[data-state='pending'],
+.step[data-state='done'] {
+  color: var(--fg-muted);
+}
+
+.step[data-state='running'] {
+  font-weight: 600;
+}
+
+.step[data-state='done'] svg {
+  color: var(--status-working);
+}
+
+.step[data-state='running'] svg {
+  color: var(--accent);
+  fill: currentColor;
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 11px;
+  height: 14px;
+}
+
+.text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.step[data-state='done'] .text {
+  text-decoration: line-through;
+}
