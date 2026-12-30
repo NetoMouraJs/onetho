@@ -2,20 +2,37 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const BRIDGE_NAME: &str = "alethe-orchestrator-mcp";
+const BRIDGE_NAME: &str = "onetho-orchestrator-mcp";
+const LEGACY_BRIDGE_NAME: &str = "alethe-orchestrator-mcp";
 #[cfg(windows)]
-pub(super) const SOURCE_NAME: &str = "alethe-orchestrator-mcp.exe";
+pub(super) const SOURCE_NAME: &str = "onetho-orchestrator-mcp.exe";
 #[cfg(not(windows))]
 pub(super) const SOURCE_NAME: &str = BRIDGE_NAME;
+
+fn copy_file_name(bridge_name: &str, tag: &str) -> String {
+    format!("{bridge_name}-{tag}{}", std::env::consts::EXE_SUFFIX)
+}
 
 pub(super) fn copy_path(local_data: &Path, tag: &str) -> PathBuf {
     local_data
         .join("onetho-shared")
         .join("bridge")
-        .join(format!(
-            "{BRIDGE_NAME}-{tag}{}",
-            std::env::consts::EXE_SUFFIX
-        ))
+        .join(copy_file_name(BRIDGE_NAME, tag))
+}
+
+pub(super) fn legacy_copy_path(local_data: &Path, tag: &str) -> PathBuf {
+    local_data
+        .join("onetho-shared")
+        .join("bridge")
+        .join(copy_file_name(LEGACY_BRIDGE_NAME, tag))
+}
+
+pub(super) fn refresh_legacy_if_present(source: &Path, destination: &Path) -> io::Result<()> {
+    if destination.is_file() {
+        refresh(source, destination)
+    } else {
+        Ok(())
+    }
 }
 
 fn old_prefix(destination: &Path) -> String {
@@ -207,6 +224,19 @@ mod tests {
         fs::remove_file(&fixture.source).unwrap();
         refresh(&fixture.source, &fixture.destination).unwrap();
         assert_eq!(fs::read(&fixture.destination).unwrap(), b"old version");
+    }
+
+    #[test]
+    fn legacy_bridge_copy_is_refreshed_only_when_it_already_exists() {
+        let fixture = Fixture::new();
+        let legacy = legacy_copy_path(&fixture.root, "12345678");
+        fs::write(&fixture.source, b"fresh").unwrap();
+        refresh_legacy_if_present(&fixture.source, &legacy).unwrap();
+        assert!(!legacy.exists());
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, b"stale").unwrap();
+        refresh_legacy_if_present(&fixture.source, &legacy).unwrap();
+        assert_eq!(fs::read(&legacy).unwrap(), b"fresh");
     }
 
     #[cfg(windows)]

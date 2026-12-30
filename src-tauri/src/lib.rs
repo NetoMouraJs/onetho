@@ -226,9 +226,8 @@ pub fn run() {
                     Some(pid) => format!("pid {pid}"),
                     None => "another process".to_string(),
                 };
-                eprintln!(
-                    "[single-instance] Alethe is already running ({owner}); focusing its window."
-                );
+                let name = crate::brand::NAME;
+                eprintln!("[single-instance] {name} is already running ({owner}); focusing its window.");
             }
             ProbeOutcome::StaleOwner { pid } => {
                 let owner = match pid {

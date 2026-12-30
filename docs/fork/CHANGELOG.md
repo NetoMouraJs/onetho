@@ -13,6 +13,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - Configure reasoning effort for Grok orchestration roles and keep it across worker turns
   ([#161](https://github.com/NetoMouraJs/onetho/issues/161)).
 
+### Changed
+
+- The installed programs are now `onetho` and `onetho-orchestrator-mcp`. Existing Claude
+  connections keep working, and About links to the original Alethe project
+  ([#200](https://github.com/NetoMouraJs/onetho/issues/200)).
+
 ### Fixed
 
 - A project keeps its own folder. It no longer takes the one of a worker, an isolated terminal or a
@@ -22,6 +28,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 - A worker opens in the right project when Git fails for a moment, and the switch for outside Claude
   sessions can be turned off in a copy saved under another spelling of its path
   ([#191](https://github.com/NetoMouraJs/onetho/issues/191)).
+- A session can no longer steer, send to, answer, cancel or release a worker that belongs to
+  another session still open. The board can still act on any worker. When the owner has closed,
+  another session can take the work
+  ([#193](https://github.com/NetoMouraJs/onetho/issues/193)).
 - Edit project shows its five section tabs with the full names, and saving keeps the post-merge
   action. A project with no saved choice opens on Close agent terminal, matching the merge
   ([#197](https://github.com/NetoMouraJs/onetho/issues/197)).

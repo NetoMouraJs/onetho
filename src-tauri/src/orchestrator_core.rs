@@ -267,8 +267,10 @@ fn role_profile_problem(role: &Role) -> Option<String> {
         let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
         if owned.contains(&flag) {
             return Some(format!(
-                "role {} cannot pass {flag}: Alethe sets it for {} workers",
-                role.name, role.agent
+                "role {} cannot pass {flag}: {} sets it for {} workers",
+                role.name,
+                crate::brand::NAME,
+                role.agent
             ));
         }
     }
@@ -282,8 +284,8 @@ fn role_profile_problem(role: &Role) -> Option<String> {
         let upper = key.to_ascii_uppercase();
         if RESERVED_WORKER_ENV.contains(&upper.as_str()) || upper.starts_with("AI_MEMORY_") {
             return Some(format!(
-                "role {} cannot set {key}: Alethe sets it for workers",
-                role.name
+                "role {} cannot set {key}: {} sets it for workers",
+                role.name, crate::brand::NAME
             ));
         }
     }
@@ -1903,6 +1905,8 @@ const OUTCOME_QUESTION: &str = "question";
 
 // A planner unseen this long, with no workers or shells left, is dropped from the store.
 const PLANNER_STALE_MS: u64 = 24 * 60 * 60 * 1000;
+/// An external session with no heartbeat for this long counts as closed.
+pub const SESSION_PRESENT_MS: u64 = 3 * 60 * 1000;
 
 // `None` is a caller that names no planner (the standalone binary, the app itself): it sees all.
 fn visible_to(planner: Option<&str>, owner: Option<&str>) -> bool {
@@ -2120,6 +2124,9 @@ pub struct Core {
     /// One background wait while the day limit holds queued work.
     day_wait: Arc<AtomicBool>,
     day_wake: Arc<(Mutex<bool>, Condvar)>,
+    /// Runs between the ownership check and the action, so a test can change the owner.
+    #[cfg(test)]
+    owner_race: Arc<Mutex<Option<Arc<dyn Fn(&Core) + Send + Sync>>>>,
 }
 
 impl Default for Core {
@@ -2151,6 +2158,8 @@ impl Default for Core {
             worker_hook: Arc::default(),
             day_wait: Arc::new(AtomicBool::new(false)),
             day_wake: Arc::new((Mutex::new(false), Condvar::new())),
+            #[cfg(test)]
+            owner_race: Arc::default(),
         }
     }
 }
@@ -3086,6 +3095,121 @@ impl Core {
             .and_then(|planner| planner.cwd.clone())
     }
 
+    /// Whether `planner_id` still counts as an open session. External sessions use the heartbeat
+    /// window; an Onetho terminal uses its live PTY. Scrollback does not keep a terminal present.
+    /// The host is asked without holding `inner`.
+    fn planner_is_present(&self, planner_id: &str) -> bool {
+        if planner_id.starts_with("session-") {
+            let seen = guard(&self.inner)
+                .planner_seen
+                .get(planner_id)
+                .copied()
+                .unwrap_or(0);
+            return now_ms().saturating_sub(seen) < SESSION_PRESENT_MS;
+        }
+        let host = guard(&self.shell_host).clone();
+        match host {
+            Some(host) => host.planner_alive(planner_id),
+            None => true,
+        }
+    }
+
+    fn foreign_owner_error(&self, job_id: &str, owner: &str) -> String {
+        let label = guard(&self.inner)
+            .planners
+            .get(owner)
+            .map(|planner| planner.label.clone())
+            .unwrap_or_else(|| owner.to_string());
+        format!(
+            "{job_id} belongs to another session that is still open ({label}). You can act on it from the Onetho board."
+        )
+    }
+
+    fn job_owner(&self, job_id: &str) -> Option<Option<String>> {
+        guard(&self.inner)
+            .jobs
+            .get(job_id)
+            .map(|job| job.planner_id.clone())
+    }
+
+    /// Refuses before any effect when `planner` would act on a worker whose owner is still present.
+    /// The board (`planner` absent) is not checked. Every id is verified before the caller proceeds.
+    fn refuse_foreign_jobs(&self, planner: Option<&str>, job_ids: &[String]) -> Result<(), String> {
+        let Some(caller) = planner.map(str::trim).filter(|id| !id.is_empty()) else {
+            return Ok(());
+        };
+        self.check_foreign_jobs(caller, job_ids)?;
+        // The action lock confirms the owner again: it can change after this check.
+        #[cfg(test)]
+        if let Some(hook) = guard(&self.owner_race).clone() {
+            hook(self);
+        }
+        Ok(())
+    }
+
+    fn check_foreign_jobs(&self, caller: &str, job_ids: &[String]) -> Result<(), String> {
+        for job_id in job_ids {
+            let Some(owner) = self.job_owner(job_id).flatten() else {
+                continue;
+            };
+            if owner != caller && self.planner_is_present(&owner) {
+                return Err(self.foreign_owner_error(job_id, &owner));
+            }
+        }
+        Ok(())
+    }
+
+    /// Owner recorded while `inner` is held. `None` means the job is gone or unowned.
+    fn owner_locked(inner: &Inner, job_id: &str) -> Option<String> {
+        inner
+            .jobs
+            .get(job_id)
+            .and_then(|job| job.planner_id.clone())
+    }
+
+    /// Locks `inner` only when `planner` may act on `job_id`. Presence of a foreign owner is
+    /// asked without the lock. An absent foreign owner may be acted on if it is still the owner.
+    fn lock_for_action(
+        &self,
+        planner: Option<&str>,
+        job_id: &str,
+    ) -> Result<MutexGuard<'_, Inner>, String> {
+        loop {
+            let inner = guard(&self.inner);
+            let Some(caller) = planner.map(str::trim).filter(|id| !id.is_empty()) else {
+                return Ok(inner);
+            };
+            let Some(owner) = Self::owner_locked(&inner, job_id) else {
+                return Ok(inner);
+            };
+            if owner == caller {
+                return Ok(inner);
+            }
+            drop(inner);
+            if self.planner_is_present(&owner) {
+                return Err(self.foreign_owner_error(job_id, &owner));
+            }
+            let inner = guard(&self.inner);
+            match Self::owner_locked(&inner, job_id) {
+                Some(current) if current != owner && current != caller => continue,
+                _ => return Ok(inner),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn age_external_planner_for_test(&self, planner_id: &str) {
+        guard(&self.inner).planner_seen.insert(
+            planner_id.to_string(),
+            now_ms().saturating_sub(SESSION_PRESENT_MS + 1),
+        );
+    }
+
+    #[cfg(test)]
+    pub fn set_owner_race_for_test(&self, hook: Option<Arc<dyn Fn(&Core) + Send + Sync>>) {
+        *guard(&self.owner_race) = hook;
+    }
+
     /// Points the core at the file that outlives the app. Loading is separate so the caller decides
     /// whether a fresh instance should adopt the previous session's history.
     pub fn set_store(&self, path: PathBuf) {
@@ -3140,7 +3264,10 @@ impl Core {
                     .map(ToOwned::to_owned)
             };
             let Some(id) = text("id") else { continue };
-            if let Some(seen) = record.get("seenAt").and_then(Value::as_u64) {
+            if id.starts_with("session-") {
+                // Saved external sessions count as present until the heartbeat window elapses.
+                inner.planner_seen.insert(id.clone(), now_ms());
+            } else if let Some(seen) = record.get("seenAt").and_then(Value::as_u64) {
                 inner.planner_seen.insert(id.clone(), seen);
             }
             inner.planners.insert(
@@ -3892,6 +4019,7 @@ impl Core {
         job_id: &str,
         message: String,
     ) -> Result<Value, String> {
+        self.refuse_foreign_jobs(planner, &[job_id.to_string()])?;
         let unread = planner.is_some()
             && guard(&self.inner)
                 .jobs
@@ -3899,9 +4027,14 @@ impl Core {
                 .and_then(|job| job.question.as_ref())
                 .is_some_and(|question| question.answer.is_none() && !question.seen);
         if !unread {
-            return self.send_message(job_id, message);
+            return self.send_message_to_for(
+                planner,
+                job_id,
+                self.question_waiting(job_id),
+                message,
+            );
         }
-        let mut sent = self.send_message_to(job_id, None, message)?;
+        let mut sent = self.send_message_to_for(planner, job_id, None, message)?;
         sent["note"] = json!(QUESTION_UNREAD);
         Ok(sent)
     }
@@ -3912,12 +4045,22 @@ impl Core {
         question: Option<String>,
         message: String,
     ) -> Result<Value, String> {
+        self.send_message_to_for(None, job_id, question, message)
+    }
+
+    fn send_message_to_for(
+        &self,
+        planner: Option<&str>,
+        job_id: &str,
+        question: Option<String>,
+        message: String,
+    ) -> Result<Value, String> {
         let Some(rooms) = self.worker_rooms() else {
-            return self.answer_or_deliver(job_id, question, message.into());
+            return self.answer_or_deliver_for(planner, job_id, question, message.into());
         };
         // A send that will be refused is not stored. An open question is answered, not refused.
         if question.is_none() && send_is_refused(&mut guard(&self.inner), job_id) {
-            return self.deliver_message(job_id, message.into());
+            return self.deliver_message_for(planner, job_id, message.into());
         }
         let _order = guard(&self.room_order);
         let Some((room, agent)) = guard(&self.inner)
@@ -3927,10 +4070,11 @@ impl Core {
         else {
             return Err(format!("unknown job {job_id}"));
         };
+        drop(self.lock_for_action(planner, job_id)?);
         let request_id = nanoid::nanoid!();
         let Ok(stored) = rooms.publish(room.as_deref(), job_id, &agent, &request_id, &message)
         else {
-            let mut sent = self.answer_or_deliver(job_id, question, message.into())?;
+            let mut sent = self.answer_or_deliver_for(planner, job_id, question, message.into())?;
             sent["room"] = json!("unavailable");
             return Ok(sent);
         };
@@ -3946,7 +4090,7 @@ impl Core {
             room_message_id: Some(stored.message_id.clone()),
             correction: 0,
         };
-        match self.answer_or_deliver(job_id, question, item) {
+        match self.answer_or_deliver_for(planner, job_id, question, item) {
             Ok(mut sent) => {
                 sent["room"] = json!("stored");
                 Ok(sent)
@@ -3959,7 +4103,16 @@ impl Core {
     }
 
     fn deliver_message(&self, job_id: &str, message: InboxItem) -> Result<Value, String> {
-        let mut inner = guard(&self.inner);
+        self.deliver_message_for(None, job_id, message)
+    }
+
+    fn deliver_message_for(
+        &self,
+        planner: Option<&str>,
+        job_id: &str,
+        message: InboxItem,
+    ) -> Result<Value, String> {
+        let mut inner = self.lock_for_action(planner, job_id)?;
         let job = inner
             .jobs
             .get(job_id)
@@ -4210,7 +4363,11 @@ impl Core {
                 (Some(_), None) => true,
                 (Some(_), Some(current)) if current.kind == shells::ShellOwnerKind::Planner => {
                     // Another lock: ask only after the inner lock is released.
-                    !host.planner_exists(&current.id)
+                    if current.id.starts_with("session-") {
+                        !self.planner_is_present(&current.id)
+                    } else {
+                        !host.planner_exists(&current.id)
+                    }
                 }
                 (Some(_), Some(_)) => false,
             };
@@ -5539,7 +5696,12 @@ impl Core {
 
     /// The wait ran out and nobody answered. The worker is told to decide, and carries on.
     fn expire_question(&self, job_id: &str, question_id: &str) {
-        let _ = self.store_question_answer(job_id, question_id, NO_ANSWER.to_string().into());
+        let _ = self.store_question_answer_for(
+            None,
+            job_id,
+            question_id,
+            NO_ANSWER.to_string().into(),
+        );
     }
 
     /// A message sent while a question was open answers that question. If the question closed on the
@@ -5550,34 +5712,45 @@ impl Core {
         question: Option<String>,
         message: InboxItem,
     ) -> Result<Value, String> {
+        self.answer_or_deliver_for(None, job_id, question, message)
+    }
+
+    fn answer_or_deliver_for(
+        &self,
+        planner: Option<&str>,
+        job_id: &str,
+        question: Option<String>,
+        message: InboxItem,
+    ) -> Result<Value, String> {
         let message = match question {
-            Some(id) => match self.store_question_answer(job_id, &id, message) {
+            Some(id) => match self.store_question_answer_for(planner, job_id, &id, message)? {
                 Ok(()) => return Ok(json!({ "answered": job_id })),
                 Err(message) => message,
             },
             None => message,
         };
-        self.deliver_message(job_id, message)
+        self.deliver_message_for(planner, job_id, message)
     }
 
     /// Gives the answer back when that question is no longer waiting.
-    fn store_question_answer(
+    fn store_question_answer_for(
         &self,
+        planner: Option<&str>,
         job_id: &str,
         question_id: &str,
         answer: InboxItem,
-    ) -> Result<(), InboxItem> {
+    ) -> Result<Result<(), InboxItem>, String> {
         let codex = {
-            let mut inner = guard(&self.inner);
+            let mut inner = self.lock_for_action(planner, job_id)?;
             let Some(job) = inner.jobs.get_mut(job_id) else {
-                return Err(answer);
+                return Ok(Err(answer));
             };
             let Some(question) = job
                 .question
                 .as_mut()
                 .filter(|question| question.id == question_id && question.answer.is_none())
             else {
-                return Err(answer);
+                return Ok(Err(answer));
             };
             let codex = match &question.channel {
                 QuestionChannel::Codex { rpc_id } => Some((rpc_id.clone(), answer.text.clone())),
@@ -5612,7 +5785,7 @@ impl Core {
                 self.question_delivered(job_id, question_id);
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// The worker has the answer. A room copy can be confirmed now.
@@ -5838,6 +6011,15 @@ impl Core {
 
     /// Sends the answer on the id the worker is waiting on and lets it carry on.
     pub fn answer(&self, job_id: &str, decision: &str) -> Result<Value, String> {
+        self.answer_for(None, job_id, decision)
+    }
+
+    fn answer_for(
+        &self,
+        planner: Option<&str>,
+        job_id: &str,
+        decision: &str,
+    ) -> Result<Value, String> {
         if guard(&self.inner)
             .jobs
             .get(job_id)
@@ -5853,7 +6035,7 @@ impl Core {
             ));
         }
         let (stdin, rpc_id, result) = {
-            let mut inner = guard(&self.inner);
+            let mut inner = self.lock_for_action(planner, job_id)?;
             let job = inner
                 .jobs
                 .get_mut(job_id)
@@ -6076,9 +6258,18 @@ impl Core {
     /// Interrupts running workers and settles them as cancelled. Returns the ids it acted on.
     /// Both `oc_cancel` and the app's cancel command go through here.
     pub fn cancel_jobs(&self, job_ids: &[String]) -> Vec<String> {
+        self.cancel_jobs_for(None, job_ids)
+            .expect("the board is not refused by session ownership")
+    }
+
+    fn cancel_jobs_for(
+        &self,
+        planner: Option<&str>,
+        job_ids: &[String],
+    ) -> Result<Vec<String>, String> {
         let mut cancelled = Vec::new();
         for job_id in job_ids.iter().cloned() {
-            self.stop_worker(&job_id, OUTCOME_CANCELLED, "cancelled by the lead");
+            self.stop_worker_for(planner, &job_id, OUTCOME_CANCELLED, "cancelled by the lead")?;
             // `finish` leaves a worker that had ended, or ends right now, as it is, but its waiting
             // messages are cancelled too. They are confirmed, or a restart would bring them back
             // from the room. One that a new message has already started again keeps that message.
@@ -6091,12 +6282,22 @@ impl Core {
             self.confirm_room_messages(&job_id);
             cancelled.push(job_id);
         }
-        cancelled
+        Ok(cancelled)
     }
 
     fn stop_worker(&self, job_id: &str, outcome: &str, text: &str) {
+        let _ = self.stop_worker_for(None, job_id, outcome, text);
+    }
+
+    fn stop_worker_for(
+        &self,
+        planner: Option<&str>,
+        job_id: &str,
+        outcome: &str,
+        text: &str,
+    ) -> Result<(), String> {
         let staged = {
-            let mut inner = guard(&self.inner);
+            let mut inner = self.lock_for_action(planner, job_id)?;
             if let Some(job) = inner.jobs.get_mut(job_id) {
                 job.stopping = !job.settled();
             }
@@ -6116,6 +6317,7 @@ impl Core {
             text.into(),
             true,
         );
+        Ok(())
     }
 
     fn on_codex_message(
@@ -7959,7 +8161,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_steer",
-            "description": "Correct a worker while its turn is still running, without killing it or losing its context. Use this instead of cancelling when the worker is heading the wrong way. A Claude worker that has finished starts again on the same thread with the correction. A job that has reached its token limit refuses this until the person raises the limit.",
+            "description": "Correct a worker while its turn is still running, without killing it or losing its context. Use this instead of cancelling when the worker is heading the wrong way. A Claude worker that has finished starts again on the same thread with the correction. A job that has reached its token limit refuses this until the person raises the limit. A worker that belongs to another session still open is refused; the person can act on it from the Onetho board.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -7971,7 +8173,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_send",
-            "description": "Give a worker more work on its existing thread, keeping everything it already learned. If it is still busy the message waits and starts as its next turn, or with worker rooms on reaches it during the current one, so you never have to interrupt it or poll for it to be free. Use oc_steer instead when the turn it is running now is going the wrong way. When the worker is blocked on a question, this message is the answer and reaches it in the same turn. A job or day that has reached its token limit refuses a message that would start a turn; a message already waiting stays until the limit rises or the day changes.",
+            "description": "Give a worker more work on its existing thread, keeping everything it already learned. If it is still busy the message waits and starts as its next turn, or with worker rooms on reaches it during the current one, so you never have to interrupt it or poll for it to be free. Use oc_steer instead when the turn it is running now is going the wrong way. When the worker is blocked on a question, this message is the answer and reaches it in the same turn. A job or day that has reached its token limit refuses a message that would start a turn; a message already waiting stays until the limit rises or the day changes. A worker that belongs to another session still open is refused; the person can act on it from the Onetho board.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -7983,7 +8185,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_answer",
-            "description": "Answer the approval a worker is stopped on; oc_check reports it as a worker_blocked delivery. A question in words is answered with oc_send instead. Until it is answered that worker does nothing and holds its slot. Decline lets it carry on down another path; cancel ends its turn.",
+            "description": "Answer the approval a worker is stopped on; oc_check reports it as a worker_blocked delivery. A question in words is answered with oc_send instead. Until it is answered that worker does nothing and holds its slot. Decline lets it carry on down another path; cancel ends its turn. A worker that belongs to another session still open is refused; the person can act on it from the Onetho board.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -7998,7 +8200,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_cancel",
-            "description": "Interrupt running workers.",
+            "description": "Interrupt running workers. A worker that belongs to another session still open is refused; the person can act on it from the Onetho board.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "jobIds": { "type": "array", "items": { "type": "string" } } },
@@ -8007,7 +8209,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "oc_release",
-            "description": "Let go of settled workers you have no more work for. Account for every worker you started: either send it more work or release it.",
+            "description": "Let go of settled workers you have no more work for. Account for every worker you started: either send it more work or release it. A worker that belongs to another session still open is refused; the person can act on it from the Onetho board.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "jobIds": { "type": "array", "items": { "type": "string" } } },
@@ -8979,6 +9181,7 @@ fn dispatch_tool_with(
         "oc_steer" => {
             let job_id = required_str(arguments, "jobId")?;
             let message = required_str(arguments, "message")?;
+            core.refuse_foreign_jobs(planner, std::slice::from_ref(&job_id))?;
             if core.question_waiting(&job_id).is_some() {
                 return core.send_from_planner(planner, &job_id, message);
             }
@@ -8991,7 +9194,13 @@ fn dispatch_tool_with(
                 .filter(|job| job.agent == "claude")
                 .and_then(|job| job.stdin.clone());
             let mut writing = stdin.as_ref().map(|stdin| guard(stdin));
-            let mut inner = guard(&core.inner);
+            let mut inner = match core.lock_for_action(planner, &job_id) {
+                Ok(inner) => inner,
+                Err(error) => {
+                    drop(writing);
+                    return Err(error);
+                }
+            };
             // Its process started or ended in between, or another turn is about to be written.
             let live = inner.jobs.get(&job_id).filter(|job| job.agent == "claude");
             let turn_to_write = live.is_some_and(|job| job.turns_to_write > 0);
@@ -9092,20 +9301,24 @@ fn dispatch_tool_with(
         "oc_answer" => {
             let job_id = required_str(arguments, "jobId")?;
             let decision = required_str(arguments, "decision")?;
-            core.answer(&job_id, &decision)
+            core.refuse_foreign_jobs(planner, std::slice::from_ref(&job_id))?;
+            core.answer_for(planner, &job_id, &decision)
         }
 
         "oc_cancel" => {
-            let cancelled = core.cancel_jobs(&string_list(arguments, "jobIds"));
+            let ids = string_list(arguments, "jobIds");
+            core.refuse_foreign_jobs(planner, &ids)?;
+            let cancelled = core.cancel_jobs_for(planner, &ids)?;
             Ok(json!({ "cancelled": cancelled }))
         }
 
         "oc_release" => {
             let ids = string_list(arguments, "jobIds");
+            core.refuse_foreign_jobs(planner, &ids)?;
             let mut released = Vec::new();
             for job_id in &ids {
                 let settled = {
-                    let mut inner = guard(&core.inner);
+                    let mut inner = core.lock_for_action(planner, job_id)?;
                     let Some(job) = inner.jobs.get_mut(job_id) else {
                         continue;
                     };
@@ -14274,5 +14487,479 @@ mod wait_tests {
         let missing = call_tool(&bare, "oc_delegate", &arguments, Some("planner-a")).expect("bare");
         assert!(missing.get("wait").is_none());
         assert_eq!(missing["next"], json!("call oc_check with wait true"));
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::restart_tests::finished_job;
+    use super::*;
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    const PRESENT_MS: u64 = SESSION_PRESENT_MS;
+
+    #[derive(Default)]
+    struct PresenceHost {
+        dead: Mutex<HashSet<String>>,
+        scrollback: Mutex<HashSet<String>>,
+    }
+
+    impl ShellHost for PresenceHost {
+        fn open(&self, _: &str, _: u64, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn output(&self, _: &str, _: usize) -> Result<String, String> {
+            Ok(String::new())
+        }
+        fn stop(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn planner_exists(&self, planner_id: &str) -> bool {
+            let dead = guard(&self.dead).contains(planner_id);
+            let scrollback = guard(&self.scrollback).contains(planner_id);
+            planner_still_present(Some(!dead), Some(scrollback || !dead))
+        }
+        fn planner_alive(&self, planner_id: &str) -> bool {
+            !guard(&self.dead).contains(planner_id)
+        }
+    }
+
+    fn job(id: &str, owner: Option<&str>, status: &str) -> Job {
+        Job {
+            id: id.into(),
+            planner_id: owner.map(ToOwned::to_owned),
+            status: status.into(),
+            thread_id: Some("thread-1".into()),
+            ..finished_job(None, "\"never\"", Some(900_000))
+        }
+    }
+
+    fn core_with_jobs(jobs: Vec<Job>) -> Core {
+        let core = Core::default();
+        {
+            let mut inner = guard(&core.inner);
+            for job in jobs {
+                inner.order.push(job.id.clone());
+                inner.jobs.insert(job.id.clone(), job);
+            }
+        }
+        core
+    }
+
+    fn register_external(core: &Core, id: &str, label: &str) {
+        core.register_external_planner(Planner {
+            id: id.into(),
+            label: label.into(),
+            agent: "claude".into(),
+            cwd: Some("C:/project".into()),
+        })
+        .expect("external planner");
+    }
+
+    fn snapshot_job(core: &Core, id: &str) -> (Option<String>, String, usize, bool) {
+        let inner = guard(&core.inner);
+        let job = &inner.jobs[id];
+        (
+            job.planner_id.clone(),
+            job.status.clone(),
+            job.inbox.len(),
+            job.stdin.is_some(),
+        )
+    }
+
+    fn args(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    fn refuse(core: &Core, planner: &str, tool: &str, arguments: Value) -> String {
+        dispatch_tool(core, tool, &args(arguments), Some(planner)).expect_err(tool)
+    }
+
+    #[test]
+    fn each_mutating_tool_refuses_another_present_sessions_worker_and_leaves_it_unchanged() {
+        for tool in ["oc_steer", "oc_send", "oc_answer", "oc_cancel", "oc_release"] {
+            let status = if tool == "oc_release" {
+                STATUS_DONE
+            } else {
+                STATUS_RUNNING
+            };
+            let core = core_with_jobs(vec![Job {
+                pending: (tool == "oc_answer")
+                    .then(|| json!({ "rpcId": 3, "kind": "command" })),
+                ..job("job-01", Some("session-a"), status)
+            }]);
+            register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+            register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+            let before = snapshot_job(&core, "job-01");
+            let arguments = match tool {
+                "oc_steer" | "oc_send" => json!({ "jobId": "job-01", "message": "change course" }),
+                "oc_answer" => json!({ "jobId": "job-01", "decision": "accept" }),
+                _ => json!({ "jobIds": ["job-01"] }),
+            };
+            let error = refuse(&core, "session-b", tool, arguments);
+            assert!(error.contains("job-01"), "{tool}: {error}");
+            assert!(error.contains("folder-a (aaaaaaa1)"), "{tool}: {error}");
+            assert!(
+                error.contains("still open") && error.contains("Onetho board"),
+                "{tool}: {error}"
+            );
+            assert_eq!(snapshot_job(&core, "job-01"), before, "{tool}");
+        }
+    }
+
+    #[test]
+    fn a_mixed_id_list_changes_none_of_the_workers_and_names_the_foreign_one() {
+        for tool in ["oc_cancel", "oc_release"] {
+            let status = if tool == "oc_release" {
+                STATUS_DONE
+            } else {
+                STATUS_RUNNING
+            };
+            let core = core_with_jobs(vec![
+                job("job-01", Some("session-b"), status),
+                job("job-02", Some("session-a"), status),
+            ]);
+            register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+            register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+            let before_own = snapshot_job(&core, "job-01");
+            let before_foreign = snapshot_job(&core, "job-02");
+            let error = refuse(
+                &core,
+                "session-b",
+                tool,
+                json!({ "jobIds": ["job-01", "job-02"] }),
+            );
+            assert!(error.contains("job-02"), "{tool}: {error}");
+            assert_eq!(snapshot_job(&core, "job-01"), before_own, "{tool}");
+            assert_eq!(snapshot_job(&core, "job-02"), before_foreign, "{tool}");
+        }
+    }
+
+    #[test]
+    fn an_absent_owner_lets_another_session_answer_cancel_and_release() {
+        let core = core_with_jobs(vec![
+            Job {
+                pending: Some(json!({ "rpcId": 3, "kind": "command" })),
+                stdin: None,
+                ..job("job-01", Some("session-a"), STATUS_BLOCKED)
+            },
+            job("job-02", Some("session-a"), STATUS_RUNNING),
+            job("job-03", Some("session-a"), STATUS_DONE),
+        ]);
+        register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        core.age_external_planner_for_test("session-a");
+
+        let answered = dispatch_tool(
+            &core,
+            "oc_answer",
+            &args(json!({ "jobId": "job-01", "decision": "accept" })),
+            Some("session-b"),
+        );
+        assert!(
+            answered
+                .as_ref()
+                .err()
+                .is_none_or(|error| !error.contains("still open")),
+            "{answered:?}"
+        );
+
+        dispatch_tool(
+            &core,
+            "oc_cancel",
+            &args(json!({ "jobIds": ["job-02"] })),
+            Some("session-b"),
+        )
+        .expect("cancel absent owner");
+        assert_eq!(
+            guard(&core.inner).jobs["job-02"].status,
+            STATUS_CANCELLED
+        );
+
+        dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-03"] })),
+            Some("session-b"),
+        )
+        .expect("release absent owner");
+        assert_eq!(
+            guard(&core.inner).jobs["job-03"].status,
+            STATUS_RELEASED
+        );
+    }
+
+    #[test]
+    fn a_closed_onetho_terminal_with_scrollback_does_not_keep_its_workers() {
+        let host = Arc::new(PresenceHost::default());
+        let core = core_with_jobs(vec![job("job-01", Some("planner-a"), STATUS_DONE)]);
+        core.set_shell_host(host.clone());
+        core.register_planner(Planner {
+            id: "planner-a".into(),
+            label: "planner-a".into(),
+            agent: "claude".into(),
+            cwd: Some("C:/project".into()),
+        });
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        guard(&host.dead).insert("planner-a".into());
+        guard(&host.scrollback).insert("planner-a".into());
+
+        dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-01"] })),
+            Some("session-b"),
+        )
+        .expect("closed terminal");
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].status,
+            STATUS_RELEASED
+        );
+    }
+
+    #[test]
+    fn a_live_onetho_terminal_keeps_its_workers_from_another_session() {
+        let host = Arc::new(PresenceHost::default());
+        let core = core_with_jobs(vec![job("job-01", Some("planner-a"), STATUS_DONE)]);
+        core.set_shell_host(host);
+        core.register_planner(Planner {
+            id: "planner-a".into(),
+            label: "Terminal A".into(),
+            agent: "claude".into(),
+            cwd: Some("C:/project".into()),
+        });
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        let before = snapshot_job(&core, "job-01");
+        let error = refuse(
+            &core,
+            "session-b",
+            "oc_release",
+            json!({ "jobIds": ["job-01"] }),
+        );
+        assert!(error.contains("Terminal A"), "{error}");
+        assert_eq!(snapshot_job(&core, "job-01"), before);
+    }
+
+    #[test]
+    fn the_board_can_cancel_answer_and_message_any_worker() {
+        let core = core_with_jobs(vec![
+            job("job-01", Some("session-a"), STATUS_RUNNING),
+            Job {
+                pending: Some(json!({ "rpcId": 3, "kind": "command" })),
+                ..job("job-02", Some("session-a"), STATUS_BLOCKED)
+            },
+            job("job-03", Some("session-a"), STATUS_DONE),
+        ]);
+        register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+
+        dispatch_tool(
+            &core,
+            "oc_cancel",
+            &args(json!({ "jobIds": ["job-01"] })),
+            None,
+        )
+        .expect("board cancel");
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].status,
+            STATUS_CANCELLED
+        );
+
+        let answered = core.answer("job-02", "decline");
+        assert!(
+            answered
+                .as_ref()
+                .err()
+                .is_none_or(|error| !error.contains("still open")),
+            "{answered:?}"
+        );
+
+        dispatch_tool(
+            &core,
+            "oc_send",
+            &args(json!({ "jobId": "job-03", "message": "from the board" })),
+            None,
+        )
+        .expect("board send");
+    }
+
+    #[test]
+    fn the_same_planner_can_still_act_on_its_own_worker() {
+        let core = core_with_jobs(vec![job("job-01", Some("session-a"), STATUS_DONE)]);
+        register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+        dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-01"] })),
+            Some("session-a"),
+        )
+        .expect("own worker");
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].status,
+            STATUS_RELEASED
+        );
+    }
+
+    #[test]
+    fn a_worker_without_an_owner_stays_free() {
+        let core = core_with_jobs(vec![job("job-01", None, STATUS_DONE)]);
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-01"] })),
+            Some("session-b"),
+        )
+        .expect("unowned");
+        assert_eq!(
+            guard(&core.inner).jobs["job-01"].status,
+            STATUS_RELEASED
+        );
+    }
+
+    #[test]
+    fn reading_another_sessions_diff_and_shell_output_stays_allowed() {
+        let core = core_with_jobs(vec![Job {
+            diff: Some("diff --git a/a b/a".into()),
+            ..job("job-01", Some("session-a"), STATUS_DONE)
+        }]);
+        register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        core.set_shell_host(Arc::new(PresenceHost::default()));
+        {
+            let mut inner = guard(&core.inner);
+            inner.shells.push(Shell {
+                id: "shell-01".into(),
+                name: "dev".into(),
+                command: "npm run dev".into(),
+                cwd: "C:/project".into(),
+                owner: Some(ShellOwner::planner("session-a")),
+                status: SHELL_STOPPED.into(),
+                exit_code: Some(0),
+                started_at_ms: 1,
+                run: 1,
+                last_output: "ready".into(),
+            });
+        }
+        let diff = dispatch_tool(
+            &core,
+            "oc_diff",
+            &args(json!({ "jobId": "job-01" })),
+            Some("session-b"),
+        )
+        .expect("diff");
+        assert_eq!(diff["diff"], "diff --git a/a b/a");
+        let output = dispatch_tool(
+            &core,
+            "oc_shell_output",
+            &args(json!({ "shellId": "shell-01" })),
+            Some("session-b"),
+        )
+        .expect("shell output");
+        assert_eq!(output["output"], "ready");
+    }
+
+    #[test]
+    fn restore_keeps_saved_external_sessions_present_for_three_minutes() {
+        let path = std::env::temp_dir().join(format!("onetho-own-{}.json", nanoid::nanoid!(12)));
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "jobs": [],
+                "planners": [{
+                    "id": "session-a",
+                    "label": "folder-a (aaaaaaa1)",
+                    "agent": "claude",
+                    "cwd": "C:/project",
+                    "seenAt": 1
+                }],
+                "settings": { "maxConcurrent": 4 }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let core = Core::default();
+        core.set_store(path.clone());
+        core.restore();
+        {
+            let mut inner = guard(&core.inner);
+            inner.order.push("job-01".into());
+            inner
+                .jobs
+                .insert("job-01".into(), job("job-01", Some("session-a"), STATUS_DONE));
+        }
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        let error = refuse(
+            &core,
+            "session-b",
+            "oc_release",
+            json!({ "jobIds": ["job-01"] }),
+        );
+        assert!(error.contains("job-01"), "{error}");
+
+        core.age_external_planner_for_test("session-a");
+        dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-01"] })),
+            Some("session-b"),
+        )
+        .expect("after the window");
+        let _ = PRESENT_MS;
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_session_seen_three_minutes_ago_no_longer_counts_as_present() {
+        let core = core_with_jobs(vec![job("job-01", Some("session-a"), STATUS_DONE)]);
+        register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        guard(&core.inner)
+            .planner_seen
+            .insert("session-a".into(), now_ms().saturating_sub(PRESENT_MS));
+        dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-01"] })),
+            Some("session-b"),
+        )
+        .expect("exactly three minutes");
+    }
+
+    #[test]
+    fn the_owner_changing_or_leaving_between_check_and_action_is_honoured() {
+        let core = core_with_jobs(vec![job("job-01", Some("session-a"), STATUS_DONE)]);
+        register_external(&core, "session-a", "folder-a (aaaaaaa1)");
+        register_external(&core, "session-b", "folder-b (bbbbbbb2)");
+        register_external(&core, "session-c", "folder-c (ccccccc3)");
+        core.age_external_planner_for_test("session-a");
+
+        core.set_owner_race_for_test(Some(Arc::new(|core: &Core| {
+            guard(&core.inner).jobs.get_mut("job-01").unwrap().planner_id =
+                Some("session-c".into());
+        })));
+        let error = refuse(
+            &core,
+            "session-b",
+            "oc_release",
+            json!({ "jobIds": ["job-01"] }),
+        );
+        assert!(error.contains("job-01"), "{error}");
+        assert!(error.contains("folder-c (ccccccc3)"), "{error}");
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_DONE);
+
+        guard(&core.inner).jobs.get_mut("job-01").unwrap().planner_id = Some("session-b".into());
+        core.set_owner_race_for_test(Some(Arc::new(|core: &Core| {
+            guard(&core.inner).jobs.get_mut("job-01").unwrap().planner_id = None;
+        })));
+        dispatch_tool(
+            &core,
+            "oc_release",
+            &args(json!({ "jobIds": ["job-01"] })),
+            Some("session-b"),
+        )
+        .expect("owner left");
+        assert_eq!(guard(&core.inner).jobs["job-01"].status, STATUS_RELEASED);
     }
 }

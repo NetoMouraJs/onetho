@@ -26,6 +26,7 @@ import {
   BRAND_REPOSITORY_URL,
   UPSTREAM_AUTHOR,
   UPSTREAM_NAME,
+  UPSTREAM_REPOSITORY_URL,
 } from '../../../lib/brand'
 import { CURRENT_VERSION, formatReleaseDate } from '../../../lib/changelogData'
 import { saveFile } from '../../../lib/dialog'
@@ -121,9 +122,13 @@ function VersionSection({ version }: { version: string }) {
               <span>
                 {tauriVersion ? `${BRAND_IDENTIFIER} · Tauri ${tauriVersion}` : BRAND_IDENTIFIER}
               </span>
-              <span>
+              <button
+                type="button"
+                className={controls.btnLink}
+                onClick={() => void openInBrowser(UPSTREAM_REPOSITORY_URL)}
+              >
                 {t('prefs.aboutBasedOn', { upstream: UPSTREAM_NAME, author: UPSTREAM_AUTHOR })}
-              </span>
+              </button>
             </div>
           </div>
           <span className={styles.versionCardNumber}>{version ? `v${version}` : '—'}</span>

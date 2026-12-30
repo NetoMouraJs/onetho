@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 
 function realBinaryPath(): string {
-  const name = process.platform === 'win32' ? 'alethe.exe' : 'alethe'
+  const name = process.platform === 'win32' ? 'onetho.exe' : 'onetho'
   // Shared buildTest cache — not Normal `src-tauri/target` — so the binary and
   // Cargo lock never fight the owner's interactive `tauri dev` session (see
   // `scripts/with-build-test-target.mjs` and docs/fork/BUILD_CACHE.md).

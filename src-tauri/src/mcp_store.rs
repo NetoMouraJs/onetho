@@ -778,30 +778,160 @@ fn bridge_entry_status(entry: &Value, command: &Path, args: &[String]) -> Extern
     if mode != "--connect" || tag.len() != 8 || !tag.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Foreign;
     }
-    let normal = |path: &str| {
-        if cfg!(windows) {
-            path.replace('\\', "/").to_ascii_lowercase()
-        } else {
-            path.to_string()
-        }
-    };
     let Some(parent) = command.parent() else {
         return Foreign;
     };
-    let expected = parent.join(format!(
-        "alethe-orchestrator-mcp-{tag}{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    if normal(existing) != normal(&expected.to_string_lossy()) {
+    let expected = [
+        bridge_copy_file_name(BRIDGE_COPY_NAME, tag),
+        bridge_copy_file_name(LEGACY_BRIDGE_COPY_NAME, tag),
+    ];
+    if !expected.iter().any(|name| {
+        bridge_path_normal(existing) == bridge_path_normal(&parent.join(name).to_string_lossy())
+    }) {
         return Foreign;
     }
-    if args.get(1).is_some_and(|current| current == tag)
-        && normal(existing) == normal(&command.to_string_lossy())
-    {
+    if args.get(1).is_some_and(|current| current == tag) {
         Enabled
     } else {
         OtherInstallation
     }
+}
+
+const BRIDGE_COPY_NAME: &str = "onetho-orchestrator-mcp";
+const LEGACY_BRIDGE_COPY_NAME: &str = "alethe-orchestrator-mcp";
+const BRIDGE_REWRITE_ATTEMPTS: usize = 5;
+
+fn bridge_copy_file_name(bridge_name: &str, tag: &str) -> String {
+    format!("{bridge_name}-{tag}{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn bridge_path_normal(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/").to_ascii_lowercase()
+    } else {
+        path.to_string()
+    }
+}
+
+fn rewrite_legacy_bridge_entry(entry: &mut Value, legacy: &Path, command: &Path, tag: &str) -> bool {
+    let Some(fields) = entry.as_object_mut() else {
+        return false;
+    };
+    if fields.get("type").is_some_and(|kind| kind != "stdio") {
+        return false;
+    }
+    let Some(existing) = fields.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    if bridge_path_normal(existing) != bridge_path_normal(&legacy.to_string_lossy()) {
+        return false;
+    }
+    let Some(args) = fields.get("args").and_then(Value::as_array) else {
+        return false;
+    };
+    if args.len() != 2 || args[0] != "--connect" || args[1].as_str() != Some(tag) {
+        return false;
+    }
+    fields.insert(
+        "command".into(),
+        Value::String(command.to_string_lossy().into_owned()),
+    );
+    true
+}
+
+fn rewrite_legacy_bridge_commands_in(root: &mut Value, legacy: &Path, command: &Path, tag: &str) -> bool {
+    let mut changed = false;
+    if let Some(entry) = root
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .and_then(|servers| servers.get_mut(EXTERNAL_BRIDGE_NAME))
+    {
+        changed |= rewrite_legacy_bridge_entry(entry, legacy, command, tag);
+    }
+    if let Some(projects) = root.get_mut("projects").and_then(Value::as_object_mut) {
+        for project in projects.values_mut() {
+            if let Some(entry) = project
+                .get_mut("mcpServers")
+                .and_then(Value::as_object_mut)
+                .and_then(|servers| servers.get_mut(EXTERNAL_BRIDGE_NAME))
+            {
+                changed |= rewrite_legacy_bridge_entry(entry, legacy, command, tag);
+            }
+        }
+    }
+    changed
+}
+
+fn rewrite_legacy_external_bridge_commands_with(
+    path: &Path,
+    command: &Path,
+    args: &[String],
+    backups: Option<&Path>,
+    mut before_write: impl FnMut(),
+) -> Result<bool, String> {
+    let Some(tag) = args.get(1).map(String::as_str) else {
+        return Ok(false);
+    };
+    let Some(parent) = command.parent() else {
+        return Ok(false);
+    };
+    let legacy = parent.join(bridge_copy_file_name(LEGACY_BRIDGE_COPY_NAME, tag));
+    for _ in 0..BRIDGE_REWRITE_ATTEMPTS {
+        let _guard = WRITE_LOCK.lock().map_err(|_| "write_lock_failed")?;
+        let raw = match fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(_) => return Ok(false),
+        };
+        let mut root: Value = match serde_json::from_str(&raw) {
+            Ok(root) => root,
+            Err(_) => return Ok(false),
+        };
+        if !root.is_object() {
+            return Ok(false);
+        }
+        if !rewrite_legacy_bridge_commands_in(&mut root, &legacy, command, tag) {
+            return Ok(false);
+        }
+        let next = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
+        if let Some(dir) = backups {
+            backup(dir, McpAgent::Claude, McpSourceKind::User, path);
+        }
+        before_write();
+        if ensure_configuration_unchanged(path, Some(&raw)).is_err() {
+            continue;
+        }
+        atomic_write(path, &next)?;
+        if let Ok(mut guard) = cache().lock() {
+            guard.retain(|(agent, _, cached, _), _| {
+                *agent != McpAgent::Claude || cached != path
+            });
+        }
+        return Ok(true);
+    }
+    Err("configuration_changed".into())
+}
+
+pub(crate) fn rewrite_legacy_external_bridge_commands(
+    path: &Path,
+    command: &Path,
+    args: &[String],
+    backups: Option<&Path>,
+) -> Result<bool, String> {
+    rewrite_legacy_external_bridge_commands_with(path, command, args, backups, || {})
+}
+
+pub(crate) fn rewrite_saved_bridge_commands(
+    app: &tauri::AppHandle,
+    command: &Path,
+    args: &[String],
+) -> Result<(), String> {
+    // Dev builds share the installed Claude config; leave its saved paths alone.
+    if cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let path = external_bridge_config()?;
+    rewrite_legacy_external_bridge_commands(&path, command, args, backup_dir(app).as_deref())?;
+    Ok(())
 }
 
 fn read_bridge_source(source: &McpSource) -> Result<Option<String>, String> {
@@ -1465,11 +1595,48 @@ name = "gate"
 
     fn bridge_command(dir: &Path, tag: &str) -> (PathBuf, Vec<String>) {
         let command = dir.join(format!(
-            "alethe-orchestrator-mcp-{tag}{}",
+            "onetho-orchestrator-mcp-{tag}{}",
             std::env::consts::EXE_SUFFIX
         ));
         fs::write(&command, b"fixture").unwrap();
         (command, vec!["--connect".into(), tag.into()])
+    }
+
+    #[test]
+    fn mcp_external_bridge_status_accepts_the_legacy_copy_name() {
+        use ExternalBridgeStatus::*;
+        let dir = scratch("external-legacy-name");
+        let source = local_source(dir.join(".claude.json"), "C:/Work/Project");
+        let tag = "1234abcd";
+        let new_command = dir.join(format!(
+            "onetho-orchestrator-mcp-{tag}{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        let old_command = dir.join(format!(
+            "alethe-orchestrator-mcp-{tag}{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        fs::write(&new_command, b"fixture").unwrap();
+        let args = vec!["--connect".into(), tag.into()];
+        let raw = serde_json::json!({
+            "projects": {
+                "C:/Work/Project": {
+                    "mcpServers": {
+                        "onetho": {
+                            "type": "stdio",
+                            "command": old_command,
+                            "args": args
+                        }
+                    }
+                }
+            }
+        })
+        .to_string();
+        assert_eq!(
+            external_bridge_status(Some(&raw), &source, &new_command, &args),
+            Ok(Enabled)
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2435,5 +2602,181 @@ TOKEN = \"project-value\"
         );
         assert!(snapshot.sources.is_empty());
         assert!(snapshot.servers.is_empty());
+    }
+
+    fn legacy_bridge_command(dir: &Path, tag: &str) -> PathBuf {
+        dir.join(format!(
+            "alethe-orchestrator-mcp-{tag}{}",
+            std::env::consts::EXE_SUFFIX
+        ))
+    }
+
+    fn bridge_entry(command: &Path, tag: &str) -> Value {
+        serde_json::json!({
+            "type": "stdio",
+            "command": command,
+            "args": ["--connect", tag],
+            "env": { "KEEP": "1" }
+        })
+    }
+
+    #[test]
+    fn rewrite_legacy_bridge_commands_updates_projects_and_user_scope() {
+        let dir = scratch("rewrite-legacy");
+        let config = dir.join(".claude.json");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let legacy = legacy_bridge_command(&dir, "1234abcd");
+        let original = serde_json::json!({
+            "numStartups": 3,
+            "mcpServers": {
+                "onetho": bridge_entry(&legacy, "1234abcd"),
+                "other": { "command": "node" }
+            },
+            "projects": {
+                "C:/Work/Project": {
+                    "trusted": true,
+                    "mcpServers": { "onetho": bridge_entry(&legacy, "1234abcd") }
+                }
+            }
+        });
+        fs::write(&config, original.to_string()).unwrap();
+        let backups = dir.join("backups");
+        assert_eq!(
+            rewrite_legacy_external_bridge_commands(&config, &command, &args, Some(&backups)),
+            Ok(true)
+        );
+        let written: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+        assert_eq!(written["numStartups"], 3);
+        assert_eq!(written["mcpServers"]["other"]["command"], "node");
+        assert_eq!(
+            written["mcpServers"]["onetho"]["command"],
+            command.to_string_lossy().as_ref()
+        );
+        assert_eq!(written["mcpServers"]["onetho"]["env"]["KEEP"], "1");
+        assert_eq!(
+            written["projects"]["C:/Work/Project"]["mcpServers"]["onetho"]["command"],
+            command.to_string_lossy().as_ref()
+        );
+        assert_eq!(written["projects"]["C:/Work/Project"]["trusted"], true);
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewrite_legacy_bridge_commands_leaves_foreign_and_other_installs() {
+        let dir = scratch("rewrite-leave");
+        let config = dir.join(".claude.json");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let other = legacy_bridge_command(&dir, "abcd1234");
+        let original = serde_json::json!({
+            "mcpServers": {
+                "onetho": bridge_entry(&command, "1234abcd"),
+                "custom": { "command": "custom.exe" }
+            },
+            "projects": {
+                "C:/Other": { "mcpServers": { "onetho": bridge_entry(&other, "abcd1234") } },
+                "C:/Strange": { "mcpServers": { "onetho": { "command": "foreign" } } }
+            }
+        });
+        let raw = original.to_string();
+        fs::write(&config, &raw).unwrap();
+        let backups = dir.join("backups");
+        assert_eq!(
+            rewrite_legacy_external_bridge_commands(&config, &command, &args, Some(&backups)),
+            Ok(false)
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), raw);
+        assert!(!backups.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewrite_legacy_bridge_commands_second_run_writes_nothing() {
+        let dir = scratch("rewrite-second");
+        let config = dir.join(".claude.json");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let legacy = legacy_bridge_command(&dir, "1234abcd");
+        fs::write(
+            &config,
+            serde_json::json!({
+                "projects": {
+                    "C:/Work/Project": { "mcpServers": { "onetho": bridge_entry(&legacy, "1234abcd") } }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let backups = dir.join("backups");
+        assert_eq!(
+            rewrite_legacy_external_bridge_commands(&config, &command, &args, Some(&backups)),
+            Ok(true)
+        );
+        let after_first = fs::read_to_string(&config).unwrap();
+        assert_eq!(
+            rewrite_legacy_external_bridge_commands(&config, &command, &args, Some(&backups)),
+            Ok(false)
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), after_first);
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewrite_legacy_bridge_commands_retries_when_the_file_changes() {
+        let dir = scratch("rewrite-race");
+        let config = dir.join(".claude.json");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        let legacy = legacy_bridge_command(&dir, "1234abcd");
+        fs::write(
+            &config,
+            serde_json::json!({
+                "projects": {
+                    "C:/Work/Project": { "mcpServers": { "onetho": bridge_entry(&legacy, "1234abcd") } }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut attempts = 0;
+        let result = rewrite_legacy_external_bridge_commands_with(
+            &config,
+            &command,
+            &args,
+            None,
+            || {
+                attempts += 1;
+                let mut current: Value =
+                    serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+                current["touched"] = Value::from(attempts);
+                fs::write(&config, current.to_string()).unwrap();
+            },
+        );
+        assert_eq!(result, Err("configuration_changed".into()));
+        let written: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+        assert_eq!(
+            written["projects"]["C:/Work/Project"]["mcpServers"]["onetho"]["command"],
+            legacy.to_string_lossy().as_ref()
+        );
+        assert_eq!(attempts, BRIDGE_REWRITE_ATTEMPTS);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewrite_legacy_bridge_commands_leaves_invalid_or_missing_files() {
+        let dir = scratch("rewrite-invalid");
+        let config = dir.join(".claude.json");
+        let (command, args) = bridge_command(&dir, "1234abcd");
+        assert_eq!(
+            rewrite_legacy_external_bridge_commands(&config, &command, &args, None),
+            Ok(false)
+        );
+        assert!(!config.exists());
+        fs::write(&config, "{").unwrap();
+        assert_eq!(
+            rewrite_legacy_external_bridge_commands(&config, &command, &args, None),
+            Ok(false)
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), "{");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

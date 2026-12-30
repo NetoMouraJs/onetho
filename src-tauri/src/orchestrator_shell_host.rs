@@ -172,4 +172,14 @@ impl ShellHost for PtyShellHost {
             .and_then(|path| path.try_exists().ok());
         planner_still_present(session, scrollback)
     }
+
+    fn planner_alive(&self, planner_id: &str) -> bool {
+        let sessions = self.app.state::<PtySessions>();
+        let session = sessions
+            .lock()
+            .ok()
+            .map(|sessions| sessions.contains_key(planner_id));
+        // A failed lock is treated as present, matching `planner_still_present`.
+        session != Some(false)
+    }
 }
