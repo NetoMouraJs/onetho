@@ -21,6 +21,13 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Fixed
 
+- A project keeps its own folder. It no longer takes the one of a worker, an isolated terminal or a
+  shell opened from another project, and Ctrl+Alt+T in another project uses that project's folder.
+  Automatic worktrees never create a repository in a folder Onetho only guessed
+  ([#191](https://github.com/NetoMouraJs/onetho/issues/191)).
+- A worker opens in the right project when Git fails for a moment, and the switch for outside Claude
+  sessions can be turned off in a copy saved under another spelling of its path
+  ([#191](https://github.com/NetoMouraJs/onetho/issues/191)).
 - A session can no longer steer, send to, answer, cancel or release a worker that belongs to
   another session still open. The board can still act on any worker. When the owner has closed,
   another session can take the work

@@ -92,16 +92,13 @@ describe('groupAgentJobs', () => {
       cwd: 'C:/work/deleted',
     }
     const work = job({ plannerId: session.id, cwd: 'C:/other' })
-    let reject!: (error: Error) => void
-    const lookup = vi
-      .spyOn(git, 'gitExternalRepositoryRoot')
-      .mockRejectedValueOnce(new Error('missing worktree'))
-      .mockResolvedValueOnce(null)
-      .mockReturnValueOnce(
-        new Promise((_, fail) => {
-          reject = fail
-        }),
-      )
+    let sessionLookups = 0
+    const lookup = vi.spyOn(git, 'gitExternalRepositoryRoot').mockImplementation(async (path) => {
+      if (path !== session.cwd) return null
+      sessionLookups += 1
+      if (sessionLookups === 1) throw new Error('missing worktree')
+      return null
+    })
     const render = vi.fn(() => {
       const roots = useExternalRepositoryRoots(projects, [session])
       return { roots, owner: externalProjectFor(projects, session, work.cwd, roots)?.id }
@@ -109,16 +106,19 @@ describe('groupAgentJobs', () => {
     const view = renderHook(render)
     try {
       await act(async () => {})
-      const previous = view.result.current.roots
-      expect(view.result.current.owner).toBe('outer')
+      expect(view.result.current.owner).toBeUndefined()
       render.mockClear()
       await act(async () => {
         await vi.advanceTimersByTimeAsync(30_000)
       })
       expect(lookup.mock.calls.filter(([path]) => path === session.cwd)).toHaveLength(2)
-      expect(view.result.current.roots).toBe(previous)
+      const previous = view.result.current.roots
       expect(view.result.current.owner).toBe('outer')
-      await act(async () => reject(new Error('still missing')))
+      render.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(90_000)
+      })
+      expect(lookup.mock.calls.filter(([path]) => path === session.cwd)).toHaveLength(2)
       expect(view.result.current.roots).toBe(previous)
       expect(view.result.current.owner).toBe('outer')
       expect(render).not.toHaveBeenCalled()
@@ -150,7 +150,7 @@ describe('groupAgentJobs', () => {
       })
       expect(lookup).toHaveBeenCalledTimes(1)
       const resumed = renderHook(useRoots)
-      expect(resumed.result.current.get(session.cwd)).toBeNull()
+      expect(resumed.result.current.get(session.cwd)).toBeUndefined()
       await act(async () => {})
       expect(lookup).toHaveBeenCalledTimes(2)
       expect(resumed.result.current.get(session.cwd)).toBe('C:/gone')
@@ -219,7 +219,7 @@ describe('groupAgentJobs', () => {
     })
     try {
       await act(async () => {})
-      expect(view.result.current).toBe('outer')
+      expect(view.result.current).toBe('\u0000project')
       view.rerender()
       await act(async () => {
         await vi.advanceTimersByTimeAsync(29_999)
@@ -229,7 +229,7 @@ describe('groupAgentJobs', () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(1)
       })
-      expect(view.result.current).toBe('outer')
+      expect(view.result.current).toBe('\u0000project')
       await act(async () => resolve('C:/retry-base/app'))
       expect(view.result.current).toBe('main')
       expect(lookup.mock.calls.filter(([path]) => path === session.cwd)).toHaveLength(2)

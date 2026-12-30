@@ -274,7 +274,7 @@ export function NewTerminalModal() {
     // The planner must receive the orchestration MCP config on its first mount. Update the feature
     // before adding the terminal so no restart is needed.
     if (orchestrating) enableOrchestratorFeature()
-    setPreferences({ lastTerminalCreation: creation })
+    setPreferences({ lastTerminalCreation: { ...creation, projectId: context.projectId } })
     const terminal = await createAgentTerminal(context.projectId, {
       ...creation,
       gridId: selectedGridId === UNGROUPED_GRID ? undefined : selectedGridId,

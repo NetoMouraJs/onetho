@@ -4,6 +4,7 @@ import { APP_SHELL_ID } from '../lib/appShell'
 import { getLocale, translate } from '../lib/i18n'
 import { keybindingsSuspended } from '../lib/keybindingSuspension'
 import { focusOpenConversation } from '../lib/openConversation'
+import { getProjectDefaultCwd } from '../lib/terminalFactory'
 import {
   MAX_RECENT_PROJECT_TABS,
   selectActiveContainer,
@@ -97,19 +98,25 @@ export function useKeybindings() {
         const project = selectActiveProject(projects)
         if (!project) return
         const preset = projects.preferences.lastTerminalCreation
-        const fromOtherProject =
-          preset?.firstTab.customLaunch !== undefined && preset.projectId !== project.id
-        if (!preset || fromOtherProject) {
+        const fromOtherProject = !preset?.projectId || preset.projectId !== project.id
+        const ownFolder = getProjectDefaultCwd(project, projects.projects)
+        // Without a folder of its own, the project would take the one of the other project.
+        const needsPicker =
+          fromOtherProject && (preset?.firstTab.customLaunch !== undefined || !ownFolder)
+        if (!preset || needsPicker) {
           useUiStore.getState().openModal_('newTerminal', { projectId: project.id })
           return
         }
         const { projectId: _projectId, ...creation } = preset
+        const folder = fromOtherProject ? ownFolder : creation.cwd
         if (focusOpenConversation(project.id, creation.firstTab)) return
         void projects
           .createAgentTerminal(project.id, {
             ...creation,
+            cwd: folder,
             firstTab: {
               ...creation.firstTab,
+              cwd: folder,
               extraArgs: creation.firstTab.extraArgs?.slice(),
             },
           })

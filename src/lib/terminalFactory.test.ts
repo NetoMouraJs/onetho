@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { getProjectRepoRoot, sidebarTerminalDisplayName } from './terminalFactory'
+import {
+  getProjectDefaultCwd,
+  getProjectRepoRoot,
+  isOnethoTaskFolder,
+  sidebarTerminalDisplayName,
+} from './terminalFactory'
 import type { Project, Terminal } from './types'
 
 // A sidebar row prefers a live auto-derived title (Claude's session title, or the active
@@ -73,5 +78,94 @@ describe('getProjectRepoRoot', () => {
       worktreeAgentId: 'agent',
     })
     expect(getProjectRepoRoot({ ...project, terminals: [worker, worktree] })).toBe('C:/app')
+  })
+
+  it('ignores a newer app-shell view so both folder helpers keep the project terminal', () => {
+    const project: Project = {
+      id: 'app',
+      name: 'App',
+      groupId: null,
+      terminals: [
+        terminalWith({
+          id: 'shell',
+          cwd: 'C:/app',
+          lastUsedAt: 10,
+          tabs: [
+            {
+              id: 'tab1',
+              type: 'shell',
+              name: 'shell',
+              cwd: 'C:/app',
+              lastUsedAt: 10,
+              ptyId: null,
+            },
+          ],
+        }),
+        terminalWith({
+          id: 'view',
+          cwd: 'C:/other',
+          lastUsedAt: 20,
+          tabs: [
+            {
+              id: 'tab-view',
+              type: 'shell',
+              name: 'shell',
+              cwd: 'C:/other',
+              lastUsedAt: 20,
+              ptyId: 'orchestrator-shell-1',
+            },
+          ],
+        }),
+      ],
+      layoutMode: 'auto',
+      collapsed: false,
+      createdAt: 0,
+    }
+    expect(getProjectRepoRoot(project)).toBe('C:/app')
+    expect(getProjectDefaultCwd(project)).toBe('C:/app')
+  })
+
+  it('uses an isolated terminal only as a last resort, already cut to the repository root', () => {
+    const isolated = terminalWith({
+      cwd: 'C:/app/.alethe/worktrees/task',
+      worktreeAgentId: 'agent',
+      tabs: [],
+    })
+    const project: Project = {
+      id: 'app',
+      name: 'App',
+      groupId: null,
+      terminals: [isolated],
+      layoutMode: 'auto',
+      collapsed: false,
+      createdAt: 0,
+    }
+    expect(getProjectRepoRoot(project)).toBe('C:/app')
+    expect(getProjectDefaultCwd(project)).toBe('C:/app')
+
+    const grouped = { ...project, groupId: 'group' }
+    const sibling: Project = {
+      ...grouped,
+      id: 'sibling',
+      terminals: [terminalWith({ cwd: 'C:/sibling', tabs: [], lastUsedAt: 99 })],
+    }
+    expect(getProjectDefaultCwd(grouped, [grouped, sibling])).toBe('C:/app')
+    expect(getProjectDefaultCwd({ ...grouped, terminals: [] }, [sibling])).toBe('C:/sibling')
+  })
+})
+
+describe('isOnethoTaskFolder', () => {
+  it.each([
+    'D:/Lab/.alethe/worktrees/Client',
+    'D:/Lab/.alethe//worktrees/Client',
+    'D:\\Lab\\.alethe\\\\worktrees\\Client',
+    'D:/Lab/.alethe/merge-envs/task',
+    'D:/Lab/.alethe//merge-envs/task',
+  ])('recognises %s as a task folder', (cwd) => {
+    expect(isOnethoTaskFolder(cwd)).toBe(true)
+  })
+
+  it('does not treat a UNC share root as a task folder', () => {
+    expect(isOnethoTaskFolder('\\\\server\\share\\repo')).toBe(false)
   })
 })

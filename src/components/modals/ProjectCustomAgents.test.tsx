@@ -436,7 +436,7 @@ describe('what New session creates', () => {
     expect(createTerminalSpy.mock.calls).toStrictEqual([
       [projectId, { ...creation, gridId: undefined }],
     ])
-    expect(store().preferences.lastTerminalCreation).toStrictEqual(creation)
+    expect(store().preferences.lastTerminalCreation).toStrictEqual({ ...creation, projectId })
   })
 
   it('offers no custom agent to an orchestration and returns to a valid planner', () => {

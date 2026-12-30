@@ -42,7 +42,12 @@ function subscribe(listener: () => void): () => void {
 }
 
 const RETRY_DELAY_MS = 30_000
+/** After this many failures the folder counts as one without Git, so nothing waits for it. */
+const MAX_LOOKUP_ATTEMPTS = 3
+/** It is still asked again now and then: a network drive may come back. */
+const SLOW_RETRY_DELAY_MS = 5 * 60_000
 const retryAt = new Map<string, number>()
+const attempts = new Map<string, number>()
 const consumers = new Map<string, { count: number; timer?: ReturnType<typeof setTimeout> }>()
 
 function publish(folder: string, root: string | null): void {
@@ -69,13 +74,16 @@ function lookup(folder: string): void {
     (root) => {
       pending.delete(folder)
       retryAt.delete(folder)
+      attempts.delete(folder)
       publish(folder, root)
     },
     () => {
       pending.delete(folder)
-      // Keep the folder fallback visible while the next attempt is in flight.
-      retryAt.set(folder, Date.now() + RETRY_DELAY_MS)
-      publish(folder, null)
+      const nextAttempt = (attempts.get(folder) ?? 0) + 1
+      attempts.set(folder, nextAttempt)
+      const givenUp = nextAttempt >= MAX_LOOKUP_ATTEMPTS
+      retryAt.set(folder, Date.now() + (givenUp ? SLOW_RETRY_DELAY_MS : RETRY_DELAY_MS))
+      if (givenUp) publish(folder, null)
       lookup(folder)
     },
   )
@@ -91,6 +99,8 @@ function retainFolder(folder: string): () => void {
     if (active.count > 0) return
     clearTimeout(active.timer)
     consumers.delete(folder)
+    attempts.delete(folder)
+    retryAt.delete(folder)
   }
 }
 
@@ -99,6 +109,7 @@ export function useExternalRepositoryRoots(
   planners: readonly OrchestratorPlanner[] = EMPTY,
 ): RepositoryRoots {
   const snapshot = useSyncExternalStore(subscribe, () => roots)
+  const held = useRef(new Map<string, () => void>())
   useEffect(() => {
     const folders = new Set<string>()
     for (const planner of planners) {
@@ -109,9 +120,22 @@ export function useExternalRepositoryRoots(
       projects.forEach((project) => folders.add(projectFolder(project)))
     }
     folders.delete('')
-    const releases = [...folders].map(retainFolder)
-    return () => releases.forEach((release) => release())
+    for (const folder of folders) {
+      if (!held.current.has(folder)) held.current.set(folder, retainFolder(folder))
+    }
+    for (const [folder, release] of [...held.current]) {
+      if (folders.has(folder)) continue
+      release()
+      held.current.delete(folder)
+    }
   }, [projects, planners])
+  useEffect(
+    () => () => {
+      for (const release of held.current.values()) release()
+      held.current.clear()
+    },
+    [],
+  )
   return snapshot
 }
 

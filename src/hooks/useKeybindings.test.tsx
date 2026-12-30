@@ -140,7 +140,37 @@ describe('repeating the last session', () => {
     )
   })
 
-  it('repeats a preset saved by an older version in any project, as before', () => {
+  it('repeats a built-in agent in another project with that project folder', () => {
+    const { other } = setup((projectId) => ({
+      projectId,
+      name: 'Claude Code',
+      cwd: 'D:/used',
+      firstTab: { type: 'claude' as const, cwd: 'D:/used', extraArgs: ['--resume', 'x'] },
+    }))
+    repeatIn(other.id)
+
+    expect(create).toHaveBeenCalledExactlyOnceWith(other.id, {
+      name: 'Claude Code',
+      cwd: 'D:/other',
+      firstTab: { type: 'claude', cwd: 'D:/other', extraArgs: ['--resume', 'x'] },
+    })
+  })
+
+  it('asks for the folder when the other project has none', () => {
+    setup((projectId) => ({
+      projectId,
+      name: 'Claude Code',
+      cwd: 'D:/used',
+      firstTab: { type: 'claude' as const, cwd: 'D:/used' },
+    }))
+    const empty = store().createProject({ name: 'Empty' })
+    repeatIn(empty.id)
+
+    expect(create).not.toHaveBeenCalled()
+    expect(useUiStore.getState().openModal).not.toBeNull()
+  })
+
+  it('treats a preset saved without a project as coming from another project', () => {
     const preset = {
       name: 'Claude Code',
       cwd: 'D:/used',
@@ -149,6 +179,10 @@ describe('repeating the last session', () => {
     const { other } = setup(() => preset)
     repeatIn(other.id)
 
-    expect(create).toHaveBeenCalledExactlyOnceWith(other.id, preset)
+    expect(create).toHaveBeenCalledExactlyOnceWith(other.id, {
+      name: 'Claude Code',
+      cwd: 'D:/other',
+      firstTab: { type: 'claude', cwd: 'D:/other', extraArgs: ['--resume', 'x'] },
+    })
   })
 })

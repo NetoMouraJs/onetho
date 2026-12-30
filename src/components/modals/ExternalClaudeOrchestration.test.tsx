@@ -115,6 +115,27 @@ describe('ExternalClaudeOrchestration', () => {
     expect(screen.getByRole('switch')).toBeDisabled()
   })
 
+  it('applies a delayed second read after a failed write when the folder changed', async () => {
+    const next = 'C:/new-root'
+    let finishRead!: (value: ExternalBridgeState) => void
+    read.mockResolvedValueOnce(state('disabled')).mockReturnValueOnce(
+      new Promise((done) => {
+        finishRead = done
+      }),
+    )
+    write.mockRejectedValueOnce('external_bridge_root_changed')
+    render(<ExternalClaudeOrchestration repo={repo} />)
+    const toggle = screen.getByRole('switch')
+    await screen.findByText(root)
+    fireEvent.click(toggle)
+    expect(await screen.findByRole('alert')).toHaveTextContent('crud.externalClaudeRootChanged')
+    expect(screen.queryByText(next)).toBeNull()
+    await act(async () => finishRead(state('disabled', next)))
+    expect(await screen.findByText(next)).toBeVisible()
+    expect(screen.queryByText(root)).toBeNull()
+    expect(toggle).toBeEnabled()
+  })
+
   it('requires a new click after the root changes between reading and writing', async () => {
     const next = 'C:/new-root'
     read.mockResolvedValueOnce(state('disabled')).mockResolvedValueOnce(state('disabled', next))
