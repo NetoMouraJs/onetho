@@ -8,7 +8,19 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Changed
+
+- The README, the security and conduct contacts and the contributing guide describe Onetho, with
+  credit to Alethe. The Brazilian Portuguese and Chinese READMEs are now short pages
+  ([#8](https://github.com/NetoMouraJs/onetho/issues/8)).
+- The Sync window no longer has a sponsor button, which opened the sponsor page of Alethe's author
+  ([#8](https://github.com/NetoMouraJs/onetho/issues/8)).
+
 ### Fixed
+
+- The privacy guide names Onetho's update address and keyring entry, and says that usage reading and
+  Discord Rich Presence start off
+  ([#8](https://github.com/NetoMouraJs/onetho/issues/8)).
 
 - A project keeps its own folder. It no longer takes the one of a worker, an isolated terminal or a
   shell opened from another project, and Ctrl+Alt+T in another project uses that project's folder.

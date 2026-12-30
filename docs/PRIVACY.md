@@ -1,6 +1,10 @@
 # Privacy and data flow
 
-This document describes the behavior of the current Alethe `main` branch. It is a technical data-flow
+> **Onetho** is a fork of Alethe, and this guide keeps the original wording: where it says Alethe for
+> the app, read Onetho. **Alethe Cloud** is a separate service, run by the Alethe project and not by
+> Onetho.
+
+This document describes the behavior of the current Onetho `main` branch. It is a technical data-flow
 guide, not a policy for Anthropic, OpenAI, Google, GitHub, Spotify, Discord, an MCP publisher, or any
 other third party.
 
@@ -12,8 +16,8 @@ surfaces. Coding-agent CLIs and other tools started inside its terminals can als
 under their own terms and configuration.
 
 There is no first-party Alethe analytics uploader in the audited source. That does not make the app
-network-free: update checks and provider usage polling are on by default, and other integrations
-connect when enabled or used.
+network-free: update checks are on by default, and usage reading and other integrations connect when
+enabled or used.
 
 ## Local data, retention, export, and deletion
 
@@ -93,7 +97,7 @@ or data held by external services. Remove those at their source as well.
 ## Secrets and credentials
 
 Alethe keeps integration credentials it owns in the operating-system keyring (service
-`com.kc1t.alethe`, one entry per profile), and migrates older plaintext copies there on load:
+`com.netomoura.onetho`, one entry per profile), and migrates older plaintext copies there on load:
 
 - The Spotify client secret and the Spotify access and refresh tokens. The Spotify client ID stays in
   `projects.json`.
@@ -140,11 +144,11 @@ does not necessarily mean it sends a request before the stated trigger.
 
 | Surface | Exact current default | What happens and where data goes |
 |---|---|---|
-| Automatic update check | **On** | Once app state hydrates, Alethe checks `https://github.com/Kc1t/alethe-agents/releases/latest/download/latest.json`. Download and installation happen only after the user accepts an available update; updater artifacts are signature-checked by the configured Tauri updater key. This is separate from platform publisher signing: current Windows installers are not code-signed. There is currently no preference that disables the startup check. |
-| Older versions | **On demand** | Clicking **Show older versions** in Preferences → About requests the release list from `https://api.github.com/repos/Kc1t/alethe-agents/releases`. Installing one downloads that release's `latest.json` and installer from `https://github.com/Kc1t/alethe-agents/releases`, checked against the same Tauri updater key as an update, and only after the user confirms. |
+| Automatic update check | **On** | Once app state hydrates, Alethe checks `https://github.com/NetoMouraJs/onetho/releases/latest/download/latest.json`. Download and installation happen only after the user accepts an available update; updater artifacts are signature-checked by the configured Tauri updater key. This is separate from platform publisher signing: current Windows installers are not code-signed. There is currently no preference that disables the startup check. |
+| Older versions | **Not available** | Onetho hides the older-version installer of Preferences → About, so it makes no request. |
 | Backup export | **On demand** | Exporting a backup downloads the images that the profile photo and project, group, and tab icons reference by URL, to embed them in the archive. A link that cannot be downloaded stays a link. |
-| Provider usage polling | **On** | While the title bar is mounted, Alethe schedules Claude, Codex, and Antigravity usage reads shortly after startup and every five minutes; ticks are skipped while the window is unfocused/hidden. The three topbar indicators default visible. Claude sends its bearer credential to `https://api.anthropic.com/api/oauth/usage`; Antigravity sends its bearer credential to `https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels`; Codex sends its bearer credential to `https://chatgpt.com/backend-api/wham/usage` and, when reset credits are available, to `https://chatgpt.com/backend-api/wham/rate-limit-reset-credits` for their titles and expiry, falling back to a short-lived `codex app-server` subprocess when that read fails. While the orchestrator or agent canvas is open, they also read Codex usage every minute through the same 60-second cache as the title bar, so all three share at most one Codex read per minute. The current visibility preferences hide indicators but do not gate the polling effects. |
-| Discord Rich Presence | **On** | Every 30 seconds, Alethe sends generic activity text (Alethe and the current app view, not project names) to the local Discord desktop IPC client. Discord controls any onward network publication under the Discord account's settings and terms. It can be disabled in Preferences. |
+| Provider usage polling | **Off in a new profile** | Each provider is read only after the user turns it on, in the first-run setup, on its usage card, or in Preferences → Integrations. Turning on Agent orchestration also turns on Claude, Codex, and Grok, and says so. A profile saved before this choice existed keeps every provider of that time on. While a provider is on and the title bar is mounted, Alethe reads Claude and Codex every ten minutes and Antigravity, Kimi, and Grok every five; ticks are skipped while the window is unfocused/hidden. Claude sends its bearer credential to `https://api.anthropic.com/api/oauth/usage`; Antigravity sends its bearer credential to `https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels`; Codex sends its bearer credential to `https://chatgpt.com/backend-api/wham/usage` and, when reset credits are available, to `https://chatgpt.com/backend-api/wham/rate-limit-reset-credits` for their titles and expiry, falling back to a short-lived `codex app-server` subprocess when that read fails. While the orchestrator or agent canvas is open, they also read Codex usage every minute through the same 60-second cache as the title bar, so all three share at most one Codex read per minute. Kimi sends its credential to `https://api.kimi.com/coding/v1/usages` (or the `api.kimi.ai` host). Grok is read by running `grok usage --json`, and only when that cannot answer from `https://cli-chat-proxy.grok.com` with the Grok CLI's sign-in. OpenRouter usage, when turned on, sends the saved key to `https://openrouter.ai/api/v1/key`. The visibility preferences only hide indicators; turning a provider off in Preferences → Integrations stops its reads. |
+| Discord Rich Presence | **Off** | Once turned on in Preferences, Alethe sends every 30 seconds generic activity text (the app name and the current app view, not project names) to the local Discord desktop IPC client. Discord controls any onward network publication under the Discord account's settings and terms. |
 | Spotify Now Playing | **Off / unconfigured** | No Spotify request succeeds on a clean profile because credentials and OAuth tokens are absent. Connecting opens Spotify authorization, temporarily listens only on `127.0.0.1:8888`, exchanges/refreshes tokens at `accounts.spotify.com`, and polls current or recent playback at `api.spotify.com` when a Now Playing widget is enabled. Returned cover-image URLs may cause requests to Spotify's image host. |
 | Alethe Cloud | **Off / signed out** | Signing in uses the GitHub device flow (`github.com/login/device/code`, `github.com/login/oauth/access_token`) and requests no GitHub scopes. The resulting GitHub token is sent once to the Alethe Cloud server (`https://alethe-cloud.endman987.workers.dev`, hosted on Cloudflare Workers and D1), which reads the public GitHub profile and discards it; the server returns its own session token and registers the device by host name, platform, and app version. Synced data is limited to include-listed preferences, plugin enable state, project settings with the Git remote URL (embedded credentials are stripped), the folder each computer uses for the project (relative to its home folder) together with that computer's host name and a random installation id kept in the root `machine-id` file, and the MCP/skill list without secret values. Terminals, scrollback, API keys, and MCP secret values are never sent. Documents are stored as plaintext JSON, not end-to-end encrypted, with the previous version kept (free plan) or 30 days of versions (Supporter). On the free plan Alethe syncs when the user clicks Sync now or signs in, and checks once at startup whether another device changed something. On the Supporter plan it also syncs automatically after synced data changes, when the window gains focus, and every five minutes while focused. |
 | Alethe Cloud billing | **Only when subscribing** | Supporter checkout and subscription management open Polar pages in the system browser. Polar is the merchant of record and processes payment details; Alethe Cloud only receives the subscription state for the GitHub account (`gh:<GitHub user id>`). |
@@ -192,8 +196,8 @@ provider's terms.
 ## Embedded content, CSP, and privileged commands
 
 Remote pages are placed in separate incognito native webviews, while the main Alethe UI invokes the
-Tauri backend. The production configuration currently sets `csp` to `null`. A Content Security Policy,
-when configured, is **defense in depth**, not privileged-command containment and not an authorization
+Tauri backend. The production configuration ships a strict Content Security Policy (CSP). It
+is **defense in depth**, not privileged-command containment and not an authorization
 boundary for Tauri commands. Treat content from web pages, repositories, terminal output, handoff
 packets, agent histories, and MCP metadata as untrusted regardless of CSP.
 
@@ -206,4 +210,4 @@ provider before enabling an integration or launching a tool.
 
 For a suspected security problem, follow [`SECURITY.md`](../SECURITY.md). For a non-security bug or
 documentation correction, use the
-[public issue tracker](https://github.com/Kc1t/alethe-agents/issues).
+[public issue tracker](https://github.com/NetoMouraJs/onetho/issues).

@@ -1,0 +1,6 @@
+# These pages are Onetho's own, so an upstream merge keeps our version. Each clone needs, once:
+#   git config merge.ours.driver true
+# See "Syncing with upstream" in docs/fork/README.md.
+README.md        merge=ours
+README.pt-BR.md  merge=ours
+README.zh-CN.md  merge=ours

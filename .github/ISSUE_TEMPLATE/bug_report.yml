@@ -29,9 +29,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Alethe version
+      label: Onetho version
       description: Shown in the app menu, or the release tag you installed.
-      placeholder: v1.3.0
+      placeholder: v0.1.0-rc10
     validations:
       required: true
 
@@ -68,7 +68,7 @@ body:
     attributes:
       label: Logs or screenshots
       description: |
-        Screenshots help a lot for UI bugs. Local data lives in `%APPDATA%/Alethe/`
+        Screenshots help a lot for UI bugs. Local data lives in `%LOCALAPPDATA%\com.netomoura.onetho\profiles\`
         (Windows) — `spawn.log` is often the relevant one for terminal issues.
       render: text
     validations:
