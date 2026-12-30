@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Onetho",
-  "version": "0.1.0-rc09",
+  "mainBinaryName": "onetho",
+  "version": "0.1.0-rc10",
   "identifier": "com.netomoura.onetho",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -82,7 +83,8 @@
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "headerImage": "installer/header.bmp",
-        "sidebarImage": "installer/sidebar.bmp"
+        "sidebarImage": "installer/sidebar.bmp",
+        "installerHooks": "installer/hooks.nsh"
       }
     }
   },

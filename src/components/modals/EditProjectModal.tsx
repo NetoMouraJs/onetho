@@ -7,6 +7,10 @@ import {
   cloneGithubRepo,
   detectProjectStack,
   gitListBranches,
+  type GitRepositoryStatus,
+  gitStatus,
+  type OrchestratorJob,
+  orchestratorJobs,
   startGsdWatcher,
   stopGsdWatcher,
   type WorktreeInfo,
@@ -34,6 +38,66 @@ function isGroupColor(value: string): value is (typeof GROUP_COLORS)[number] {
   return (GROUP_COLORS as readonly string[]).includes(value)
 }
 
+const DEFAULT_MERGE_POST_ACTION = 'closeTerminal' as const
+const ACTIVE_WORKER_STATUSES: ReadonlySet<OrchestratorJob['status']> = new Set([
+  'queued',
+  'running',
+  'blocked',
+])
+
+function normalizeFolderPath(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+function folderUsesPath(folder: string, candidate: string): boolean {
+  const root = normalizeFolderPath(folder)
+  const path = normalizeFolderPath(candidate)
+  if (!root || !path) return false
+  return path === root || path.startsWith(`${root}/`)
+}
+
+function workerUsesFolder(job: OrchestratorJob, folder: string): boolean {
+  if (folderUsesPath(folder, job.cwd)) return true
+  return job.worktree !== null && folderUsesPath(folder, job.worktree)
+}
+
+function workerLabel(job: OrchestratorJob): string {
+  return job.role ? `${job.role} (${job.id})` : job.id
+}
+
+function uncommittedFileCount(status: GitRepositoryStatus): number {
+  const paths = new Set<string>()
+  for (const list of [status.staged, status.changes, status.untracked, status.conflicts]) {
+    for (const file of list) paths.add(file.path)
+  }
+  return paths.size
+}
+
+function openTerminalUsesFolder(folder: string): boolean {
+  return useProjectsStore
+    .getState()
+    .projects.some((entry) =>
+      entry.terminals.some(
+        (terminal) =>
+          folderUsesPath(folder, terminal.cwd) ||
+          terminal.tabs.some((tab) => folderUsesPath(folder, tab.cwd)),
+      ),
+    )
+}
+
+async function findBlockingWorker(folder: string): Promise<OrchestratorJob | 'unknown' | null> {
+  try {
+    const snapshot = await orchestratorJobs()
+    return (
+      snapshot.jobs.find(
+        (job) => ACTIVE_WORKER_STATUSES.has(job.status) && workerUsesFolder(job, folder),
+      ) ?? null
+    )
+  } catch {
+    return 'unknown'
+  }
+}
+
 export function EditProjectModal() {
   const t = useT()
   const open = useUiStore((s) => s.openModal === 'editProject')
@@ -53,6 +117,7 @@ export function EditProjectModal() {
   const setConflictAgentModel = useProjectsStore((s) => s.setConflictAgentModel)
   const setGraphifyEnabled = useProjectsStore((s) => s.setGraphifyEnabled)
   const setAutoWorktree = useProjectsStore((s) => s.setAutoWorktree)
+  const setMergePostAction = useProjectsStore((s) => s.setMergePostAction)
   const cleanupOrphanWorktrees = useProjectsStore((s) => s.cleanupOrphanWorktrees)
   const isCleaningOrphans = useProjectsStore((s) => s.isCleaningOrphans)
   const merge = useMergeStore()
@@ -78,7 +143,7 @@ export function EditProjectModal() {
   const [autoWorktree, setAutoWorktreeState] = useState(false)
   const [mergePostAction, setMergePostActionState] = useState<
     'relocateToNewBranch' | 'relocateKeepSession' | 'closeTerminal'
-  >('relocateToNewBranch')
+  >(DEFAULT_MERGE_POST_ACTION)
   const [branches, setBranches] = useState<string[]>([])
   const [mergeSource, setMergeSource] = useState('')
   const [mergeTarget, setMergeTarget] = useState('')
@@ -129,6 +194,7 @@ export function EditProjectModal() {
     setColor(project.color || GROUP_COLORS[0])
     setIconUrl(project.iconUrl ?? '')
     seedAgentFields(project)
+    setMergePostActionState(project.mergePostAction ?? DEFAULT_MERGE_POST_ACTION)
     setActiveTab('focus')
     setIsColorPopoverOpen(false)
 
@@ -175,10 +241,53 @@ export function EditProjectModal() {
 
   if (!project) return null
 
+  const refuseBusyWorker = (worker: OrchestratorJob | 'unknown') => {
+    if (worker === 'unknown') {
+      pushToast({
+        title: t('multiAgent.removeEnvWorkerBusyTitle'),
+        body: t('multiAgent.removeEnvWorkerUnknown'),
+      })
+      return
+    }
+    pushToast({
+      title: t('multiAgent.removeEnvWorkerBusyTitle'),
+      body: t('multiAgent.removeEnvWorkerBusy', { worker: workerLabel(worker) }),
+    })
+  }
+
   const handleRemoveWorktree = async (agentId: string) => {
     const repoPath = project.terminals[0]?.cwd
     if (!repoPath) return
-    if (!(await confirmAction(t('multiAgent.removeEnvConfirm', { agentId })))) return
+    const target = worktrees.find((entry) => entry.agentId === agentId)
+    if (!target) return
+
+    const blocking = await findBlockingWorker(target.path)
+    if (blocking) {
+      refuseBusyWorker(blocking)
+      return
+    }
+
+    let changeCount: number | null
+    try {
+      changeCount = uncommittedFileCount(await gitStatus(target.path))
+    } catch {
+      changeCount = null
+    }
+
+    const parts = [t('multiAgent.removeEnvConfirm', { agentId })]
+    if (changeCount === null) parts.push(t('multiAgent.removeEnvStatusUnknown'))
+    else if (changeCount === 0) parts.push(t('multiAgent.removeEnvClean'))
+    else parts.push(t('multiAgent.removeEnvDirty', { count: changeCount }))
+    if (openTerminalUsesFolder(target.path)) parts.push(t('multiAgent.removeEnvOpenTerminal'))
+
+    if (!(await confirmAction(parts.join(' ')))) return
+
+    const blockingAfterConfirm = await findBlockingWorker(target.path)
+    if (blockingAfterConfirm) {
+      refuseBusyWorker(blockingAfterConfirm)
+      return
+    }
+
     try {
       await worktreeRemove(repoPath, agentId, true)
       void loadWorktrees(repoPath)
@@ -186,6 +295,19 @@ export function EditProjectModal() {
       console.error('Could not delete the worktree:', err)
       pushToast({ title: t('multiAgent.removeEnvFailed'), body: String(err) })
     }
+  }
+
+  const handleStartMerge = async () => {
+    const repoPath = getProjectRepoRoot(project)
+    if (!repoPath) return
+    const saved = useProjectsStore.getState().projects.find((entry) => entry.id === project.id)
+    const commands = saved?.validationCommands ?? []
+    const message =
+      commands.length === 0
+        ? t('merge.startConfirmNoValidation', { source: mergeSource, target: mergeTarget })
+        : t('merge.startConfirm', { source: mergeSource, target: mergeTarget })
+    if (!(await confirmAction(message))) return
+    await merge.start(project, repoPath, mergeSource, mergeTarget)
   }
 
   const handleCreateAgentEnv = async () => {
@@ -270,6 +392,11 @@ export function EditProjectModal() {
 
     if (autoWorktree !== (project.autoWorktree ?? false)) {
       setAutoWorktree(project.id, autoWorktree)
+    }
+
+    const savedPostAction = project.mergePostAction ?? DEFAULT_MERGE_POST_ACTION
+    if (mergePostAction !== savedPostAction) {
+      setMergePostAction(project.id, mergePostAction)
     }
 
     if (gsdWatcherEnabled !== project.gsdWatcherEnabled) {
@@ -907,10 +1034,7 @@ export function EditProjectModal() {
                         merge.phase === 'branch_diverged' ||
                         merge.phase === 'rebase_attempt'
                       }
-                      onClick={() => {
-                        const repoPath = getProjectRepoRoot(project)
-                        if (repoPath) void merge.start(project, repoPath, mergeSource, mergeTarget)
-                      }}
+                      onClick={() => void handleStartMerge()}
                     >
                       {t('merge.start')}
                     </button>

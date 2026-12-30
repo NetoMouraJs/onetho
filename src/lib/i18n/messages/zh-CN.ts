@@ -1543,6 +1543,14 @@ export const zhCN: Record<MessageKey, string> = {
     '在 Onetho 外部打开的 Claude 会话可以使用其编排功能。请在“编辑项目 → 智能体”中按项目启用；它适用于整个 Git 仓库。',
   'whatsNew.fork.v010.note50':
     'Onetho 关闭时，等待发送给工作代理的消息不再丢失。重启会将其转给新的工作代理，失败的工作代理会在报告中列出它们。',
+  'whatsNew.fork.v010.note51':
+    '在 Onetho 内更新现在会安装新版本。如果使用 0.1.0-rc09 或更早版本，请手动安装此版本一次。',
+  'whatsNew.fork.v010.note52':
+    '安装的程序现在名为 onetho 和 onetho-orchestrator-mcp。从 Onetho 外部连接的 Claude 会话仍可正常使用。',
+  'whatsNew.fork.v010.note53':
+    '会话不能再更改或取消另一个打开的会话的 worker，重启也不会让 worker 获得比原来更多的权限。',
+  'whatsNew.fork.v010.note54':
+    '“编辑项目”的标签页更清晰，开始合并前会先询问，删除 worktree 前会说明将丢失的内容。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',
@@ -2537,6 +2545,7 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.dayTokensTitle': '工作者今天已使用 {spent} / {limit} 个 token',
   'orchestrator.outcomeTimeout': '已在时间上限处停止',
   'orchestrator.outcomeTokenLimit': '已在 token 上限处停止',
+  'orchestrator.outcomeUsageLimit': '配额已用完',
   'orchestrator.costTitle': '该工作人员报告的会话费用',
   'orchestrator.noPrice': '无价格',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} 个令牌在此规划会话中',
@@ -2642,6 +2651,8 @@ export const zhCN: Record<MessageKey, string> = {
   'orchestrator.menuClearFinishedSubagents': '清除已完成的子代理',
   'orchestrator.stopFailed': '无法停止工作者',
   'orchestrator.restartFailed': '无法重启工作者',
+  'orchestrator.restartGainedWrite':
+    '角色 {role} 现在可以写入，而这项工作原本只读。请恢复该角色，或请规划者安排一项新工作。',
   'orchestrator.askLabel': '等你',
   'orchestrator.askCommand': '它想要运行一个命令。',
   'orchestrator.askFileChange': '它想更改文件。',
@@ -2840,6 +2851,7 @@ export const zhCN: Record<MessageKey, string> = {
   'update.installing': '下载中… {percent}%',
   'update.later': '稍后',
   'update.error': '更新失败：{error}',
+  'update.installerNotStarted': '安装程序未能启动。终端和代理已关闭，请关闭 Onetho 后重新打开。',
   'update.checkFailedTitle': '无法检查更新',
   'update.checkFailedBody': 'Alethe 无法连接更新服务。请检查您的连接并重试。',
   'update.checkingAgain': '再次检查…',
@@ -3192,6 +3204,13 @@ export const zhCN: Record<MessageKey, string> = {
   'multiAgent.cleaningOrphans': '清理中…',
   'multiAgent.orphanCleanupTitle': '孤立工作树清理',
   'multiAgent.removeEnvConfirm': '删除智能体“{agentId}”的环境？',
+  'multiAgent.removeEnvClean': '此文件夹没有未提交的更改。',
+  'multiAgent.removeEnvDirty': '{count} 个文件中未提交的更改将会丢失。',
+  'multiAgent.removeEnvStatusUnknown': '无法读取此文件夹是否有未提交的更改。如果有，将会丢失。',
+  'multiAgent.removeEnvOpenTerminal': '此文件夹中有一个已打开的 Onetho 终端。',
+  'multiAgent.removeEnvWorkerBusyTitle': '无法删除智能体环境',
+  'multiAgent.removeEnvWorkerBusy': '工作单元 {worker} 仍在使用此文件夹。',
+  'multiAgent.removeEnvWorkerUnknown': '无法检查是否有编排工作单元正在使用此文件夹。',
   'multiAgent.removeEnvFailed': '无法删除智能体环境',
   'multiAgent.createEnvFailed': '无法创建智能体环境',
   'imageInput.previewTitle': '照片/图标预览',
@@ -3234,6 +3253,9 @@ export const zhCN: Record<MessageKey, string> = {
   'merge.analyze': '分析',
   'merge.analyzing': '分析中…',
   'merge.start': '开始合并',
+  'merge.startConfirm': '将 {source} 合并到 {target}？',
+  'merge.startConfirmNoValidation':
+    '将 {source} 合并到 {target}？此项目没有已保存的验证命令，因此不会运行任何测试。',
   'merge.finalize': '完成合并',
   'merge.finalizing': '正在完成…',
   'merge.abort': '中止',

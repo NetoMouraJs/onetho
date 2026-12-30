@@ -1864,6 +1864,14 @@ export const ptBR: Record<MessageKey, string> = {
     'As sessões do Claude abertas fora do Onetho podem usar a orquestração dele. Ative em Editar projeto → Agentes; vale para todo o repositório Git.',
   'whatsNew.fork.v010.note50':
     'As mensagens à espera de um worker não se perdem mais quando o Onetho fecha. Reiniciar leva-as para o novo worker, e um worker que falha as mostra no relatório.',
+  'whatsNew.fork.v010.note51':
+    'A atualização feita dentro do Onetho instala a nova versão. A partir da 0.1.0-rc09 ou anterior, instale esta versão manualmente uma vez.',
+  'whatsNew.fork.v010.note52':
+    'Os programas instalados chamam-se onetho e onetho-orchestrator-mcp. As sessões do Claude ligadas de fora do Onetho continuam funcionando.',
+  'whatsNew.fork.v010.note53':
+    'Uma sessão não pode mais alterar nem cancelar os workers de outra sessão aberta, e Reiniciar nunca dá a um worker mais acesso do que ele tinha.',
+  'whatsNew.fork.v010.note54':
+    'Editar projeto tem abas claras, pergunta antes de iniciar um merge e diz o que se perde antes de excluir uma worktree.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',
@@ -2924,6 +2932,7 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.dayTokensTitle': 'Os workers usaram {spent} de {limit} tokens hoje',
   'orchestrator.outcomeTimeout': 'Parado no limite de tempo',
   'orchestrator.outcomeTokenLimit': 'Parado no limite de tokens',
+  'orchestrator.outcomeUsageLimit': 'Sem cota disponível',
   'orchestrator.costTitle': 'Custo da sessão informado por este worker',
   'orchestrator.noPrice': 'sem preço',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens nesta sessão do planner',
@@ -3123,6 +3132,8 @@ export const ptBR: Record<MessageKey, string> = {
   'orchestrator.menuRemove': 'Remover',
   'orchestrator.menuClearFinishedSubagents': 'Limpar subagentes concluídos',
   'orchestrator.restartFailed': 'Não foi possível reiniciar o worker',
+  'orchestrator.restartGainedWrite':
+    'O papel {role} agora pode escrever, e este trabalho era somente leitura. Restaure o papel ou peça um trabalho novo ao planner.',
   'orchestrator.inspectorClose': 'Fechar',
   'orchestrator.shellCwd': 'em {path}',
   'orchestrator.noPlannerForShortcuts':
@@ -3317,6 +3328,8 @@ export const ptBR: Record<MessageKey, string> = {
   'update.installing': 'Baixando… {percent}%',
   'update.later': 'Depois',
   'update.error': 'Falha ao atualizar: {error}',
+  'update.installerNotStarted':
+    'O instalador não iniciou. Os terminais e agentes já foram encerrados, então feche o Onetho e abra-o de novo.',
   'update.checkFailedTitle': 'Não foi possível buscar atualizações',
   'update.checkFailedBody':
     'O Alethe não conseguiu acessar o serviço de atualização. Verifique sua conexão e tente novamente.',
@@ -3704,6 +3717,15 @@ export const ptBR: Record<MessageKey, string> = {
   'multiAgent.cleaningOrphans': 'Limpando…',
   'multiAgent.orphanCleanupTitle': 'Limpeza de worktrees órfãs',
   'multiAgent.removeEnvConfirm': 'Excluir o ambiente do agente “{agentId}”?',
+  'multiAgent.removeEnvClean': 'Esta pasta não tem alterações sem commit.',
+  'multiAgent.removeEnvDirty': 'As alterações sem commit em {count} arquivo(s) serão perdidas.',
+  'multiAgent.removeEnvStatusUnknown':
+    'Não foi possível ler se esta pasta tem alterações sem commit. Se tiver, serão perdidas.',
+  'multiAgent.removeEnvOpenTerminal': 'Há um terminal do Onetho aberto nesta pasta.',
+  'multiAgent.removeEnvWorkerBusyTitle': 'Não foi possível excluir o ambiente do agente',
+  'multiAgent.removeEnvWorkerBusy': 'O worker {worker} ainda está usando esta pasta.',
+  'multiAgent.removeEnvWorkerUnknown':
+    'Não foi possível verificar se um worker da orquestração está usando esta pasta.',
   'multiAgent.removeEnvFailed': 'Não foi possível excluir o ambiente do agente',
   'multiAgent.createEnvFailed': 'Não foi possível criar o ambiente do agente',
   'imageInput.previewTitle': 'Prévia da foto/ícone',
@@ -3751,6 +3773,9 @@ export const ptBR: Record<MessageKey, string> = {
   'merge.analyze': 'Analisar',
   'merge.analyzing': 'Analisando…',
   'merge.start': 'Iniciar merge',
+  'merge.startConfirm': 'Fazer merge de {source} em {target}?',
+  'merge.startConfirmNoValidation':
+    'Fazer merge de {source} em {target}? Este projeto não tem comandos de validação salvos, então nada será testado.',
   'merge.finalize': 'Finalizar merge',
   'merge.finalizing': 'Finalizando…',
   'merge.abort': 'Abortar',

@@ -89,8 +89,11 @@ pub(super) struct WorkerOpening<'a> {
 type WorkerRequest = (Arc<Mutex<ChildStdin>>, Value);
 
 pub(super) enum WorkerSteer {
+    /// The process is still starting; the correction follows its first turn.
     Queued(usize),
     Interrupt(WorkerRequest),
+    /// Added to a correction whose interrupt was already sent.
+    Joined,
     Direct(WorkerRequest, String),
 }
 
@@ -365,11 +368,12 @@ impl WorkerRuntime {
             Self::Grok => Err("Grok follow-ups run in a new shell".into()),
             Self::Codex => stage_turn_start(inner, job_id, thread_id, &message),
             Self::Claude => {
-                let stdin = inner
-                    .jobs
-                    .get(job_id)
-                    .and_then(|job| job.stdin.clone())
-                    .ok_or_else(|| format!("job {job_id} has no live worker"))?;
+                let live = inner.jobs.get_mut(job_id).and_then(|job| {
+                    let stdin = job.stdin.clone()?;
+                    job.turns_to_write += 1;
+                    Some(stdin)
+                });
+                let stdin = live.ok_or_else(|| format!("job {job_id} has no live worker"))?;
                 Ok((stdin, claude_turn(&message)))
             }
         }
@@ -443,15 +447,19 @@ impl WorkerRuntime {
                 Ok(WorkerSteer::Direct(request, turn_id))
             }
             Self::Claude => {
-                // An interrupt lets the correction at the front of the inbox run next.
-                if job.status == STATUS_RUNNING && job.stdin.is_some() {
-                    job.inbox.push_front(message.into());
+                // An interrupt lets the correction run next. Another one before that goes in the same
+                // turn: a second interrupt could stop the corrected turn.
+                if job.awaiting_steer {
+                    job.add_correction(message);
+                    Ok(WorkerSteer::Joined)
+                } else if job.status == STATUS_RUNNING && job.stdin.is_some() {
+                    job.add_correction(message);
                     job.awaiting_steer = true;
                     let request = claude_interrupt(job, false)
                         .ok_or_else(|| format!("job {job_id} has no live worker"))?;
                     Ok(WorkerSteer::Interrupt(request))
                 } else {
-                    job.inbox.push_back(message.into());
+                    job.add_correction(message);
                     Ok(WorkerSteer::Queued(job.inbox.len()))
                 }
             }

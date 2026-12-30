@@ -51,7 +51,7 @@ import {
 } from '../../stores/orchestratorFeedStore'
 import { selectActiveProject, useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import { AgentGlyph, formatElapsed } from '../OrchestratorPane/nodeFormat'
+import { AgentGlyph, formatElapsed, restartFailureBody } from '../OrchestratorPane/nodeFormat'
 import { ContextMenu, type MenuItem } from '../ProjectSidebar/ContextMenu'
 import { Monogram } from '../ProjectSidebar/normalSidebarPrimitives'
 import { DotmCircular2 } from '../ui/dotm-circular-2'
@@ -508,19 +508,28 @@ function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
       ? t('agentsPanel.resume')
       : t('orchestrator.menuRestart')
 
-  const run = async (action: () => Promise<unknown>, failure: string) => {
+  const run = async (
+    action: () => Promise<unknown>,
+    failure: string,
+    reason?: (error: unknown) => string,
+  ) => {
     setActing(true)
     try {
       await action()
-    } catch {
-      pushToast({ title: failure, body: '' })
+    } catch (error) {
+      pushToast({ title: failure, body: reason ? reason(error) : '' })
     } finally {
       setActing(false)
     }
   }
 
   const cancel = () => run(() => orchestratorCancelJob(job.id), t('orchestrator.stopFailed'))
-  const restart = () => run(() => orchestratorRestart(job.id), t('agentsPanel.restartFailed'))
+  const restart = () =>
+    run(
+      () => orchestratorRestart(job.id),
+      t('agentsPanel.restartFailed'),
+      (error) => restartFailureBody(error, t),
+    )
   const answer = (decision: OrchestratorDecision) => () =>
     run(() => orchestratorAnswer(job.id, decision), t('orchestrator.answerFailed'))
   const copy = (text: string) =>

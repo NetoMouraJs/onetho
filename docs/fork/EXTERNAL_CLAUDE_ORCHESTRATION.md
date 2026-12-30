@@ -53,3 +53,9 @@ the switch.
 - `--fork-session` starts a new session and therefore a new planner with its own jobs.
 - External planners have no Onetho terminal to reveal or send terminal shortcuts to. A session
   without jobs does not appear as a planner on the board.
+- After a session has used a tool, its bridge repeats the registration every 60 seconds. A session
+  that has given no sign for 3 minutes counts as closed. Until then, another session cannot steer,
+  send to, answer, cancel or release its workers. The same rule applies between terminals opened
+  inside Onetho: a closed terminal does not keep its workers, even when scrollback remains. The
+  Onetho board can still act on any worker. Reading another session's diff or shell output stays
+  allowed. After Onetho opens, saved external sessions count as present for those 3 minutes.

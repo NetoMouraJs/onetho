@@ -24,6 +24,12 @@ pub trait ShellHost: Send + Sync {
     fn planner_exists(&self, _planner_id: &str) -> bool {
         true
     }
+    /// Whether the planner terminal's PTY is still running. Scrollback does not count: a closed
+    /// terminal must not keep another session from taking its workers. The default assumes it is
+    /// alive, so a host that cannot tell never treats the planner as gone.
+    fn planner_alive(&self, _planner_id: &str) -> bool {
+        true
+    }
 }
 
 /// A planner still exists while its PTY session or its saved scrollback is present. A sleeping

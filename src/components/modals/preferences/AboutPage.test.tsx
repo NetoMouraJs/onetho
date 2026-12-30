@@ -6,6 +6,7 @@ import {
   BRAND_AUTHOR_GITHUB,
   BRAND_IDENTIFIER,
   BRAND_REPOSITORY_URL,
+  UPSTREAM_REPOSITORY_URL,
 } from '../../../lib/brand'
 import { fetchAletheReleases } from '../../../lib/releases'
 import { openInBrowser } from '../../../lib/tauri/filesystem'
@@ -34,6 +35,7 @@ vi.mock('../../../lib/dialog', () => ({
 }))
 
 vi.mock('../../../lib/updater', () => ({
+  updateErrorKey: vi.fn(() => 'update.error'),
   checkForUpdate: vi.fn(async () => null),
   installPendingUpdate: vi.fn(async () => {}),
   installRelease: vi.fn(() => new Promise<void>(() => {})),
@@ -61,6 +63,12 @@ describe('AboutPage', () => {
     expect(await screen.findByText(`${BRAND_IDENTIFIER} · Tauri 2.8.0`)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'GitHub' }))
     expect(openInBrowser).toHaveBeenCalledWith(`https://github.com/${BRAND_AUTHOR_GITHUB}`)
+  })
+
+  it('opens the upstream Alethe repository from the based-on line', () => {
+    render(<AboutPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Based on Alethe by Kauã Miguel.' }))
+    expect(openInBrowser).toHaveBeenCalledWith(UPSTREAM_REPOSITORY_URL)
   })
 
   it('opens the contribution pages on GitHub', () => {

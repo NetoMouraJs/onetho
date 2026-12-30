@@ -84,7 +84,36 @@ fn clear_probe_caches() {
 }
 
 #[cfg(test)]
-pub(crate) static TOGGLE_LOCK: Mutex<()> = Mutex::new(());
+static TOGGLE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Holds [`TOGGLE_LOCK`], sets the process-wide WSL switch, and restores the previous
+/// value on drop, including when the test panics. A poisoned lock is recovered so one
+/// failing test cannot fail the rest of the suite.
+#[cfg(test)]
+pub(crate) struct WslIntegrationGuard {
+    previous: bool,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for WslIntegrationGuard {
+    fn drop(&mut self) {
+        set_integration_enabled(self.previous);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn hold_wsl_integration(enabled: bool) -> WslIntegrationGuard {
+    let lock = TOGGLE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let previous = integration_enabled();
+    set_integration_enabled(enabled);
+    WslIntegrationGuard {
+        previous,
+        _lock: lock,
+    }
+}
 
 /// The single gate every WSL decision point goes through: `None` while the integration is off.
 pub fn wsl_target(cwd: &str) -> Option<WslPath> {
@@ -1267,7 +1296,7 @@ mod tests {
 
     #[test]
     fn the_gate_hides_a_wsl_target_while_the_integration_is_disabled() {
-        let _guard = TOGGLE_LOCK.lock().unwrap();
+        let _guard = hold_wsl_integration(true);
         let wsl_cwd = r"\\wsl.localhost\Ubuntu\home\dev\projects";
         let windows_cwd = r"C:\Users\dev\projects";
         let parsed = WslPath {
@@ -1306,7 +1335,7 @@ mod tests {
 
     #[test]
     fn flipping_the_toggle_discards_every_memoized_probe_result() {
-        let _guard = TOGGLE_LOCK.lock().unwrap();
+        let _guard = hold_wsl_integration(true);
 
         seed_the_probe_caches();
         set_integration_enabled(false);
@@ -1325,21 +1354,17 @@ mod tests {
 
     #[test]
     fn the_distro_listing_is_empty_while_the_integration_is_disabled() {
-        let _guard = TOGGLE_LOCK.lock().unwrap();
-        set_integration_enabled(false);
+        let _guard = hold_wsl_integration(false);
         seed_the_probe_caches();
 
         assert_eq!(installed_distros(), Vec::<String>::new());
         // The seeded entry survives, proving the disabled path neither read nor rewrote it.
         assert_eq!(DISTRO_CACHE.get(&()), Some(vec!["Ubuntu".to_string()]));
-
-        set_integration_enabled(true);
     }
 
     #[test]
     fn the_guest_probes_report_nothing_while_the_integration_is_disabled() {
-        let _guard = TOGGLE_LOCK.lock().unwrap();
-        set_integration_enabled(false);
+        let _guard = hold_wsl_integration(false);
         seed_the_probe_caches();
 
         assert_eq!(resolve_cli_in_distro("Ubuntu", "claude", false), None);
@@ -1348,7 +1373,5 @@ mod tests {
         // The seeded entries survive: the disabled path neither read nor rewrote them.
         assert_eq!(CLI_CACHE.len(), 1);
         assert_eq!(HOME_CACHE.len(), 1);
-
-        set_integration_enabled(true);
     }
 }

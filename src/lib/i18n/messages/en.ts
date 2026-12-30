@@ -1825,6 +1825,14 @@ export const en = {
     'Claude sessions opened outside Onetho can use its orchestration. Turn it on per project in Edit project → Agents; it covers the whole Git repository.',
   'whatsNew.fork.v010.note50':
     'Messages waiting for a worker are no longer lost when Onetho closes. Restart takes them to the new worker, and a worker that fails reports them.',
+  'whatsNew.fork.v010.note51':
+    'Updating from inside Onetho installs the new version. From 0.1.0-rc09 or earlier, install this version by hand once.',
+  'whatsNew.fork.v010.note52':
+    'The installed programs are called onetho and onetho-orchestrator-mcp. Claude sessions connected from outside Onetho keep working.',
+  'whatsNew.fork.v010.note53':
+    'A session can no longer change or cancel the workers of another open session, and Restart never gives a worker more access than it had.',
+  'whatsNew.fork.v010.note54':
+    'Edit project has clear tabs, asks before starting a merge, and says what is lost before deleting a worktree.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',
@@ -2875,6 +2883,7 @@ export const en = {
   'orchestrator.dayTokensTitle': 'Workers have used {spent} of {limit} tokens today',
   'orchestrator.outcomeTimeout': 'Stopped at the time limit',
   'orchestrator.outcomeTokenLimit': 'Stopped at the token limit',
+  'orchestrator.outcomeUsageLimit': 'No quota left',
   'orchestrator.costTitle': 'Session cost reported by this worker',
   'orchestrator.noPrice': 'no price',
   'orchestrator.agentSpendTitle': '{agent}: {cost} · {tokens} tokens in this planner session',
@@ -3073,6 +3082,8 @@ export const en = {
   'orchestrator.menuRemove': 'Remove',
   'orchestrator.menuClearFinishedSubagents': 'Clear finished subagents',
   'orchestrator.restartFailed': 'Could not restart the worker',
+  'orchestrator.restartGainedWrite':
+    'Role {role} can now write, and this work was read-only. Restore the role, or ask the planner for new work.',
   'orchestrator.inspectorClose': 'Close',
   'orchestrator.shellCwd': 'in {path}',
   'orchestrator.noPlannerForShortcuts':
@@ -3269,6 +3280,8 @@ export const en = {
   'update.installing': 'Downloading… {percent}%',
   'update.later': 'Later',
   'update.error': 'Update failed: {error}',
+  'update.installerNotStarted':
+    'The installer did not start. The terminals and agents were already closed, so close Onetho and open it again.',
   'update.checkFailedTitle': 'Could not check for updates',
   'update.checkFailedBody':
     'Alethe could not reach the update service. Check your connection and try again.',
@@ -3649,6 +3662,15 @@ export const en = {
   'multiAgent.cleaningOrphans': 'Cleaning up…',
   'multiAgent.orphanCleanupTitle': 'Orphaned worktree cleanup',
   'multiAgent.removeEnvConfirm': 'Delete the environment of agent “{agentId}”?',
+  'multiAgent.removeEnvClean': 'This folder has no uncommitted changes.',
+  'multiAgent.removeEnvDirty': 'Uncommitted changes in {count} file(s) will be lost.',
+  'multiAgent.removeEnvStatusUnknown':
+    'Could not read whether this folder has uncommitted changes. If it does, they will be lost.',
+  'multiAgent.removeEnvOpenTerminal': 'An Onetho terminal is open in this folder.',
+  'multiAgent.removeEnvWorkerBusyTitle': 'Could not delete the agent environment',
+  'multiAgent.removeEnvWorkerBusy': 'Worker {worker} is still using this folder.',
+  'multiAgent.removeEnvWorkerUnknown':
+    'Could not check whether an orchestration worker is using this folder.',
   'multiAgent.removeEnvFailed': 'Could not delete the agent environment',
   'multiAgent.createEnvFailed': 'Could not create the agent environment',
   'imageInput.previewTitle': 'Photo/icon preview',
@@ -3696,6 +3718,9 @@ export const en = {
   'merge.analyze': 'Analyze',
   'merge.analyzing': 'Analyzing…',
   'merge.start': 'Start merge',
+  'merge.startConfirm': 'Merge {source} into {target}?',
+  'merge.startConfirmNoValidation':
+    'Merge {source} into {target}? This project has no saved validation commands, so nothing will be tested.',
   'merge.finalize': 'Finalize merge',
   'merge.finalizing': 'Finalizing…',
   'merge.abort': 'Abort',

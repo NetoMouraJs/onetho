@@ -38,6 +38,7 @@ export function formatJobTokens(
 export function outcomeLabel(outcome: string, t: TFunction): string {
   if (outcome === 'timeout') return t('orchestrator.outcomeTimeout')
   if (outcome === 'token_limit') return t('orchestrator.outcomeTokenLimit')
+  if (outcome === 'usage_limit') return t('orchestrator.outcomeUsageLimit')
   return outcome
 }
 
@@ -47,6 +48,17 @@ export function statusTitle(status: OrchestratorJob['status'], t: TFunction): st
   if (status === 'interrupted' || status === 'attached') return t('orchestrator.interruptedTitle')
   if (status === 'blocked') return t('orchestrator.blockedTitle')
   return undefined
+}
+
+const RESTART_GAINED_WRITE = 'restart_gained_write:'
+
+/** Why a Restart was refused, in the user's language when the core sends a code. */
+export function restartFailureBody(error: unknown, t: TFunction): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (!message.startsWith(RESTART_GAINED_WRITE)) return message
+  return t('orchestrator.restartGainedWrite', {
+    role: message.slice(RESTART_GAINED_WRITE.length),
+  })
 }
 
 export function playbookChip(
