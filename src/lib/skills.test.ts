@@ -1,20 +1,24 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   countSkills,
   groupSkillsByName,
   hasBundledUpdate,
+  hasRetiredSkill,
   installedBundledAgents,
   matchesSkillQuery,
   pendingBundledAgents,
   splitBundledReport,
 } from './skills'
-import type {
-  BundledSkill,
-  BundledSkillState,
-  SkillAgentSnapshot,
-  SkillSummary,
+import {
+  type BundledSkill,
+  type BundledSkillState,
+  type SkillAgentSnapshot,
+  skillsCatalog,
+  type SkillSummary,
 } from './tauri/skills'
+
+vi.mock('./tauri/skills', () => ({ skillsCatalog: vi.fn() }))
 
 function skill(agent: string, name: string, overrides: Partial<SkillSummary> = {}): SkillSummary {
   return {
@@ -117,6 +121,8 @@ function bundled(states: Record<string, BundledSkillState>): BundledSkill {
     version: 1,
     repository: 'https://github.com/Kc1t/alethe-orchestrate-skill',
     body: '',
+    retired: false,
+    accountOnly: false,
     agents: Object.entries(states).map(([agent, state]) => ({
       agent,
       state,
@@ -164,5 +170,27 @@ describe('bundled skills', () => {
     const { done, failed } = splitBundledReport(report, (entry) => entry.state === 'installed')
     expect(done.map((entry) => entry.agent)).toEqual(['claude'])
     expect(failed.map((entry) => entry.agent)).toEqual(['codex'])
+  })
+})
+
+describe('hasRetiredSkill', () => {
+  it('looks in the account and once in each project folder', async () => {
+    const catalog = vi.mocked(skillsCatalog)
+    catalog.mockReset().mockResolvedValue([bundled({ claude: 'available' })])
+
+    expect(await hasRetiredSkill(['C:/one', 'C:/one', ''])).toBe(false)
+    expect(catalog.mock.calls).toEqual([[undefined], ['C:/one']])
+  })
+
+  it('finds a copy that lives in one project, even when another folder cannot be read', async () => {
+    vi.mocked(skillsCatalog)
+      .mockReset()
+      .mockImplementation(async (path) => {
+        if (path === 'C:/gone') throw new Error('invalid_project')
+        return path === 'C:/one' ? [{ ...bundled({ claude: 'installed' }), retired: true }] : []
+      })
+
+    expect(await hasRetiredSkill(['C:/gone', 'C:/one'])).toBe(true)
+    expect(await hasRetiredSkill(['C:/gone'])).toBe(false)
   })
 })

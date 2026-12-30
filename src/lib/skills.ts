@@ -1,8 +1,9 @@
-import type {
-  BundledSkill,
-  BundledSkillAgent,
-  SkillAgentSnapshot,
-  SkillSummary,
+import {
+  type BundledSkill,
+  type BundledSkillAgent,
+  type SkillAgentSnapshot,
+  skillsCatalog,
+  type SkillSummary,
 } from './tauri/skills'
 
 export const SHARED_SKILL_AGENT = 'shared'
@@ -75,6 +76,13 @@ export function installedBundledAgents(skill: BundledSkill): string[] {
   return skill.agents
     .filter((entry) => entry.state === 'installed' || entry.state === 'update')
     .map((entry) => entry.agent)
+}
+
+/** Whether a skill Onetho no longer offers is still installed, for the account or in a project. */
+export async function hasRetiredSkill(projectPaths: string[]): Promise<boolean> {
+  const scopes = [undefined, ...new Set(projectPaths.filter((path) => path.trim() !== ''))]
+  const catalogs = await Promise.all(scopes.map((path) => skillsCatalog(path).catch(() => [])))
+  return catalogs.some((catalog) => catalog.some((skill) => skill.retired))
 }
 
 /** Splits an install or remove report into the agents it reached and the ones that failed. */

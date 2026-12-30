@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { hasRetiredSkill } from '../../../lib/skills'
 import { orchestratorCodexModels } from '../../../lib/tauri/orchestrator'
 import {
   DEFAULT_ROUTER9_PREFERENCES,
@@ -29,6 +30,17 @@ vi.mock('../../../lib/tauri/agents', () => ({
   ),
 }))
 
+vi.mock('../../../lib/tauri/mcp', () => ({
+  mcpExternalBridgeStatus: vi.fn(async () => ({
+    status: 'disabled',
+    projects: [],
+    otherProjects: [],
+  })),
+  mcpSetExternalBridge: vi.fn(),
+}))
+
+vi.mock('../../../lib/skills', () => ({ hasRetiredSkill: vi.fn(async () => false) }))
+
 const reviewer: OrchestrationRole = {
   name: 'reviewer',
   agent: 'codex',
@@ -55,8 +67,23 @@ beforeEach(() => withRoles([]))
 
 // The Orchestration category of Preferences (#254).
 describe('OrchestrationPage', { timeout: 20_000 }, () => {
-  it('saves the bundled skill backend, strategy, and provider switching policy', () => {
+  it('hides the local skill choices when no retired skill is installed', async () => {
+    useProjectsStore.setState({
+      projects: [
+        { id: 'p1', name: 'One', groupId: null, defaultCwd: 'C:/one', terminals: [] },
+      ] as never,
+    })
     render(<OrchestrationPage />)
+    await act(async () => {})
+
+    expect(hasRetiredSkill).toHaveBeenCalledWith(['C:/one'])
+    expect(screen.queryByRole('button', { name: 'Preferred backend' })).toBeNull()
+  })
+
+  it('saves the bundled skill backend, strategy, and provider switching policy', async () => {
+    vi.mocked(hasRetiredSkill).mockResolvedValueOnce(true)
+    render(<OrchestrationPage />)
+    await screen.findByRole('button', { name: 'Preferred backend' })
 
     choose('Preferred backend', 'Local skill only')
     choose('Default strategy', 'Economy')
@@ -73,8 +100,10 @@ describe('OrchestrationPage', { timeout: 20_000 }, () => {
     })
   })
 
-  it('previews the selected strategy and shows 9router only for the default route', () => {
+  it('previews the selected strategy and shows 9router only for the default route', async () => {
+    vi.mocked(hasRetiredSkill).mockResolvedValueOnce(true)
     render(<OrchestrationPage />)
+    await screen.findByRole('button', { name: 'Default strategy' })
 
     choose('Default strategy', 'Quality')
     expect(screen.getByRole('region', { name: 'Strategy architecture' })).toBeTruthy()

@@ -22,8 +22,15 @@ struct BundledSkill {
     /// Earlier names; installing removes an Alethe-managed copy under any of them.
     legacy_names: &'static [&'static str],
     agents: &'static [&'static str],
+    /// No longer offered: the copies already installed keep working and can only be removed.
+    retired: bool,
+    /// Installs for the user even from a project, so it never adds files to a repository.
+    account_only: bool,
     files: &'static [BundledSkillFile],
 }
+
+/// The folder that holds a skill of an agent.
+type SkillRoot<'a> = &'a dyn Fn(&BundledSkill, &str) -> Option<PathBuf>;
 
 struct BundledSkillFile {
     path: &'static str,
@@ -40,13 +47,16 @@ impl BundledSkill {
     }
 }
 
-/// Official skills; `npm run skill:sync` rewrites the version and the file list.
-const BUNDLED_SKILLS: [BundledSkill; 1] = [BundledSkill {
+/// `npm run skill:sync` rewrites the version and the file list. Its files stay in the app because
+/// they also hold the playbooks and prices it reads.
+const ALETHE_SKILL: BundledSkill = BundledSkill {
     name: "alethe",
     version: 21,
     repository: "https://github.com/Kc1t/alethe-orchestrate-skill",
     legacy_names: &["alethe-orchestrate"],
     agents: &["claude", "codex"],
+    retired: true,
+    account_only: false,
     files: &[
         // skill:sync files begin
         BundledSkillFile {
@@ -137,7 +147,24 @@ const BUNDLED_SKILLS: [BundledSkill; 1] = [BundledSkill {
         },
         // skill:sync files end
     ],
-}];
+};
+
+const ONETHO_SKILL: BundledSkill = BundledSkill {
+    name: "onetho",
+    version: 1,
+    repository: "https://github.com/NetoMouraJs/onetho/tree/main/src-tauri/assets/skills/onetho",
+    legacy_names: &[],
+    agents: &["claude"],
+    retired: false,
+    account_only: true,
+    files: &[BundledSkillFile {
+        path: SKILL_FILE,
+        content: include_str!("../assets/skills/onetho/SKILL.md"),
+    }],
+};
+
+/// Official skills.
+const BUNDLED_SKILLS: [BundledSkill; 2] = [ALETHE_SKILL, ONETHO_SKILL];
 
 /// `shared` is the cross-agent store the other roots link into, not an agent of its own.
 const ROOTS: [(&str, &[&str]); 5] = [
@@ -182,6 +209,8 @@ pub struct BundledSkillEntry {
     pub version: u32,
     pub repository: String,
     pub body: String,
+    pub retired: bool,
+    pub account_only: bool,
     pub agents: Vec<BundledSkillAgent>,
 }
 
@@ -270,14 +299,20 @@ fn project_dir(raw: &str) -> Result<PathBuf, String> {
 /// Runs `run` against the global skill folders, or against a project's when one is given.
 fn with_roots<T>(
     project: Option<String>,
-    run: impl FnOnce(&dyn Fn(&str) -> Option<PathBuf>) -> Result<T, String>,
+    run: impl FnOnce(SkillRoot) -> Result<T, String>,
 ) -> Result<T, String> {
     match project.filter(|raw| !raw.trim().is_empty()) {
         Some(raw) => {
             let project = project_dir(&raw)?;
-            run(&|agent: &str| project_root_for(&project, agent))
+            run(&|skill: &BundledSkill, agent: &str| {
+                if skill.account_only {
+                    root_for(agent)
+                } else {
+                    project_root_for(&project, agent)
+                }
+            })
         }
-        None => run(&root_for),
+        None => run(&|_: &BundledSkill, agent: &str| root_for(agent)),
     }
 }
 
@@ -761,12 +796,31 @@ fn bundled_state(dir: &Path, version: u32) -> &'static str {
     }
 }
 
-fn bundled_agent(
-    skill: &BundledSkill,
-    agent: &str,
-    root_of: &dyn Fn(&str) -> Option<PathBuf>,
-) -> BundledSkillAgent {
-    let dir = root_of(agent).map(|root| root.join(skill.name));
+/// The copy Alethe installed for a retired skill, under its current name or an earlier one.
+fn retired_copy(skill: &BundledSkill, root: &Path) -> Option<PathBuf> {
+    std::iter::once(&skill.name)
+        .chain(skill.legacy_names)
+        .map(|name| root.join(name))
+        .find(|dir| !is_link(dir) && sidecar_version(dir).is_some())
+}
+
+fn bundled_agent(skill: &BundledSkill, agent: &str, root_of: SkillRoot) -> BundledSkillAgent {
+    let root = root_of(skill, agent);
+    if skill.retired {
+        let copy = root.as_deref().and_then(|root| retired_copy(skill, root));
+        return BundledSkillAgent {
+            agent: agent.to_string(),
+            state: if copy.is_some() {
+                "installed"
+            } else {
+                "available"
+            }
+            .to_string(),
+            path: copy.as_deref().map(display_path),
+            error: None,
+        };
+    }
+    let dir = root.map(|root| root.join(skill.name));
     BundledSkillAgent {
         agent: agent.to_string(),
         state: dir
@@ -779,12 +833,24 @@ fn bundled_agent(
     }
 }
 
-fn catalog_inner(root_of: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<BundledSkillEntry> {
+/// A retired skill is listed only for the agents that still have it, so it can be removed.
+fn catalog_inner(root_of: SkillRoot) -> Vec<BundledSkillEntry> {
     BUNDLED_SKILLS
         .iter()
-        .map(|skill| {
+        .filter_map(|skill| {
+            let mut agents: Vec<BundledSkillAgent> = skill
+                .agents
+                .iter()
+                .map(|agent| bundled_agent(skill, agent, root_of))
+                .collect();
+            if skill.retired {
+                agents.retain(|agent| agent.state == "installed");
+                if agents.is_empty() {
+                    return None;
+                }
+            }
             let (front, body) = split_frontmatter(skill.entrypoint());
-            BundledSkillEntry {
+            Some(BundledSkillEntry {
                 name: skill.name.to_string(),
                 description: parse_frontmatter(&front)
                     .get("description")
@@ -793,12 +859,10 @@ fn catalog_inner(root_of: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<BundledSkillE
                 version: skill.version,
                 repository: skill.repository.to_string(),
                 body,
-                agents: skill
-                    .agents
-                    .iter()
-                    .map(|agent| bundled_agent(skill, agent, root_of))
-                    .collect(),
-            }
+                retired: skill.retired,
+                account_only: skill.account_only,
+                agents,
+            })
         })
         .collect()
 }
@@ -855,16 +919,27 @@ fn install_into(skill: &BundledSkill, dir: &Path) -> Result<(), String> {
     )
 }
 
-/// Conflicts, newer copies and per-agent failures are reported on that agent, not as an error.
 fn install_bundled_inner(
     name: &str,
     agents: &[String],
-    root_of: &dyn Fn(&str) -> Option<PathBuf>,
+    root_of: SkillRoot,
 ) -> Result<Vec<BundledSkillAgent>, String> {
     let skill = find_bundled(name, agents)?;
+    if skill.retired {
+        return Err("retired".to_string());
+    }
+    Ok(install_skill(skill, agents, root_of))
+}
+
+/// Conflicts, newer copies and per-agent failures are reported on that agent, not as an error.
+fn install_skill(
+    skill: &BundledSkill,
+    agents: &[String],
+    root_of: SkillRoot,
+) -> Vec<BundledSkillAgent> {
     let mut out = Vec::new();
     for agent in agents {
-        let result = root_of(agent)
+        let result = root_of(skill, agent)
             .ok_or_else(|| "unknown_agent".to_string())
             .and_then(|root| {
                 let dir = root.join(skill.name);
@@ -882,26 +957,41 @@ fn install_bundled_inner(
         entry.error = result.err();
         out.push(entry);
     }
-    Ok(out)
+    out
 }
 
 /// A folder the user made is left untouched and reported as a conflict.
 fn remove_bundled_inner(
     name: &str,
     agents: &[String],
-    root_of: &dyn Fn(&str) -> Option<PathBuf>,
+    root_of: SkillRoot,
 ) -> Result<Vec<BundledSkillAgent>, String> {
     let skill = find_bundled(name, agents)?;
+    Ok(remove_skill(skill, agents, root_of))
+}
+
+fn remove_skill(
+    skill: &BundledSkill,
+    agents: &[String],
+    root_of: SkillRoot,
+) -> Vec<BundledSkillAgent> {
     let mut out = Vec::new();
     for agent in agents {
-        let result = root_of(agent)
+        let result = root_of(skill, agent)
             .ok_or_else(|| "unknown_agent".to_string())
-            .and_then(|root| remove_managed(&root.join(skill.name)));
+            .and_then(|root| {
+                if skill.retired {
+                    for legacy in skill.legacy_names {
+                        remove_managed(&root.join(legacy))?;
+                    }
+                }
+                remove_managed(&root.join(skill.name))
+            });
         let mut entry = bundled_agent(skill, agent, root_of);
         entry.error = result.err();
         out.push(entry);
     }
-    Ok(out)
+    out
 }
 
 #[tauri::command]
@@ -1054,6 +1144,38 @@ mod tests {
         home
     }
 
+    /// Exercises the file handling with a skill that is offered for both agents.
+    static SAMPLE: BundledSkill = BundledSkill {
+        name: "sample",
+        version: 3,
+        repository: "https://example.com/sample",
+        legacy_names: &["sample-old"],
+        agents: &["claude", "codex"],
+        retired: false,
+        account_only: false,
+        files: &[
+            BundledSkillFile {
+                path: SKILL_FILE,
+                content: "---\nname: sample\ndescription: A sample.\n---\n\nBody\n",
+            },
+            BundledSkillFile {
+                path: "references/guide.md",
+                content: "Guide\n",
+            },
+        ],
+    };
+
+    fn sample_states(root_of: SkillRoot) -> [String; 2] {
+        ["claude", "codex"].map(|agent| bundled_agent(&SAMPLE, agent, root_of).state)
+    }
+
+    fn official(name: &str) -> &'static BundledSkill {
+        BUNDLED_SKILLS
+            .iter()
+            .find(|skill| skill.name == name)
+            .unwrap()
+    }
+
     fn both() -> Vec<String> {
         vec!["claude".to_string(), "codex".to_string()]
     }
@@ -1091,15 +1213,12 @@ mod tests {
     #[test]
     fn a_bundled_skill_installs_for_each_agent_and_reinstalls_cleanly() {
         let home = temp_home("install");
-        let root_of = |agent: &str| Some(home.join(agent));
-        let skill = &BUNDLED_SKILLS[0];
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let skill = &SAMPLE;
 
-        assert_eq!(
-            states(&catalog_inner(&root_of)[0].agents),
-            ["available", "available"]
-        );
+        assert_eq!(sample_states(&root_of), ["available", "available"]);
 
-        let report = install_bundled_inner(skill.name, &both(), &root_of).unwrap();
+        let report = install_skill(skill, &both(), &root_of);
         assert_eq!(states(&report), ["installed", "installed"]);
         for agent in ["claude", "codex"] {
             let dir = home.join(agent).join(skill.name);
@@ -1116,7 +1235,7 @@ mod tests {
             assert!(!summary.bundled);
         }
 
-        let again = install_bundled_inner(skill.name, &both(), &root_of).unwrap();
+        let again = install_skill(skill, &both(), &root_of);
         assert_eq!(states(&again), ["installed", "installed"]);
         fs::remove_dir_all(home).unwrap();
     }
@@ -1124,8 +1243,8 @@ mod tests {
     #[test]
     fn an_older_install_updates_and_a_newer_one_is_left_alone() {
         let home = temp_home("versions");
-        let root_of = |agent: &str| Some(home.join(agent));
-        let skill = &BUNDLED_SKILLS[0];
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let skill = &SAMPLE;
 
         let old = home.join("claude").join(skill.name);
         fs::create_dir_all(old.join("references")).unwrap();
@@ -1143,11 +1262,8 @@ mod tests {
         fs::write(future.join(SKILL_FILE), "future body").unwrap();
         fs::write(future.join(ALETHE_SIDECAR), r#"{"version":999}"#).unwrap();
 
-        assert_eq!(
-            states(&catalog_inner(&root_of)[0].agents),
-            ["update", "installed"]
-        );
-        install_bundled_inner(skill.name, &both(), &root_of).unwrap();
+        assert_eq!(sample_states(&root_of), ["update", "installed"]);
+        install_skill(skill, &both(), &root_of);
 
         assert_eq!(
             fs::read_to_string(old.join(SKILL_FILE)).unwrap(),
@@ -1168,14 +1284,14 @@ mod tests {
     #[test]
     fn a_legacy_single_file_install_upgrades_to_the_full_package() {
         let home = temp_home("legacy-package");
-        let root_of = |agent: &str| Some(home.join(agent));
-        let skill = &BUNDLED_SKILLS[0];
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let skill = &SAMPLE;
         let installed = home.join("codex").join(skill.name);
         fs::create_dir_all(&installed).unwrap();
         fs::write(installed.join(SKILL_FILE), "version two").unwrap();
         fs::write(installed.join(ALETHE_SIDECAR), r#"{"version":2}"#).unwrap();
 
-        let report = install_bundled_inner(skill.name, &["codex".to_string()], &root_of).unwrap();
+        let report = install_skill(skill, &["codex".to_string()], &root_of);
 
         assert_eq!(states(&report), ["installed"]);
         for file in skill.files {
@@ -1191,14 +1307,14 @@ mod tests {
     #[test]
     fn a_skill_alethe_did_not_create_is_never_overwritten() {
         let home = temp_home("conflict");
-        let root_of = |agent: &str| Some(home.join(agent));
-        let skill = &BUNDLED_SKILLS[0];
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let skill = &SAMPLE;
 
         let theirs = home.join("claude").join(skill.name);
         fs::create_dir_all(&theirs).unwrap();
         fs::write(theirs.join(SKILL_FILE), "user skill").unwrap();
 
-        let report = install_bundled_inner(skill.name, &both(), &root_of).unwrap();
+        let report = install_skill(skill, &both(), &root_of);
         assert_eq!(states(&report), ["conflict", "installed"]);
         assert_eq!(
             fs::read_to_string(theirs.join(SKILL_FILE)).unwrap(),
@@ -1214,15 +1330,15 @@ mod tests {
 
         let home = temp_home("nested-link");
         let outside = temp_home("nested-link-outside");
-        let root_of = |agent: &str| Some(home.join(agent));
-        let skill = &BUNDLED_SKILLS[0];
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let skill = &SAMPLE;
         let installed = home.join("claude").join(skill.name);
         fs::create_dir_all(&installed).unwrap();
         fs::write(installed.join(SKILL_FILE), "old body").unwrap();
         fs::write(installed.join(ALETHE_SIDECAR), r#"{"version":0}"#).unwrap();
         symlink(&outside, installed.join("references")).unwrap();
 
-        let report = install_bundled_inner(skill.name, &["claude".to_string()], &root_of).unwrap();
+        let report = install_skill(skill, &["claude".to_string()], &root_of);
         let error = report[0]
             .error
             .clone()
@@ -1241,14 +1357,13 @@ mod tests {
     #[test]
     fn installing_rejects_unknown_skills_and_agents() {
         let home = temp_home("reject");
-        let root_of = |agent: &str| Some(home.join(agent));
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
         assert_eq!(
             install_bundled_inner("nope", &both(), &root_of).unwrap_err(),
             "not_found"
         );
         assert_eq!(
-            install_bundled_inner(BUNDLED_SKILLS[0].name, &["opencode".to_string()], &root_of)
-                .unwrap_err(),
+            install_bundled_inner("onetho", &["opencode".to_string()], &root_of).unwrap_err(),
             "unknown_agent:opencode"
         );
         assert!(fs::read_dir(&home).unwrap().next().is_none());
@@ -1258,8 +1373,8 @@ mod tests {
     #[test]
     fn installing_replaces_an_alethe_copy_under_an_earlier_name() {
         let home = temp_home("legacy-name");
-        let root_of = |agent: &str| Some(home.join(agent));
-        let skill = &BUNDLED_SKILLS[0];
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let skill = &SAMPLE;
         let legacy = home.join("claude").join(skill.legacy_names[0]);
         fs::create_dir_all(legacy.join("references")).unwrap();
         fs::write(legacy.join(SKILL_FILE), "old").unwrap();
@@ -1273,7 +1388,7 @@ mod tests {
         fs::create_dir_all(&theirs).unwrap();
         fs::write(theirs.join(SKILL_FILE), "user copy").unwrap();
 
-        let report = install_bundled_inner(skill.name, &both(), &root_of).unwrap();
+        let report = install_skill(skill, &both(), &root_of);
 
         assert_eq!(states(&report), ["installed", "installed"]);
         assert!(report.iter().all(|agent| agent.error.is_none()));
@@ -1286,13 +1401,127 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_skill_is_neither_offered_nor_installed() {
+        let home = temp_home("retired");
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+
+        let catalog = catalog_inner(&root_of);
+        let names: Vec<&str> = catalog.iter().map(|skill| skill.name.as_str()).collect();
+        assert_eq!(names, ["onetho"]);
+        assert_eq!(
+            install_bundled_inner("alethe", &both(), &root_of).unwrap_err(),
+            "retired"
+        );
+        assert!(fs::read_dir(&home).unwrap().next().is_none());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn an_installed_retired_skill_can_only_be_removed() {
+        let home = temp_home("retired-installed");
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        // One outdated copy, and one still under the earlier name.
+        for (agent, name) in [("claude", "alethe"), ("codex", "alethe-orchestrate")] {
+            let dir = home.join(agent).join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(SKILL_FILE), "old").unwrap();
+            fs::write(
+                dir.join(ALETHE_SIDECAR),
+                r#"{"version":2,"files":["SKILL.md"]}"#,
+            )
+            .unwrap();
+        }
+        fs::write(home.join("claude/alethe/notes.md"), "mine").unwrap();
+
+        let catalog = catalog_inner(&root_of);
+        let listed = catalog.iter().find(|skill| skill.name == "alethe").unwrap();
+        assert!(listed.retired);
+        assert_eq!(states(&listed.agents), ["installed", "installed"]);
+        assert!(listed.agents[1]
+            .path
+            .as_deref()
+            .unwrap()
+            .ends_with("alethe-orchestrate"));
+
+        let removed = remove_bundled_inner("alethe", &both(), &root_of).unwrap();
+
+        assert_eq!(states(&removed), ["available", "available"]);
+        assert!(removed.iter().all(|agent| agent.error.is_none()));
+        assert_eq!(
+            fs::read_to_string(home.join("claude/alethe/notes.md")).unwrap(),
+            "mine"
+        );
+        assert!(!home.join("codex/alethe-orchestrate").exists());
+        assert!(catalog_inner(&root_of)
+            .iter()
+            .all(|skill| skill.name != "alethe"));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_retired_skill_lists_only_the_agents_that_have_it() {
+        let home = temp_home("retired-one-agent");
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let dir = home.join("claude").join("alethe");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(ALETHE_SIDECAR), r#"{"version":21}"#).unwrap();
+        let theirs = home.join("codex").join("alethe");
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join(SKILL_FILE), "user skill").unwrap();
+
+        let catalog = catalog_inner(&root_of);
+        let listed = catalog.iter().find(|skill| skill.name == "alethe").unwrap();
+
+        assert_eq!(listed.agents.len(), 1);
+        assert_eq!(listed.agents[0].agent, "claude");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_onetho_skill_installs_only_for_claude() {
+        let home = temp_home("onetho");
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+
+        assert_eq!(
+            install_bundled_inner("onetho", &both(), &root_of).unwrap_err(),
+            "unknown_agent:codex"
+        );
+        let report = install_bundled_inner("onetho", &["claude".to_string()], &root_of).unwrap();
+
+        assert_eq!(states(&report), ["installed"]);
+        assert_eq!(
+            fs::read_to_string(home.join("claude/onetho").join(SKILL_FILE)).unwrap(),
+            official("onetho").entrypoint()
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    /// Reads the folders only: the account's own skills must not change in a test.
+    #[test]
+    fn an_account_skill_never_goes_into_a_project() {
+        let project = temp_home("account-only");
+        let raw = project.to_string_lossy().to_string();
+
+        with_roots(Some(raw), |roots| {
+            assert_eq!(roots(official("onetho"), "claude"), root_for("claude"));
+            assert_eq!(
+                roots(&SAMPLE, "claude"),
+                Some(project.join(".claude").join("skills"))
+            );
+            Ok(())
+        })
+        .unwrap();
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
     fn a_project_install_goes_where_each_agent_reads_repository_skills() {
         let project = temp_home("project");
-        let skill = &BUNDLED_SKILLS[0];
+        let skill = &SAMPLE;
         let raw = project.to_string_lossy().to_string();
 
         let report = with_roots(Some(raw.clone()), |roots| {
-            install_bundled_inner(skill.name, &both(), roots)
+            Ok(install_skill(skill, &both(), roots))
         })
         .unwrap();
 
@@ -1306,10 +1535,8 @@ mod tests {
         assert_eq!(sidecar_version(&codex), Some(skill.version));
         fs::write(codex.join("notes.md"), "mine").unwrap();
 
-        let removed = with_roots(Some(raw), |roots| {
-            remove_bundled_inner(skill.name, &both(), roots)
-        })
-        .unwrap();
+        let removed =
+            with_roots(Some(raw), |roots| Ok(remove_skill(skill, &both(), roots))).unwrap();
         assert_eq!(states(&removed), ["available", "conflict"]);
         assert!(!claude.exists());
         assert_eq!(fs::read_to_string(codex.join("notes.md")).unwrap(), "mine");
@@ -1327,14 +1554,11 @@ mod tests {
     #[test]
     fn an_empty_folder_left_by_a_failed_install_is_available() {
         let home = temp_home("empty");
-        let root_of = |agent: &str| Some(home.join(agent));
-        let skill = &BUNDLED_SKILLS[0];
+        let root_of = |_: &BundledSkill, agent: &str| Some(home.join(agent));
+        let skill = &SAMPLE;
         fs::create_dir_all(home.join("claude").join(skill.name)).unwrap();
-        assert_eq!(
-            states(&catalog_inner(&root_of)[0].agents),
-            ["available", "available"]
-        );
-        let report = install_bundled_inner(skill.name, &["claude".to_string()], &root_of).unwrap();
+        assert_eq!(sample_states(&root_of), ["available", "available"]);
+        let report = install_skill(skill, &["claude".to_string()], &root_of);
         assert_eq!(states(&report), ["installed"]);
         fs::remove_dir_all(home).unwrap();
     }

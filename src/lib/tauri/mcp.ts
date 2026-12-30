@@ -40,16 +40,13 @@ export async function mcpCapabilities(): Promise<McpCapability[]> {
   return invoke<McpCapability[]>('mcp_capabilities')
 }
 
-export function mcpExternalBridgeStatus(repo: string): Promise<ExternalBridgeState> {
-  return invoke('mcp_external_bridge_status', { repo })
+export function mcpExternalBridgeStatus(): Promise<ExternalBridgeState> {
+  return invoke('mcp_external_bridge_status')
 }
 
-export function mcpSetExternalBridge(
-  repo: string,
-  enabled: boolean,
-  expectedRoot: string,
-): Promise<ExternalBridgeState> {
-  return invoke('mcp_set_external_bridge', { repo, enabled, expectedRoot })
+/** Both ways take this installation's project entries away; off means off everywhere. */
+export function mcpSetExternalBridge(enabled: boolean): Promise<ExternalBridgeState> {
+  return invoke('mcp_set_external_bridge', { enabled })
 }
 
 export type McpEnvInput = {

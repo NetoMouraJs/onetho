@@ -138,6 +138,17 @@ describe('inspectAgainstScan', () => {
     expect(countPending(inspection)).toBe(2)
   })
 
+  it('does not bring back a skill the app no longer offers', () => {
+    const inspection = inspectAgainstScan(
+      { ...manifest, mcpServers: [] },
+      [],
+      [skillSnapshot(['present'])],
+      new Set([bundledKey('claude', 'onetho')]),
+    )
+    expect(inspection.skills[0].status).toBe('unavailable')
+    expect(countPending(inspection)).toBe(0)
+  })
+
   it('asks only for literal values, not passthrough ones', () => {
     const inspection = inspectAgainstScan(manifest, [], null, new Set())
     expect(inspection.mcp[0].secretFields.map((f) => f.id)).toEqual([
