@@ -19,11 +19,13 @@ import {
   jobsForTerminal,
   jobsWithoutProject,
   listableJobs,
+  setWorkersButtonVisible,
   sortWorkers,
   terminalPlannerIds,
   WORKERS_LIST_GAP,
   WORKERS_LIST_MARGIN,
   WORKERS_LIST_MAX_WIDTH,
+  WORKERS_LIST_SHORTCUT,
   WORKERS_LIST_Z_INDEX,
   workersButtonState,
   type WorkersView,
@@ -79,13 +81,46 @@ export function WorkersButton({ projectId, terminal, preview = false }: WorkersB
   const [messageFailure, setMessageFailure] = useState<Record<string, string>>({})
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const openFromKeyboard = useRef(false)
+  const seenWorkersListRequest = useRef<number | null>(null)
   const hidden = state.kind === 'hidden' || !project
+  const openView = state.kind === 'hidden' ? 'terminal' : state.openView
+  const workersListRequest = useUiStore((s) => s.workersListRequest)
+  const consumeWorkersListRequest = useUiStore((s) => s.consumeWorkersListRequest)
 
   useEffect(() => retainOrchestratorFeed(), [])
 
   useEffect(() => {
     if (hidden) setOpen(false)
   }, [hidden])
+
+  useEffect(() => {
+    const visible = !hidden && !terminal.disabled && !preview
+    setWorkersButtonVisible(terminal.id, visible)
+    return () => setWorkersButtonVisible(terminal.id, false)
+  }, [hidden, preview, terminal.disabled, terminal.id])
+
+  useEffect(() => {
+    if (seenWorkersListRequest.current === null) {
+      seenWorkersListRequest.current = workersListRequest?.ts ?? 0
+      if (workersListRequest?.terminalId === terminal.id) consumeWorkersListRequest()
+      return
+    }
+    if (!workersListRequest || workersListRequest.terminalId !== terminal.id) return
+    if (workersListRequest.ts === seenWorkersListRequest.current) return
+    seenWorkersListRequest.current = workersListRequest.ts
+    consumeWorkersListRequest()
+    if (hidden) return
+    if (open) {
+      openFromKeyboard.current = false
+      setOpen(false)
+      useUiStore.getState().requestPaneFocus(terminal.id)
+      return
+    }
+    openFromKeyboard.current = true
+    setView(openView)
+    setOpen(true)
+  }, [consumeWorkersListRequest, hidden, open, openView, terminal.id, workersListRequest])
 
   if (state.kind === 'hidden' || !project) return null
 
@@ -97,7 +132,8 @@ export function WorkersButton({ projectId, terminal, preview = false }: WorkersB
         : t('terminalWorkers.label')
 
   const openList = () => {
-    setView(state.openView)
+    openFromKeyboard.current = false
+    setView(openView)
     setOpen((value) => !value)
   }
 
@@ -109,7 +145,7 @@ export function WorkersButton({ projectId, terminal, preview = false }: WorkersB
         className={`${styles.trigger} ${state.waiting > 0 ? styles.waiting : ''} ${state.kind === 'project' ? styles.discreet : ''}`}
         data-waiting={state.waiting > 0 ? 'true' : undefined}
         aria-label={label}
-        title={label}
+        title={`${label} (${WORKERS_LIST_SHORTCUT})`}
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={openList}
@@ -161,6 +197,7 @@ export function WorkersButton({ projectId, terminal, preview = false }: WorkersB
           }}
           rootRef={rootRef}
           triggerRef={triggerRef}
+          focusFirst={openFromKeyboard.current}
           onClose={() => setOpen(false)}
         />
       ) : null}
@@ -190,6 +227,7 @@ function WorkersList({
   onMessageSent,
   rootRef,
   triggerRef,
+  focusFirst,
   onClose,
 }: {
   project: Project
@@ -213,6 +251,7 @@ function WorkersList({
   onMessageSent: (jobId: string) => void
   rootRef: RefObject<HTMLDivElement | null>
   triggerRef: RefObject<HTMLButtonElement | null>
+  focusFirst: boolean
   onClose: () => void
 }) {
   const t = useT()
@@ -243,15 +282,97 @@ function WorkersList({
 
   useEffect(() => suspendKeybindings(), [])
 
+  useLayoutEffect(() => {
+    if (!focusFirst) return
+    const popover = popoverRef.current
+    if (!popover) return
+    const first = popover.querySelector<HTMLElement>('[data-workers-item]')
+    const viewButton = popover.querySelector<HTMLElement>(
+      '[data-workers-view][aria-pressed="true"]',
+    )
+    ;(first ?? viewButton)?.focus()
+  }, [focusFirst])
+
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      if (document.querySelector('[role="menu"]')) return
-      event.preventDefault()
-      event.stopPropagation()
-      event.stopImmediatePropagation()
+    const closeToTerminal = () => {
       onClose()
       useUiStore.getState().requestPaneFocus(terminal.id)
+    }
+    const listItems = () => [
+      ...(popoverRef.current?.querySelectorAll<HTMLElement>('[data-workers-item]') ?? []),
+    ]
+    const focusables = () =>
+      [
+        ...(popoverRef.current?.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), textarea:not(:disabled), input:not(:disabled)',
+        ) ?? []),
+      ].filter((node) => node.tabIndex !== -1)
+    const onKeyDown = (event: KeyboardEvent) => {
+      const shortcut =
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        !event.altKey &&
+        (event.key === 'O' || event.key === 'o')
+      if (shortcut) {
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        if (!event.repeat) closeToTerminal()
+        return
+      }
+      // An open row menu takes the keys first.
+      if (document.querySelector('[role="menu"]')) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        closeToTerminal()
+        return
+      }
+      if (event.key === 'Tab') {
+        const items = focusables()
+        if (items.length === 0) return
+        const index = items.indexOf(document.activeElement as HTMLElement)
+        if (event.shiftKey && index <= 0) {
+          event.preventDefault()
+          items[items.length - 1]?.focus()
+          return
+        }
+        if (!event.shiftKey && (index === items.length - 1 || index === -1)) {
+          event.preventDefault()
+          items[0]?.focus()
+        }
+        return
+      }
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      const items = listItems()
+      if (items.length === 0) return
+      // A button inside a row counts as that row.
+      const current = items.findIndex((item) =>
+        (item.closest('article') ?? item).contains(document.activeElement),
+      )
+      const next =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? items.length - 1
+            : event.key === 'ArrowDown'
+              ? current < 0
+                ? 0
+                : Math.min(current + 1, items.length - 1)
+              : current < 0
+                ? 0
+                : Math.max(current - 1, 0)
+      event.preventDefault()
+      items[next]?.focus()
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
@@ -369,6 +490,7 @@ function WorkersList({
         <button
           type="button"
           className={styles.view}
+          data-workers-view=""
           aria-pressed={view === 'terminal'}
           onClick={() => onView('terminal')}
         >
@@ -597,21 +719,21 @@ function JobStack({
       />
     )
   }
-  return (
-    <>
-      {active.map(row)}
-      {finished.length > 0 ? (
-        <button
-          type="button"
-          className={styles.finishedToggle}
-          onClick={() => setShowFinished((value) => !value)}
-          aria-expanded={showFinished}
-        >
-          <ChevronRight size={11} />
-          {t('agentsPanel.finished', { count: finished.length })}
-        </button>
-      ) : null}
-      {finished.filter((job) => showFinished || job.id === expandedJobId).map(row)}
-    </>
-  )
+  return [
+    ...active.map(row),
+    finished.length > 0 ? (
+      <button
+        key="finished"
+        type="button"
+        className={styles.finishedToggle}
+        data-workers-item=""
+        onClick={() => setShowFinished((value) => !value)}
+        aria-expanded={showFinished}
+      >
+        <ChevronRight size={11} />
+        {t('agentsPanel.finished', { count: finished.length })}
+      </button>
+    ) : null,
+    ...finished.filter((job) => showFinished || job.id === expandedJobId).map(row),
+  ]
 }

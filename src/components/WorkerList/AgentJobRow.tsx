@@ -58,7 +58,11 @@ export function AgentJobRow({
   const live = LIVE_STATUSES.has(job.status)
   const liveSeconds = useLiveSeconds(TIMELESS_STATUSES.has(job.status) ? null : job.seconds, live)
   const elapsed = formatElapsed(liveSeconds)
-  const model = job.native ? t('agentsPanel.subagent') : job.model
+  const model = job.native
+    ? t('agentsPanel.subagent')
+    : expandable
+      ? [job.role, job.model].filter(Boolean).join(' · ')
+      : job.model
   const details = job.native
     ? []
     : [job.model, job.effort, job.role].filter((value): value is string => Boolean(value))
@@ -195,7 +199,7 @@ export function AgentJobRow({
 
   return (
     <article
-      className={styles.job}
+      className={`${styles.job} ${expandable ? styles.stacked : ''}`}
       data-status={job.status}
       onContextMenu={openMenu}
       onDoubleClick={boardOnDoubleClick ? (onOpenBoard ?? undefined) : undefined}
@@ -205,6 +209,7 @@ export function AgentJobRow({
           type="button"
           className={styles.expand}
           aria-expanded={expanded}
+          data-workers-item=""
           onClick={onToggleExpand}
         >
           {avatar}

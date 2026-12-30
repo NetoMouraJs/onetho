@@ -79,6 +79,12 @@
   border-color: var(--border-strong);
 }
 
+.action:focus-visible,
+.message:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
 .action:disabled {
   opacity: 0.5;
   cursor: default;

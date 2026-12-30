@@ -158,6 +158,8 @@ type UiState = {
   mountedPaneIds: string[]
   /** Pulse that requests focus for a specific pane. */
   focusRequest: { terminalId: string; ts: number } | null
+  /** Pulse that asks the workers button of one terminal to open or close its list. */
+  workersListRequest: { terminalId: string; ts: number } | null
   /** Pulse that flashes a specific pane so a voice-driven focus is visible. */
   focusFlash: { terminalId: string; ts: number } | null
   /**
@@ -231,6 +233,8 @@ type UiState = {
   setOpenRouterUsage: (value: OpenRouterUsage | null) => void
   setFocusedTerminal: (id: string | null) => void
   requestPaneFocus: (terminalId: string) => void
+  requestWorkersList: (terminalId: string) => void
+  consumeWorkersListRequest: () => void
   requestPaneFlash: (terminalId: string) => void
   requestOrchestratorFocus: (boardTerminalId: string, plannerPtyId: string) => void
   setActiveTerminal: (projectId: string, terminalId: string) => void
@@ -297,6 +301,7 @@ export const useUiStore = create<UiState>((set) => ({
   keptAlivePaneIds: [],
   mountedPaneIds: [],
   focusRequest: null,
+  workersListRequest: null,
   focusFlash: null,
   orchestratorFocusRequest: null,
   activeTerminal: null,
@@ -371,6 +376,8 @@ export const useUiStore = create<UiState>((set) => ({
   setOpenRouterUsage: (value) => set({ openrouterUsage: value }),
   setFocusedTerminal: (id) => set({ focusedTerminalId: id }),
   requestPaneFocus: (terminalId) => set({ focusRequest: { terminalId, ts: Date.now() } }),
+  requestWorkersList: (terminalId) => set({ workersListRequest: { terminalId, ts: Date.now() } }),
+  consumeWorkersListRequest: () => set({ workersListRequest: null }),
   requestPaneFlash: (terminalId) => set({ focusFlash: { terminalId, ts: Date.now() } }),
   requestOrchestratorFocus: (boardTerminalId, plannerPtyId) =>
     set({

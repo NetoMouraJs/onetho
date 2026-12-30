@@ -111,6 +111,7 @@
 }
 
 .job:hover .rowActions [data-reveal],
+.expand:focus-visible ~ .rowActions [data-reveal],
 .rowActions [data-reveal]:focus-visible {
   opacity: 1;
 }
@@ -127,6 +128,25 @@
   color: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+/* The question and the details go below the title, across the whole row. */
+.stacked {
+  flex-wrap: wrap;
+}
+
+.stacked > .jobBody {
+  order: 1;
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  padding: 0 4px 0 32px;
+}
+
+.expand:focus-visible,
+.expand ~ .rowActions .iconAction:focus-visible,
+.expand ~ .jobBody .answerButton:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .jobBody {

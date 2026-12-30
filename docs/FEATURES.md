@@ -117,6 +117,7 @@ Custom grids support `colSpan`, `rowSpan`, drag-and-drop swapping, and resizable
   | `Ctrl+Shift+P` | New project |
   | `Ctrl+Shift+G` | New group |
   | `Ctrl+Shift+H` | Toggle between Home and the workspace |
+  | `Ctrl+Shift+O` | Open or close the workers list of the active terminal |
   | `Ctrl+1` … `Ctrl+9` | Jump to the Nth project in sidebar order |
   | `Alt+Left` / `Alt+Right` | Navigate persistent workspace history |
   | `Shift+Tab` | Focus the next terminal in the current group/project |

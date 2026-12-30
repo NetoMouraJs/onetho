@@ -9,6 +9,18 @@ export const WORKERS_LIST_MARGIN = 12
 export const WORKERS_LIST_GAP = 7
 export const WORKERS_LIST_Z_INDEX = 120
 export const WORKERS_BAR_COMPACT_WIDTH = 340
+export const WORKERS_LIST_SHORTCUT = 'Ctrl+Shift+O'
+
+const visibleWorkersButtons = new Set<string>()
+
+export function setWorkersButtonVisible(terminalId: string, visible: boolean) {
+  if (visible) visibleWorkersButtons.add(terminalId)
+  else visibleWorkersButtons.delete(terminalId)
+}
+
+export function workersButtonVisible(terminalId: string): boolean {
+  return visibleWorkersButtons.has(terminalId)
+}
 
 const UNFINISHED_STATUSES: ReadonlySet<OrchestratorJob['status']> = new Set([
   'queued',
