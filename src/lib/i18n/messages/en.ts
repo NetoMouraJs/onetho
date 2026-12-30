@@ -1882,6 +1882,13 @@ export const en = {
   'agentsPanel.copyId': 'Copy worker id',
   'agentsPanel.copied': 'Copied',
   'agentsPanel.restartFailed': 'Could not restart the agent',
+  'terminalWorkers.label': 'Workers',
+  'terminalWorkers.waiting': 'Workers, {count} waiting on you',
+  'terminalWorkers.unfinished': 'Workers, {count} unfinished',
+  'terminalWorkers.views': 'Worker views',
+  'terminalWorkers.thisTerminal': 'This terminal {count}',
+  'terminalWorkers.thisProject': 'This project {count}',
+  'terminalWorkers.outsideProjects': '{count} outside any project',
 
   /* ---- home ---- */
   'home.agentHeroTitle': 'start an agents session',

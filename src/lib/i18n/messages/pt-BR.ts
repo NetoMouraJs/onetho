@@ -1921,6 +1921,13 @@ export const ptBR: Record<MessageKey, string> = {
   'agentsPanel.copyId': 'Copiar id do worker',
   'agentsPanel.copied': 'Copiado',
   'agentsPanel.restartFailed': 'Não foi possível reiniciar o agente',
+  'terminalWorkers.label': 'Workers',
+  'terminalWorkers.waiting': 'Workers, {count} esperando você',
+  'terminalWorkers.unfinished': 'Workers, {count} por concluir',
+  'terminalWorkers.views': 'Visualizações dos workers',
+  'terminalWorkers.thisTerminal': 'Este terminal {count}',
+  'terminalWorkers.thisProject': 'Este projeto {count}',
+  'terminalWorkers.outsideProjects': '{count} fora de qualquer projeto',
 
   /* ---- home ---- */
   'home.agentHeroTitle': 'iniciar sessão de agents',

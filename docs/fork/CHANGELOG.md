@@ -8,6 +8,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- A workers button on each terminal bar lists that terminal's workers and the project's, and warns
+  when one is waiting for an answer
+  ([#206](https://github.com/NetoMouraJs/onetho/issues/206)).
+
 ### Fixed
 
 - A project keeps its own folder. It no longer takes the one of a worker, an isolated terminal or a

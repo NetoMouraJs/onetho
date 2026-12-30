@@ -46,12 +46,20 @@ export function AgentsPanel() {
   const theme = useProjectsStore((s) => s.preferences.uiTheme)
   const openBoard = useOpenBoard()
   const pushToast = useUiStore((s) => s.pushToast)
+  const agentsShowAllNonce = useUiStore((s) => s.agentsShowAllNonce)
+  const consumeAgentsShowAll = useUiStore((s) => s.consumeAgentsShowAll)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
 
   useEffect(() => retainOrchestratorFeed(), [])
 
   useEffect(() => setShowAll(false), [plannerPtyId])
+
+  useEffect(() => {
+    if (agentsShowAllNonce === 0) return
+    setShowAll(true)
+    consumeAgentsShowAll()
+  }, [agentsShowAllNonce, consumeAgentsShowAll])
 
   useNodeCostPolling(subagentNodes)
 

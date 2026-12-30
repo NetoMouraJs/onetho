@@ -7,12 +7,28 @@ type QuestionReplyProps = {
   question: string
   sending: boolean
   onSend: (text: string) => void
+  value?: string
+  onValueChange?: (value: string) => void
 }
 
-export function QuestionReply({ question, sending, onSend }: QuestionReplyProps) {
+export function QuestionReply({
+  question,
+  sending,
+  onSend,
+  value,
+  onValueChange,
+}: QuestionReplyProps) {
   const t = useT()
-  const [reply, setReply] = useState('')
+  const [internal, setInternal] = useState('')
+  const reply = value ?? internal
   const text = reply.trim()
+  const setReply = (next: string) => {
+    if (value !== undefined) {
+      onValueChange?.(next)
+      return
+    }
+    setInternal(next)
+  }
   return (
     <div className={styles.ask}>
       <span className={styles.askWhat}>{question}</span>

@@ -1597,6 +1597,13 @@ export const zhCN: Record<MessageKey, string> = {
   'agentsPanel.copyId': '复制工人 ID',
   'agentsPanel.copied': '已复制',
   'agentsPanel.restartFailed': '无法重新启动代理',
+  'terminalWorkers.label': '工作者',
+  'terminalWorkers.waiting': '工作者，{count} 个等待你处理',
+  'terminalWorkers.unfinished': '工作者，{count} 个未完成',
+  'terminalWorkers.views': '工作者视图',
+  'terminalWorkers.thisTerminal': '此终端 {count}',
+  'terminalWorkers.thisProject': '此项目 {count}',
+  'terminalWorkers.outsideProjects': '{count} 个不属于任何项目',
   /* ---- home ---- */
   'home.agentHeroTitle': '开始代理会话',
   'home.agentHeroSub': '在专用画布中协调子代理',

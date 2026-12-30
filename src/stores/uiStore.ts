@@ -250,6 +250,9 @@ type UiState = {
   showMcpSidebar: () => void
   showPrsSidebar: () => void
   showAgentsSidebar: () => void
+  agentsShowAllNonce: number
+  requestAgentsShowAll: () => void
+  consumeAgentsShowAll: () => void
   setAgentsSidebarPrev: (prev: { mode: RightSidebarMode; visible: boolean } | null) => void
   setAgentCanvasSession: (session: { folder: string; ptyId: string } | null) => void
   setInspectorPty: (ptyId: string | null) => void
@@ -301,6 +304,7 @@ export const useUiStore = create<UiState>((set) => ({
   activeView: 'workspace',
   rightSidebarMode: TODOS_VIEW_ID,
   agentsSidebarPrev: null,
+  agentsShowAllNonce: 0,
   leftSidebarTab: 'projects',
   revealHiddenProjects: false,
   rightSidebarMarkdown: null,
@@ -436,6 +440,12 @@ export const useUiStore = create<UiState>((set) => ({
   showMcpSidebar: () => set({ rightSidebarMode: 'mcp' }),
   showPrsSidebar: () => set({ rightSidebarMode: 'prs' }),
   showAgentsSidebar: () => set({ rightSidebarMode: 'agents' }),
+  requestAgentsShowAll: () =>
+    set((state) => ({
+      rightSidebarMode: 'agents',
+      agentsShowAllNonce: state.agentsShowAllNonce + 1,
+    })),
+  consumeAgentsShowAll: () => set({ agentsShowAllNonce: 0 }),
   setAgentsSidebarPrev: (prev) => set({ agentsSidebarPrev: prev }),
   setAgentCanvasSession: (session) => set({ agentCanvasSession: session }),
   setInspectorPty: (ptyId) => set({ inspectorPtyId: ptyId }),

@@ -28,9 +28,19 @@ type AgentJobRowProps = {
   job: OrchestratorJob
   theme: Theme
   onOpenBoard: (() => void) | null
+  boardOnDoubleClick?: boolean
+  replyDraft?: string
+  onReplyDraftChange?: (text: string) => void
 }
 
-export function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
+export function AgentJobRow({
+  job,
+  theme,
+  onOpenBoard,
+  boardOnDoubleClick = true,
+  replyDraft,
+  onReplyDraftChange,
+}: AgentJobRowProps) {
   const t = useT()
   const pushToast = useUiStore((s) => s.pushToast)
   const [acting, setActing] = useState(false)
@@ -135,7 +145,7 @@ export function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
       className={styles.job}
       data-status={job.status}
       onContextMenu={openMenu}
-      onDoubleClick={onOpenBoard ?? undefined}
+      onDoubleClick={boardOnDoubleClick ? (onOpenBoard ?? undefined) : undefined}
     >
       <span className={styles.avatar} title={job.agent ?? undefined}>
         <AgentGlyph agent={job.agent} theme={theme} size={16} className={styles.avatarGlyph} />
@@ -178,6 +188,8 @@ export function AgentJobRow({ job, theme, onOpenBoard }: AgentJobRowProps) {
             key={ask.questionId}
             question={ask.question}
             sending={acting}
+            value={replyDraft}
+            onValueChange={onReplyDraftChange}
             onSend={(text) =>
               void run(
                 () => orchestratorReply(job.id, ask.questionId, text),
