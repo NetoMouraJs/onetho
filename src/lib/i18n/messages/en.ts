@@ -1825,6 +1825,14 @@ export const en = {
     'Claude sessions opened outside Onetho can use its orchestration. Turn it on per project in Edit project → Agents; it covers the whole Git repository.',
   'whatsNew.fork.v010.note50':
     'Messages waiting for a worker are no longer lost when Onetho closes. Restart takes them to the new worker, and a worker that fails reports them.',
+  'whatsNew.fork.v010.note51':
+    'Updating from inside Onetho installs the new version. From 0.1.0-rc09 or earlier, install this version by hand once.',
+  'whatsNew.fork.v010.note52':
+    'The installed programs are called onetho and onetho-orchestrator-mcp. Claude sessions connected from outside Onetho keep working.',
+  'whatsNew.fork.v010.note53':
+    'A session can no longer change or cancel the workers of another open session, and Restart never gives a worker more access than it had.',
+  'whatsNew.fork.v010.note54':
+    'Edit project has clear tabs, asks before starting a merge, and says what is lost before deleting a worktree.',
   'rightSidebar.backToTodo': 'Back to Todo',
   'rightSidebar.markdownError': 'Could not load Markdown',
   'rightSidebar.navigation': 'Right sidebar navigation',
