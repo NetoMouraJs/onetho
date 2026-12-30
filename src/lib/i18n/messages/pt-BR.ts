@@ -1864,6 +1864,14 @@ export const ptBR: Record<MessageKey, string> = {
     'As sessões do Claude abertas fora do Onetho podem usar a orquestração dele. Ative em Editar projeto → Agentes; vale para todo o repositório Git.',
   'whatsNew.fork.v010.note50':
     'As mensagens à espera de um worker não se perdem mais quando o Onetho fecha. Reiniciar leva-as para o novo worker, e um worker que falha as mostra no relatório.',
+  'whatsNew.fork.v010.note51':
+    'A atualização feita dentro do Onetho instala a nova versão. A partir da 0.1.0-rc09 ou anterior, instale esta versão manualmente uma vez.',
+  'whatsNew.fork.v010.note52':
+    'Os programas instalados chamam-se onetho e onetho-orchestrator-mcp. As sessões do Claude ligadas de fora do Onetho continuam funcionando.',
+  'whatsNew.fork.v010.note53':
+    'Uma sessão não pode mais alterar nem cancelar os workers de outra sessão aberta, e Reiniciar nunca dá a um worker mais acesso do que ele tinha.',
+  'whatsNew.fork.v010.note54':
+    'Editar projeto tem abas claras, pergunta antes de iniciar um merge e diz o que se perde antes de excluir uma worktree.',
   'rightSidebar.backToTodo': 'Voltar para Todo',
   'rightSidebar.markdownError': 'Não foi possível carregar o Markdown',
   'rightSidebar.navigation': 'Navegação da sidebar direita',

@@ -1543,6 +1543,14 @@ export const zhCN: Record<MessageKey, string> = {
     '在 Onetho 外部打开的 Claude 会话可以使用其编排功能。请在“编辑项目 → 智能体”中按项目启用；它适用于整个 Git 仓库。',
   'whatsNew.fork.v010.note50':
     'Onetho 关闭时，等待发送给工作代理的消息不再丢失。重启会将其转给新的工作代理，失败的工作代理会在报告中列出它们。',
+  'whatsNew.fork.v010.note51':
+    '在 Onetho 内更新现在会安装新版本。如果使用 0.1.0-rc09 或更早版本，请手动安装此版本一次。',
+  'whatsNew.fork.v010.note52':
+    '安装的程序现在名为 onetho 和 onetho-orchestrator-mcp。从 Onetho 外部连接的 Claude 会话仍可正常使用。',
+  'whatsNew.fork.v010.note53':
+    '会话不能再更改或取消另一个打开的会话的 worker，重启也不会让 worker 获得比原来更多的权限。',
+  'whatsNew.fork.v010.note54':
+    '“编辑项目”的标签页更清晰，开始合并前会先询问，删除 worktree 前会说明将丢失的内容。',
   'rightSidebar.backToTodo': '返回到待办事项',
   'rightSidebar.markdownError': '无法加载 Markdown',
   'rightSidebar.navigation': '右侧边栏导航',
