@@ -41,7 +41,8 @@ Translated texts are **not** edited: `translate()` (`src/lib/i18n/index.ts`) swa
    events, `alethe-plugin:`, `window.alethe`, `.alethe/`, and the `alethe_lib` crate.
    The orchestration MCP is a fork exception. The server is registered as `onetho` and advertises
    `oc_*` tools. It accepts the former `alethe_*` tool names as unlisted compatibility aliases.
-2. **Do not edit translation files or upstream docs** to change the brand — use `brand.ts`.
+2. **Do not edit translation files or upstream docs** to change the brand — use `brand.ts`. The
+   exception is a fact that is wrong for Onetho in a page users rely on, such as `docs/PRIVACY.md`.
 3. **Keep rebrand commits separate** from features and fixes.
 4. **Generic improvements go upstream first** (issue/PR on Kc1t). Once accepted, the fork no longer
    has to carry them. Those PRs follow upstream's own rules in `AGENTS.md`: English only, a
@@ -61,10 +62,25 @@ git fetch --unshallow                       # once: the initial clone has a sing
 git remote add upstream https://github.com/Kc1t/alethe-agents.git
 git remote set-url --push upstream no-push  # never push to upstream by accident
 git config rerere.enabled true              # remembers resolutions of repeated conflicts
+git config merge.ours.driver true           # once per clone: our READMEs win (.gitattributes)
 git fetch upstream
 git switch -c sync/upstream-X.Y.Z dev       # the PR goes into dev
 git merge upstream/main                     # merge, not rebase (public fork)
 ```
+
+The three READMEs are Onetho's own, and `.gitattributes` keeps our version in a merge. That needs the
+`merge.ours.driver` line above in each clone; without it they conflict, and
+`git checkout --ours README.md README.pt-BR.md README.zh-CN.md` followed by `git add` on the three
+settles it. Upstream's changes to them no longer come in, so read what they did before the merge and copy by hand what also
+applies to Onetho:
+
+```powershell
+git diff "$(git merge-base dev upstream/main)" upstream/main -- README.md
+```
+
+`SECURITY.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SHOWCASE.md` and `docs/PRIVACY.md` merge as
+usual: change only the lines that are wrong for Onetho. `src/publicPages.test.ts` fails when a merge
+brings back upstream's downloads, contacts or sponsor page.
 
 An upstream release changes the version in the five version files: on a conflict there, keep the
 fork's version. Its changelog and What's New entries come in untouched; the fork's live in

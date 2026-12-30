@@ -9,6 +9,8 @@ export const BRAND_IDENTIFIER = 'com.netomoura.onetho'
 export const BRAND_REPOSITORY_URL = 'https://github.com/NetoMouraJs/onetho'
 export const BRAND_AUTHOR = 'Neto Moura'
 export const BRAND_AUTHOR_GITHUB = 'NetoMouraJs'
+/** Page the sponsor button opens. Without one, the button is hidden. */
+export const BRAND_SPONSOR_URL: string | null = null
 
 export const UPSTREAM_NAME = 'Alethe'
 export const UPSTREAM_AUTHOR = 'Kauã Miguel'
