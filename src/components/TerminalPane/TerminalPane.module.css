@@ -11,6 +11,7 @@
   border-radius: 0;
   overflow: hidden;
   position: relative;
+  container-type: inline-size;
   transition:
     border-color 0.15s ease,
     box-shadow 0.15s ease,
@@ -173,6 +174,26 @@
 .pane:hover .header,
 .header:focus-within {
   opacity: 1;
+}
+
+/* Unpinned bars stay hidden until hover, except a waiting workers button. */
+.pane:not(:hover) .header:not(.headerPinned):not(:focus-within):has([data-waiting='true']) {
+  opacity: 1;
+}
+
+.pane:not(:hover)
+  .header:not(.headerPinned):not(:focus-within):has([data-waiting='true'])
+  .headLeft,
+.pane:not(:hover) .header:not(.headerPinned):not(:focus-within):has([data-waiting='true']) .action {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pane:not(:hover)
+  .header:not(.headerPinned):not(:focus-within):has([data-waiting='true'])
+  .headRight {
+  background: transparent;
+  border-color: transparent;
 }
 
 .headerPinned {

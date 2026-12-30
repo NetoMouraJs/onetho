@@ -51,3 +51,11 @@ it('continues receiving live updates when the initial buffer fails', async () =>
   await act(async () => bridge.listen.mock.calls[0][0](update('first', 'Live output')))
   expect(view.result.current.items[0]?.text).toBe('Live output')
 })
+
+it('does not subscribe when the job id is null', async () => {
+  const view = renderHook(() => useWorkerActivity(null))
+  await act(async () => {})
+  expect(bridge.listen).not.toHaveBeenCalled()
+  expect(bridge.read).not.toHaveBeenCalled()
+  expect(view.result.current.items).toEqual([])
+})

@@ -42,6 +42,7 @@ import { AgentIcon, CursorIcon, VSCodeIcon } from '../icons/AgentIcons'
 import { SubTabsLane } from '../SubTabsLane'
 import { XTermView } from '../XTermView'
 import styles from './TerminalPane.module.css'
+import { WorkersButton } from './WorkersButton'
 import { WslBadge } from './WslBadge'
 
 export type TerminalPaneProps = {
@@ -415,6 +416,7 @@ export const TerminalPane = memo(function TerminalPane({
       ref={setRefs}
       data-pane-box="1"
       onPointerDown={(event) => {
+        if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
         markTerminalUsed(projectId, terminal.id)
         setActiveTerminal(projectId, terminal.id)
         const existing = useUiStore.getState().selectedPanes
@@ -504,6 +506,7 @@ export const TerminalPane = memo(function TerminalPane({
         {!preview ? (
           <div className={styles.headRight}>
             <div className={styles.actions}>
+              <WorkersButton projectId={projectId} terminal={terminal} preview={preview} />
               {canDragPane && isShell && !topbarPinned && !effectiveLaneVisible ? (
                 <button
                   type="button"

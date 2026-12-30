@@ -5,6 +5,7 @@ import { getLocale, translate } from '../lib/i18n'
 import { keybindingsSuspended } from '../lib/keybindingSuspension'
 import { focusOpenConversation } from '../lib/openConversation'
 import { getProjectDefaultCwd } from '../lib/terminalFactory'
+import { workersButtonVisible } from '../lib/terminalWorkers'
 import {
   MAX_RECENT_PROJECT_TABS,
   selectActiveContainer,
@@ -176,6 +177,20 @@ export function useKeybindings() {
       if (ctrl && e.shiftKey && (e.key === 'H' || e.key === 'h')) {
         e.preventDefault()
         useUiStore.getState().toggleHome()
+        return
+      }
+
+      if (ctrl && e.shiftKey && !e.altKey && (e.key === 'O' || e.key === 'o')) {
+        const ui = useUiStore.getState()
+        const terminalId = ui.focusedTerminalId ?? ui.activeTerminal?.terminalId ?? null
+        if (!terminalId || !workersButtonVisible(terminalId)) return
+        const terminal = useProjectsStore
+          .getState()
+          .projects.flatMap((project) => project.terminals)
+          .find((item) => item.id === terminalId)
+        if (!terminal || terminal.disabled || ui.openModal) return
+        e.preventDefault()
+        if (!e.repeat) ui.requestWorkersList(terminalId)
         return
       }
 

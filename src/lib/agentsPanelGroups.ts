@@ -30,7 +30,7 @@ export type AgentsProjectGroup = {
 export const NO_PROJECT_KEY = '\u0000project'
 const NO_PLANNER_KEY = '\u0000planner'
 
-const STATUS_ORDER: Record<OrchestratorJobStatus, number> = {
+export const STATUS_ORDER: Record<OrchestratorJobStatus, number> = {
   blocked: 0,
   running: 1,
   queued: 2,

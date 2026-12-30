@@ -18,14 +18,18 @@ export type WorkerActivity = {
   available: boolean | null
 }
 
-export function useWorkerActivity(jobId: string): WorkerActivity {
+export function useWorkerActivity(jobId: string | null): WorkerActivity {
   const [state, setState] = useState<ActivityState>(() => ({
-    jobId,
+    jobId: jobId ?? '',
     byId: new Map(),
     available: null,
   }))
 
   useEffect(() => {
+    if (!jobId) {
+      setState({ jobId: '', byId: new Map(), available: null })
+      return
+    }
     let cancelled = false
     let settled = false
     let unlisten: (() => void) | undefined
@@ -77,10 +81,10 @@ export function useWorkerActivity(jobId: string): WorkerActivity {
 
   const items = useMemo(
     () =>
-      state.jobId === jobId
+      jobId && state.jobId === jobId
         ? [...state.byId.values()].sort((a, b) => a.seq - b.seq || a.at - b.at)
         : [],
     [state.byId, state.jobId, jobId],
   )
-  return { items, available: state.jobId === jobId ? state.available : null }
+  return { items, available: jobId && state.jobId === jobId ? state.available : null }
 }
