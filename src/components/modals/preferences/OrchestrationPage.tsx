@@ -15,8 +15,10 @@ import {
   MAX_TOKEN_LIMIT,
   pluginIds,
 } from '../../../lib/orchestrationSettings'
+import { hasRetiredSkill } from '../../../lib/skills'
 import { type DiscoveredModel, discoverProviderModels } from '../../../lib/tauri/agents'
 import { type CodexModelOption, orchestratorCodexModels } from '../../../lib/tauri/orchestrator'
+import { getProjectRepoRoot } from '../../../lib/terminalFactory'
 import { isLightTheme, useAppliedTheme } from '../../../lib/themes'
 import type {
   AgentType,
@@ -29,6 +31,7 @@ import { useProjectsStore } from '../../../stores/projectsStore'
 import { AgentIcon } from '../../icons/AgentIcons'
 import { Dropdown } from '../../ui/Dropdown'
 import controls from '../controls.module.css'
+import { ExternalClaudeSection } from './ExternalClaudeSection'
 import styles from './OrchestrationPage.module.css'
 import { SettingsSection } from './primitives'
 import { RoleExtras } from './RoleExtras'
@@ -128,6 +131,8 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
   const [modelsError, setModelsError] = useState<string | null>(null)
   const [cursorModels, setCursorModels] = useState<DiscoveredModel[]>([])
   const [grokModels, setGrokModels] = useState<DiscoveredModel[]>([])
+  // These choices only reach the retired `alethe` skill, so they show while a copy is installed.
+  const [localSkill, setLocalSkill] = useState(false)
   const hasCursorRole = settings.roles.some((role) => role.agent === 'cursor')
   const hasGrokRole = settings.roles.some((role) => role.agent === 'grok')
   // A name being typed that cannot be saved yet, tied to the saved name of its row.
@@ -142,6 +147,17 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
     orchestratorCodexModels()
       .then((list) => live && setModels(list))
       .catch((error: unknown) => live && setModelsError(String(error)))
+    return () => {
+      live = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let live = true
+    const folders = useProjectsStore
+      .getState()
+      .projects.map((project) => project.defaultCwd?.trim() || getProjectRepoRoot(project))
+    void hasRetiredSkill(folders).then((found) => live && setLocalSkill(found))
     return () => {
       live = false
     }
@@ -283,6 +299,8 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
 
   return (
     <>
+      <ExternalClaudeSection />
+
       <SettingsSection
         id="orchestration-screen"
         title={t('prefs.orchestrationScreen')}
@@ -302,129 +320,131 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        id="orchestration-skill"
-        title={t('prefs.orchestrationSkill')}
-        description={t('prefs.orchestrationSkillDesc')}
-      >
-        <div className={styles.limits}>
-          <label className={controls.field}>
-            <span className={controls.label}>{t('prefs.orchestrationSkillBackend')}</span>
-            <Dropdown
-              value={settings.skill.backend}
-              ariaLabel={t('prefs.orchestrationSkillBackend')}
-              options={(['auto', 'skill', 'mcp'] as const).map((value) => ({
-                value,
-                label: t(`prefs.orchestrationSkillBackend.${value}`),
-              }))}
-              onChange={(value) =>
-                saveSkill({ backend: value as OrchestrationSkillSettings['backend'] })
-              }
+      {localSkill ? (
+        <SettingsSection
+          id="orchestration-skill"
+          title={t('prefs.orchestrationSkill')}
+          description={t('prefs.orchestrationSkillDesc')}
+        >
+          <div className={styles.limits}>
+            <label className={controls.field}>
+              <span className={controls.label}>{t('prefs.orchestrationSkillBackend')}</span>
+              <Dropdown
+                value={settings.skill.backend}
+                ariaLabel={t('prefs.orchestrationSkillBackend')}
+                options={(['auto', 'skill', 'mcp'] as const).map((value) => ({
+                  value,
+                  label: t(`prefs.orchestrationSkillBackend.${value}`),
+                }))}
+                onChange={(value) =>
+                  saveSkill({ backend: value as OrchestrationSkillSettings['backend'] })
+                }
+              />
+            </label>
+            <label className={controls.field}>
+              <span className={controls.label}>{t('prefs.orchestrationSkillStrategy')}</span>
+              <Dropdown
+                value={settings.skill.defaultStrategy}
+                ariaLabel={t('prefs.orchestrationSkillStrategy')}
+                options={(
+                  [
+                    'auto',
+                    'economy',
+                    'balanced',
+                    'quality',
+                    'research',
+                    'parallel',
+                    'rescue',
+                  ] as const
+                ).map((value) => ({
+                  value,
+                  label: t(`prefs.orchestrationSkillStrategy.${value}`),
+                }))}
+                onChange={(value) =>
+                  saveSkill({
+                    defaultStrategy: value as OrchestrationSkillSettings['defaultStrategy'],
+                  })
+                }
+              />
+            </label>
+            <label className={controls.field}>
+              <span className={controls.label}>{t('prefs.orchestrationSkillConserve')}</span>
+              <Dropdown
+                value={settings.skill.conserveProvider ?? ''}
+                ariaLabel={t('prefs.orchestrationSkillConserve')}
+                options={[
+                  { value: '', label: t('prefs.orchestrationSkillProviderNone') },
+                  ...SKILL_PROVIDERS.map((provider) => ({
+                    value: provider.value ?? '',
+                    label: agentOptionLabel(provider.agent, provider.label, uiTheme),
+                  })),
+                ]}
+                onChange={(value) =>
+                  saveSkill({
+                    conserveProvider: (value ||
+                      null) as OrchestrationSkillSettings['conserveProvider'],
+                  })
+                }
+              />
+            </label>
+            <label className={controls.field}>
+              <span className={controls.label}>{t('prefs.orchestrationSkillSwitch')}</span>
+              <Dropdown
+                value={settings.skill.providerSwitch}
+                ariaLabel={t('prefs.orchestrationSkillSwitch')}
+                options={(['ask', 'automatic', 'never'] as const).map((value) => ({
+                  value,
+                  label: t(`prefs.orchestrationSkillSwitch.${value}`),
+                }))}
+                onChange={(value) =>
+                  saveSkill({
+                    providerSwitch: value as OrchestrationSkillSettings['providerSwitch'],
+                  })
+                }
+              />
+            </label>
+            <label className={controls.field}>
+              <span className={controls.label}>{t('prefs.orchestrationSkillPreferred')}</span>
+              <Dropdown
+                value={settings.skill.preferredProvider ?? ''}
+                ariaLabel={t('prefs.orchestrationSkillPreferred')}
+                options={[
+                  { value: '', label: t('prefs.orchestrationSkillProviderAuto') },
+                  ...SKILL_PROVIDERS.map((provider) => ({
+                    value: provider.value ?? '',
+                    label: agentOptionLabel(provider.agent, provider.label, uiTheme),
+                  })),
+                ]}
+                onChange={(value) =>
+                  saveSkill({
+                    preferredProvider: (value ||
+                      null) as OrchestrationSkillSettings['preferredProvider'],
+                  })
+                }
+              />
+            </label>
+            <p className={`${controls.hint} ${styles.skillHint}`}>
+              {t('prefs.orchestrationSkillHint')}
+            </p>
+            <StrategyArchitecture
+              strategy={settings.skill.defaultStrategy}
+              provider={settings.skill.preferredProvider}
+              routedThrough9router={Boolean(router9?.enabled && router9.defaultForNewAgents)}
+              lightTheme={isLightTheme(appliedTheme)}
             />
-          </label>
-          <label className={controls.field}>
-            <span className={controls.label}>{t('prefs.orchestrationSkillStrategy')}</span>
-            <Dropdown
-              value={settings.skill.defaultStrategy}
-              ariaLabel={t('prefs.orchestrationSkillStrategy')}
-              options={(
-                [
-                  'auto',
-                  'economy',
-                  'balanced',
-                  'quality',
-                  'research',
-                  'parallel',
-                  'rescue',
-                ] as const
-              ).map((value) => ({
-                value,
-                label: t(`prefs.orchestrationSkillStrategy.${value}`),
-              }))}
-              onChange={(value) =>
-                saveSkill({
-                  defaultStrategy: value as OrchestrationSkillSettings['defaultStrategy'],
-                })
-              }
-            />
-          </label>
-          <label className={controls.field}>
-            <span className={controls.label}>{t('prefs.orchestrationSkillConserve')}</span>
-            <Dropdown
-              value={settings.skill.conserveProvider ?? ''}
-              ariaLabel={t('prefs.orchestrationSkillConserve')}
-              options={[
-                { value: '', label: t('prefs.orchestrationSkillProviderNone') },
-                ...SKILL_PROVIDERS.map((provider) => ({
-                  value: provider.value ?? '',
-                  label: agentOptionLabel(provider.agent, provider.label, uiTheme),
-                })),
-              ]}
-              onChange={(value) =>
-                saveSkill({
-                  conserveProvider: (value ||
-                    null) as OrchestrationSkillSettings['conserveProvider'],
-                })
-              }
-            />
-          </label>
-          <label className={controls.field}>
-            <span className={controls.label}>{t('prefs.orchestrationSkillSwitch')}</span>
-            <Dropdown
-              value={settings.skill.providerSwitch}
-              ariaLabel={t('prefs.orchestrationSkillSwitch')}
-              options={(['ask', 'automatic', 'never'] as const).map((value) => ({
-                value,
-                label: t(`prefs.orchestrationSkillSwitch.${value}`),
-              }))}
-              onChange={(value) =>
-                saveSkill({
-                  providerSwitch: value as OrchestrationSkillSettings['providerSwitch'],
-                })
-              }
-            />
-          </label>
-          <label className={controls.field}>
-            <span className={controls.label}>{t('prefs.orchestrationSkillPreferred')}</span>
-            <Dropdown
-              value={settings.skill.preferredProvider ?? ''}
-              ariaLabel={t('prefs.orchestrationSkillPreferred')}
-              options={[
-                { value: '', label: t('prefs.orchestrationSkillProviderAuto') },
-                ...SKILL_PROVIDERS.map((provider) => ({
-                  value: provider.value ?? '',
-                  label: agentOptionLabel(provider.agent, provider.label, uiTheme),
-                })),
-              ]}
-              onChange={(value) =>
-                saveSkill({
-                  preferredProvider: (value ||
-                    null) as OrchestrationSkillSettings['preferredProvider'],
-                })
-              }
-            />
-          </label>
-          <p className={`${controls.hint} ${styles.skillHint}`}>
-            {t('prefs.orchestrationSkillHint')}
-          </p>
-          <StrategyArchitecture
-            strategy={settings.skill.defaultStrategy}
-            provider={settings.skill.preferredProvider}
-            routedThrough9router={Boolean(router9?.enabled && router9.defaultForNewAgents)}
-            lightTheme={isLightTheme(appliedTheme)}
-          />
-          {onOpenPlaybooks ? (
-            <button
-              type="button"
-              className={`${controls.btn} ${controls.btnSm} ${styles.playbooksLink}`}
-              onClick={onOpenPlaybooks}
-            >
-              <Route size={14} />
-              {t('prefs.strategyDiagramOpenPlaybooks')}
-            </button>
-          ) : null}
-        </div>
-      </SettingsSection>
+            {onOpenPlaybooks ? (
+              <button
+                type="button"
+                className={`${controls.btn} ${controls.btnSm} ${styles.playbooksLink}`}
+                onClick={onOpenPlaybooks}
+              >
+                <Route size={14} />
+                {t('prefs.strategyDiagramOpenPlaybooks')}
+              </button>
+            ) : null}
+          </div>
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection
         id="orchestration-limits"

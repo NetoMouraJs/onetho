@@ -29,7 +29,7 @@ const STATE_LABEL = {
   conflict: 'skills.stateConflict',
 } as const satisfies Record<BundledSkillState, string>
 
-/** The official skills, installed into one project so they travel with the repository. */
+/** The official skills, seen from one project: each one says where it installs. */
 export function OfficialSkillsForProject({ projectPath }: { projectPath: string }) {
   const t = useT()
   const pushToast = useUiStore((state) => state.pushToast)
@@ -50,6 +50,11 @@ export function OfficialSkillsForProject({ projectPath }: { projectPath: string 
     }
   }, [load])
 
+  const doneTitle = (skill: BundledSkill, remove: boolean) => {
+    if (skill.accountOnly) return remove ? 'skills.removed' : 'skills.installed'
+    return remove ? 'skills.projectRemoved' : 'skills.projectInstalled'
+  }
+
   const failedBody = (failed: BundledSkillAgent[]) =>
     failed.map((entry) => `${agentLabel(entry.agent)}: ${entry.error}`).join(' · ')
 
@@ -66,9 +71,7 @@ export function OfficialSkillsForProject({ projectPath }: { projectPath: string 
       )
       if (done.length > 0) {
         pushToast({
-          title: t(remove ? 'skills.projectRemoved' : 'skills.projectInstalled', {
-            name: skill.name,
-          }),
+          title: t(doneTitle(skill, remove), { name: skill.name }),
           body: done.map((entry) => entry.path ?? agentLabel(entry.agent)).join('\n'),
         })
       }
@@ -146,6 +149,8 @@ export function OfficialSkillsForProject({ projectPath }: { projectPath: string 
                 ) : null}
               </div>
               {skill.description ? <p className={styles.description}>{skill.description}</p> : null}
+              {skill.retired ? <p className={styles.hint}>{t('skills.retiredNote')}</p> : null}
+              {skill.accountOnly ? <p className={styles.hint}>{t('skills.accountNote')}</p> : null}
               <div className={styles.agents}>
                 {skill.agents.map((entry) => (
                   <div key={entry.agent} className={styles.agentRow}>

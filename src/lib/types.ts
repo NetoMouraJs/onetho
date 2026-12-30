@@ -747,7 +747,14 @@ export type OrchestrationSkillSettings = {
 }
 
 export type ExternalBridgeStatus = 'disabled' | 'enabled' | 'otherInstallation' | 'foreign'
-export type ExternalBridgeState = { status: ExternalBridgeStatus; root: string }
+export type ExternalBridgeState = {
+  /** The entry every Claude session reads. */
+  status: ExternalBridgeStatus
+  /** Folders with their own entry of this installation, from before the switch was global. */
+  projects: string[]
+  /** Folders with an `onetho` entry that is not this installation's; it wins there. */
+  otherProjects: string[]
+}
 
 export type OrchestrationSettings = {
   roles: OrchestrationRole[]

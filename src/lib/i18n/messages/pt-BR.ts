@@ -942,6 +942,34 @@ export const ptBR: Record<MessageKey, string> = {
   'prefs.categoryPlaybooksDesc':
     'Como cada playbook de orquestração flui, quais modelos ele usa e quando troca.',
   'prefs.strategyDiagramOpenPlaybooks': 'Ver cada playbook como fluxograma',
+  'prefs.externalClaudeTitle': 'Sessões do Claude fora do Onetho',
+  'prefs.externalClaudeDesc':
+    'Disponibiliza as ferramentas do Onetho em todas as sessões do Claude Code neste computador, em qualquer pasta.',
+  'prefs.externalClaude': 'Usar o Onetho em todas as sessões do Claude',
+  'prefs.externalClaudeHint':
+    'Abra uma nova sessão do Claude para aplicar a mudança e mantenha o Onetho aberto. O Claude só inicia workers quando você pede. Eles podem escrever arquivos e consumir cota.',
+  'prefs.externalClaudeProjects':
+    'Está ativo apenas nestes projetos: {list}. Ative para todas as sessões ou desative neles.',
+  'prefs.externalClaudeProjectsOff': 'Desativar nesses projetos',
+  'prefs.externalClaudeOtherProjects':
+    'Estas pastas têm uma entrada onetho própria, que prevalece nelas: {list}.',
+  'prefs.externalClaudeForeign':
+    'O Claude já tem uma entrada onetho que não foi criada pelo Onetho. Ela será preservada.',
+  'prefs.externalClaudeOtherInstallation':
+    'A conexão pertence a outra instalação do Onetho. Ative esta opção para usar esta instalação.',
+  'prefs.externalClaudeFeatureOff':
+    'A orquestração de agentes está desativada em Recursos. A conexão só funciona com ela ativada.',
+  'prefs.externalClaudeBridgeMissing':
+    'A ponte do Onetho está ausente. Reinicie o Onetho para prepará-la novamente.',
+  'prefs.externalClaudeError': 'Não foi possível ler ou atualizar a configuração do Claude.',
+  'prefs.externalClaudeLineOn':
+    'O Onetho está ativo em todas as sessões do Claude fora do aplicativo.',
+  'prefs.externalClaudeLineSome':
+    'O Onetho está ativo apenas em alguns projetos nas sessões do Claude fora do aplicativo.',
+  'prefs.externalClaudeLineOff':
+    'O Onetho está desativado nas sessões do Claude fora do aplicativo.',
+  'prefs.externalClaudeOpenPreferences': 'Abrir Preferências',
+  'prefs.externalClaudeOpenPreferencesHint': 'Esta janela fecha sem salvar suas alterações.',
   'prefs.orchestrationSkill': 'Skill de orquestração local',
   'prefs.orchestrationSkillDesc':
     'Escolha como a skill incluída funciona ao orquestrar com ou sem MCP.',
@@ -2201,26 +2229,6 @@ export const ptBR: Record<MessageKey, string> = {
   'crud.editProjectWorktrees': 'Worktrees',
   'crud.editProjectMerge': 'Merge',
   'crud.editProjectAgentSettings': 'Configurações dos agentes',
-  'crud.externalClaudeOrchestration': 'Orquestração para sessões externas do Claude',
-  'crud.externalClaudeOrchestrationDesc':
-    'A mudança vale apenas para novas sessões do Claude e abrange todo o repositório Git, incluindo worktrees e outros projetos nele. Mantenha o Onetho aberto. Workers podem escrever arquivos e consumir cota.',
-  'crud.externalClaudeNoFolder': 'Defina a pasta do projeto primeiro.',
-  'crud.externalClaudeForeign':
-    'Já existe uma entrada MCP onetho aqui que não é gerenciada por esta ponte. Ela será preservada.',
-  'crud.externalClaudeOtherInstallation':
-    'A entrada aponta para outra instalação do Onetho. Ative a opção para usar esta instalação.',
-  'crud.externalClaudePreferencesDisabled':
-    'A orquestração está desativada nas Preferências. A conexão só funcionará quando ela for ativada.',
-  'crud.externalClaudeBridgeMissing':
-    'A ponte do Onetho está ausente. Reinicie o Onetho para prepará-la novamente.',
-  'crud.externalClaudeTaskCopy':
-    'Esta é uma cópia de trabalho do Onetho, não o projeto. Você só pode desativar uma conexão existente.',
-  'crud.externalClaudeFolderMissing': 'A pasta salva do projeto não existe mais.',
-  'crud.externalClaudeRoot': 'Pasta do projeto no Claude',
-  'crud.externalClaudeRootChanged':
-    'A pasta mudou. Confira o novo caminho antes de tentar novamente.',
-  'crud.externalClaudeError':
-    'Não foi possível ler ou atualizar a configuração MCP local do Claude.',
   'crud.editProjectAgentSettingsDesc':
     'Defina como este projeto cria e valida worktrees de agentes.',
   'crud.editProjectWorktreeMode': 'Modo padrão de worktree',
@@ -4143,8 +4151,11 @@ export const ptBR: Record<MessageKey, string> = {
   'skills.projectHint':
     'Isto instala para o seu usuário, em todos os projetos. Para colocar só em um projeto, abra as configurações dele, em MCP e skills.',
   'skills.projectTitle': 'Skills oficiais',
-  'skills.projectDescription':
-    'Instale uma skill neste projeto para ela ir junto com o repositório: o Claude Code lê de .claude/skills e o Codex de .agents/skills.',
+  'skills.projectDescription': 'Skills que vêm com o Onetho. São opcionais.',
+  'skills.accountNote':
+    'É instalada para o seu usuário, em todos os projetos, e não adiciona nada ao repositório.',
+  'skills.retiredNote':
+    'O Onetho não oferece mais esta skill. A cópia que você tem continua funcionando, e você pode removê-la.',
   'skills.projectInstalled': '{name} instalada neste projeto',
   'skills.projectRemoved': '{name} removida deste projeto',
   'skills.installedSection': 'Instaladas',
