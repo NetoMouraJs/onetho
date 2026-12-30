@@ -696,7 +696,7 @@ export type OrchestrationRole = {
   /** Reasoning effort, as the chosen CLI names it; null keeps the CLI's setting. */
   effort: string | null
   /**
-   * Read-only mode for each runtime. Claude allows only Read, Grep and Glob.
+   * Read-only mode for each runtime. Claude allows only Read, Grep, Glob and its own checklist.
    * Cursor and Grok default to true when the agent is first chosen; writable requires an
    * explicit toggle (#85).
    */

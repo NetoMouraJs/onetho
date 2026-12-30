@@ -266,6 +266,12 @@ export const NO_JOB_CAPABILITIES: OrchestratorJobCapabilities = {
   isolate: false,
 }
 
+export type OrchestratorStep = {
+  id: string
+  text: string
+  state: 'pending' | 'running' | 'done'
+}
+
 export type OrchestratorJob = {
   id: string
   /** The terminal whose agent asked for this work; null for calls made outside a terminal. */
@@ -284,6 +290,8 @@ export type OrchestratorJob = {
   outcome: string | null
   seconds: number | null
   plan: string[]
+  /** The checklist the worker keeps, as it reports it. Empty or absent when it keeps none. */
+  steps?: OrchestratorStep[]
   tokens: OrchestratorTokens | null
   /** Counted tokens the job limit uses. Present only when a job limit is set. */
   tokenSpend?: number

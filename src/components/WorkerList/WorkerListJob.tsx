@@ -2,6 +2,7 @@ import type { OrchestratorActivityItem, OrchestratorJob } from '../../lib/tauri/
 import type { Project, Theme } from '../../lib/types'
 import { useWorkerActivity } from '../WorkerPane/useWorkerActivity'
 import { AgentJobRow } from './AgentJobRow'
+import { stepsLine } from './stepProgress'
 import { WorkerJobDetails } from './WorkerJobDetails'
 
 function lastNonReasoning(items: readonly OrchestratorActivityItem[]): string | null {
@@ -49,6 +50,12 @@ export function WorkerListJob({
 }: WorkerListJobProps) {
   const watch = job.status === 'running' || expanded
   const activity = useWorkerActivity(watch ? job.id : null)
+  const running = job.status === 'running'
+  const steps = stepsLine(job.steps)
+  const doing = running ? lastNonReasoning(activity.items) : null
+  // Still running with every step done: the worker is past its checklist.
+  const pastSteps = running && !job.steps?.some((step) => step.state !== 'done')
+  const activityText = pastSteps ? (doing ?? steps) : (steps ?? doing)
   return (
     <AgentJobRow
       job={job}
@@ -60,7 +67,7 @@ export function WorkerListJob({
       expandable
       expanded={expanded}
       onToggleExpand={onToggleExpand}
-      activityText={job.status === 'running' ? lastNonReasoning(activity.items) : null}
+      activityText={activityText}
       expandedDetails={
         <WorkerJobDetails
           job={job}

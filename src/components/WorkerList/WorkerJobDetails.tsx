@@ -16,6 +16,7 @@ import { LIVE_STATUSES } from './jobStatuses'
 import { useOpenBoard } from './useOpenBoard'
 import { useRevealTerminal } from './useRevealTerminal'
 import styles from './WorkerJobDetails.module.css'
+import { WorkerSteps } from './WorkerSteps'
 
 const RECENT_ACTIVITY = 5
 
@@ -147,6 +148,12 @@ export function WorkerJobDetails({
 
   return (
     <div className={styles.details}>
+      {live.steps?.length ? (
+        <div className={styles.block}>
+          <span className={styles.label}>{t('terminalWorkers.steps')}</span>
+          <WorkerSteps steps={live.steps} />
+        </div>
+      ) : null}
       {recent.length > 0 ? (
         <div className={styles.block}>
           <span className={styles.label}>{t('terminalWorkers.recentActivity')}</span>

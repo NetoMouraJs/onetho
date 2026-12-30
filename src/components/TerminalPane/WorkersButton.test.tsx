@@ -1251,4 +1251,77 @@ describe('WorkersButton', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
     expect(screen.getByText('coder · grok-4')).toBeTruthy()
   })
+
+  it('shows the count and the current step on the row, and every step when it opens', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobActivity).mockResolvedValue({
+      jobId: 'job-1',
+      items: [{ id: 'a', seq: 1, at: 1, kind: 'command', text: 'npm test' }],
+    })
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([
+        job({
+          steps: [
+            { id: '1', text: 'Read the files', state: 'done' },
+            { id: '2', text: 'Write the fix', state: 'running' },
+            { id: '3', text: 'Run the tests', state: 'pending' },
+          ],
+        }),
+      ]),
+    )
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    expect(screen.getByText('1/3 · Write the fix')).toBeTruthy()
+    expect(screen.queryByRole('list', { name: 'Steps' })).toBeNull()
+
+    fireEvent.click(screen.getByText('Refactor the parser').closest('button')!)
+    const steps = within(await screen.findByRole('list', { name: 'Steps' }))
+    expect(
+      steps
+        .getAllByRole('listitem')
+        .map((item) => [
+          within(item).getByRole('img').getAttribute('aria-label'),
+          item.textContent,
+        ]),
+    ).toEqual([
+      ['Done', 'Read the files'],
+      ['In progress', 'Write the fix'],
+      ['To do', 'Run the tests'],
+    ])
+  })
+
+  it('shows a worker without steps as before', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobActivity).mockResolvedValue({
+      jobId: 'job-1',
+      items: [{ id: 'a', seq: 1, at: 1, kind: 'command', text: 'npm test' }],
+    })
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job({ steps: [] })]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    expect(await screen.findByText('npm test')).toBeTruthy()
+    fireEvent.click(screen.getByText('Refactor the parser').closest('button')!)
+    await screen.findByPlaceholderText('Write a message')
+    expect(screen.queryByRole('list', { name: 'Steps' })).toBeNull()
+  })
+
+  it('goes back to the activity while a worker runs past a complete checklist', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobActivity).mockResolvedValue({
+      jobId: 'job-1',
+      items: [{ id: 'a', seq: 1, at: 1, kind: 'command', text: 'npm test' }],
+    })
+    let push: (next: OrchestratorSnapshot) => void = () => {}
+    vi.mocked(listenOrchestratorJobs).mockImplementation(async (listener) => {
+      push = listener
+      return () => {}
+    })
+    const steps = [{ id: '1', text: 'Read the files', state: 'done' as const }]
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job({ steps })]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    expect(await screen.findByText('npm test')).toBeTruthy()
+    await act(async () => push(snapshot([job({ steps, status: 'failed' })])))
+    expect(screen.getByText('1/1')).toBeTruthy()
+  })
 })

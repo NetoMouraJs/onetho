@@ -873,6 +873,10 @@ fn claude_tool_use(activity: &mut Activity, block: &Value, cwd: &str, now: u64) 
         );
         return;
     }
+    // Kept as the job's steps.
+    if matches!(name, "TaskCreate" | "TaskUpdate") {
+        return;
+    }
     let (kind, text) = claude_tool(name, input, cwd);
     activity.upsert(id, kind, now, |item| {
         item.text = text;
@@ -1765,6 +1769,24 @@ mod tests {
         );
         assert_eq!(edit.state, Some(State::Done));
         assert_eq!(edit.detail.as_deref(), Some("The file was updated."));
+    }
+
+    #[test]
+    fn claude_task_calls_leave_no_activity() {
+        let mut activity = Activity::default();
+        claude(
+            &mut activity,
+            assistant(
+                "u1",
+                None,
+                json!({ "type": "tool_use", "id": "toolu_c", "name": "TaskCreate", "input": { "subject": "Read" } }),
+            ),
+        );
+        claude(
+            &mut activity,
+            tool_result("toolu_c", json!("Task #1 created"), None),
+        );
+        assert!(activity.items().is_empty());
     }
 
     #[test]

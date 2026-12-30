@@ -15,6 +15,10 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   lets you open the worker in a pane or on the board. `Ctrl+Shift+O` opens and closes
   that list
   ([#206](https://github.com/NetoMouraJs/onetho/issues/206)).
+- The workers list shows the steps of a Claude worker: how many are done and the current one on the
+  row, and all of them when you open it. Claude keeps the checklist when the work has several steps.
+  A done step means that the worker says it finished
+  ([#213](https://github.com/NetoMouraJs/onetho/issues/213)).
 - An optional `onetho` skill for Claude Code, in MCP & skills. It teaches Claude to choose a role, write
   a complete request, check the result and release the worker, and only when you ask for Onetho. It
   installs for your user and adds nothing to the repository
