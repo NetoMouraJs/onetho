@@ -373,6 +373,13 @@ export function PreferencesModal() {
       },
       {
         category: 'orchestration',
+        target: 'orchestration-external-claude',
+        label: t('prefs.externalClaude'),
+        description: t('prefs.externalClaudeDesc'),
+        keywords: 'claude mcp onetho outside external externo fora sessão session global 外部 会话',
+      },
+      {
+        category: 'orchestration',
         target: 'orchestration-roles',
         label: t('prefs.orchestrationRoles'),
         description: t('prefs.orchestrationRolesDesc'),

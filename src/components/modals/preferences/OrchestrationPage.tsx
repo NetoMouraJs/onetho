@@ -31,6 +31,7 @@ import { useProjectsStore } from '../../../stores/projectsStore'
 import { AgentIcon } from '../../icons/AgentIcons'
 import { Dropdown } from '../../ui/Dropdown'
 import controls from '../controls.module.css'
+import { ExternalClaudeSection } from './ExternalClaudeSection'
 import styles from './OrchestrationPage.module.css'
 import { SettingsSection } from './primitives'
 import { RoleExtras } from './RoleExtras'
@@ -298,6 +299,8 @@ export function OrchestrationPage({ onOpenPlaybooks }: { onOpenPlaybooks?: () =>
 
   return (
     <>
+      <ExternalClaudeSection />
+
       <SettingsSection
         id="orchestration-screen"
         title={t('prefs.orchestrationScreen')}

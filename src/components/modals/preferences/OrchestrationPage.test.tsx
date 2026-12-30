@@ -30,6 +30,15 @@ vi.mock('../../../lib/tauri/agents', () => ({
   ),
 }))
 
+vi.mock('../../../lib/tauri/mcp', () => ({
+  mcpExternalBridgeStatus: vi.fn(async () => ({
+    status: 'disabled',
+    projects: [],
+    otherProjects: [],
+  })),
+  mcpSetExternalBridge: vi.fn(),
+}))
+
 vi.mock('../../../lib/skills', () => ({ hasRetiredSkill: vi.fn(async () => false) }))
 
 const reviewer: OrchestrationRole = {

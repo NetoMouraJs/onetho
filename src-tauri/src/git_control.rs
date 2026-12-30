@@ -345,28 +345,6 @@ pub(crate) fn external_repository_root(path: &str) -> Result<Option<PathBuf>, St
     Ok(Some(root))
 }
 
-pub(crate) fn external_project_key(path: &str) -> Result<String, String> {
-    let root = match external_repository_root(path)? {
-        Some(root) => root,
-        None => Path::new(path)
-            .canonicalize()
-            .map_err(|error| error.to_string())?,
-    };
-    let mut key = frontend_path(&root);
-    // Claude preserves the case of the drive letter from the session's opening path.
-    let input = crate::filesystem::strip_extended_prefix(path);
-    if input.as_bytes().get(1) == Some(&b':')
-        && key.as_bytes().get(1) == Some(&b':')
-        && input[..1].eq_ignore_ascii_case(&key[..1])
-    {
-        key.replace_range(..1, &input[..1]);
-    }
-    if cfg!(windows) {
-        key = key.replace('\\', "/");
-    }
-    Ok(key)
-}
-
 #[tauri::command]
 pub async fn git_external_repository_root(path: String) -> Result<Option<String>, String> {
     run_blocking("git_external_repository_root", move || {
@@ -1444,7 +1422,7 @@ mod tests {
         let result = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "git_control::tests::git_control_external_project_key_resolves_repository_layouts",
+                "git_control::tests::git_control_external_repository_root_resolves_layouts",
             ])
             .env("LC_ALL", "fr_FR.UTF-8")
             .output()
@@ -1457,7 +1435,7 @@ mod tests {
     }
 
     #[test]
-    fn git_control_external_project_key_resolves_repository_layouts() {
+    fn git_control_external_repository_root_resolves_layouts() {
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1488,21 +1466,20 @@ mod tests {
             &["worktree", "add", "--detach", wt.to_str().unwrap(), "HEAD"],
         )
         .unwrap();
-        let root = external_project_key(main.to_str().unwrap()).unwrap();
-        assert_eq!(
-            external_project_key(main.join("sub/../sub").to_str().unwrap()).unwrap(),
-            root
-        );
-        assert_eq!(external_project_key(wt.to_str().unwrap()).unwrap(), root);
+        let root = Some(main.canonicalize().unwrap());
+        for folder in [&main, &main.join("sub/../sub"), &wt] {
+            assert_eq!(
+                external_repository_root(folder.to_str().unwrap()).unwrap(),
+                root
+            );
+        }
         let broken = scratch.join("Broken");
         fs::create_dir(&broken).unwrap();
         fs::write(broken.join(".git"), "gitdir: missing").unwrap();
-        assert!(external_project_key(broken.to_str().unwrap()).is_err());
-
-        let plain_key = external_project_key(plain.join("sub/..").to_str().unwrap()).unwrap();
+        assert!(external_repository_root(broken.to_str().unwrap()).is_err());
         assert_eq!(
-            plain_key,
-            frontend_path(&plain.canonicalize().unwrap()).replace('\\', "/")
+            external_repository_root(plain.to_str().unwrap()).unwrap(),
+            None
         );
         let superproject = scratch.join("Super");
         fs::create_dir(&superproject).unwrap();
@@ -1559,14 +1536,6 @@ mod tests {
                 external_repository_root(bare_wt.to_str().unwrap()).unwrap(),
                 Some(expected.canonicalize().unwrap())
             );
-        }
-        #[cfg(windows)]
-        {
-            let mut lower = main.to_string_lossy().to_string();
-            lower.replace_range(..1, &lower[..1].to_ascii_lowercase());
-            let key = external_project_key(&lower).unwrap();
-            assert!(key.starts_with(&lower[..1]));
-            assert_eq!(&key[1..], &root[1..]);
         }
         fs::remove_dir_all(&scratch).unwrap();
     }

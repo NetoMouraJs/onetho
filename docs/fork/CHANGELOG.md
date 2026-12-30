@@ -17,6 +17,12 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ### Changed
 
+- One switch in Preferences → Orchestration gives the Onetho tools to every Claude session opened outside
+  the app. It replaces the switch in each project, whose connections move to it when you turn it on.
+  Edit project → MCP & skills says whether it is on
+  ([#202](https://github.com/NetoMouraJs/onetho/issues/202)).
+- Claude sessions outside the app start workers only when you ask. Before, they were told to delegate
+  large work on their own ([#202](https://github.com/NetoMouraJs/onetho/issues/202)).
 - The `alethe` skill is no longer offered. A copy you already installed keeps working and can be
   removed in MCP & skills. Its options in Preferences → Orchestration show only while it is installed
   ([#202](https://github.com/NetoMouraJs/onetho/issues/202)).
@@ -27,8 +33,7 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
   shell opened from another project, and Ctrl+Alt+T in another project uses that project's folder.
   Automatic worktrees never create a repository in a folder Onetho only guessed
   ([#191](https://github.com/NetoMouraJs/onetho/issues/191)).
-- A worker opens in the right project when Git fails for a moment, and the switch for outside Claude
-  sessions can be turned off in a copy saved under another spelling of its path
+- A worker opens in the right project when Git fails for a moment
   ([#191](https://github.com/NetoMouraJs/onetho/issues/191)).
 
 ## [0.1.0] - 2026-12-30
