@@ -4143,8 +4143,11 @@ export const ptBR: Record<MessageKey, string> = {
   'skills.projectHint':
     'Isto instala para o seu usuário, em todos os projetos. Para colocar só em um projeto, abra as configurações dele, em MCP e skills.',
   'skills.projectTitle': 'Skills oficiais',
-  'skills.projectDescription':
-    'Instale uma skill neste projeto para ela ir junto com o repositório: o Claude Code lê de .claude/skills e o Codex de .agents/skills.',
+  'skills.projectDescription': 'Skills que vêm com o Onetho. São opcionais.',
+  'skills.accountNote':
+    'É instalada para o seu usuário, em todos os projetos, e não adiciona nada ao repositório.',
+  'skills.retiredNote':
+    'O Onetho não oferece mais esta skill. A cópia que você tem continua funcionando, e você pode removê-la.',
   'skills.projectInstalled': '{name} instalada neste projeto',
   'skills.projectRemoved': '{name} removida deste projeto',
   'skills.installedSection': 'Instaladas',

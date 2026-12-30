@@ -3598,8 +3598,9 @@ export const zhCN: Record<MessageKey, string> = {
   'skills.projectHint':
     '这会为当前用户在所有项目中安装。若只想加到某个项目，请打开该项目的设置，在“MCP 与技能”中操作。',
   'skills.projectTitle': '官方技能',
-  'skills.projectDescription':
-    '将技能安装到此项目，使其随仓库一起提供：Claude Code 从 .claude/skills 读取，Codex 从 .agents/skills 读取。',
+  'skills.projectDescription': '随 Onetho 提供的技能，可选安装。',
+  'skills.accountNote': '它为当前用户安装，适用于所有项目，不会向仓库添加任何文件。',
+  'skills.retiredNote': 'Onetho 不再提供此技能。您已有的副本仍可使用，也可以将其移除。',
   'skills.projectInstalled': '{name} 已安装到此项目',
   'skills.projectRemoved': '{name} 已从此项目移除',
   'skills.installedSection': '已安装',

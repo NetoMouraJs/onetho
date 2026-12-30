@@ -39,6 +39,15 @@ the local entry. When Orchestration is enabled later, that session behaves as an
 until the terminal is reopened. If the bridge executable is missing, restart Onetho before enabling
 the switch.
 
+## The `onetho` skill
+
+Optional. Install it in **MCP & skills**, or in **Edit project → MCP & skills**; both install it for
+your user, in `~/.claude/skills/onetho`, and add nothing to the repository. It teaches Claude to
+choose a role, write a complete request, check the result and release the worker. Ask for Onetho or
+type `/onetho` to use it. The tools work without it.
+
+It does not turn the connection on. When the `oc_*` tools are missing, it says where to look.
+
 ## Limits
 
 - Claude Code is the only supported external planner. Onetho workers cannot delegate through this

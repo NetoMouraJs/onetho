@@ -8,6 +8,19 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 
 ## [Unreleased]
 
+### Added
+
+- An optional `onetho` skill for Claude Code, in MCP & skills. It teaches Claude to choose a role, write
+  a complete request, check the result and release the worker, and only when you ask for Onetho. It
+  installs for your user and adds nothing to the repository
+  ([#202](https://github.com/NetoMouraJs/onetho/issues/202)).
+
+### Changed
+
+- The `alethe` skill is no longer offered. A copy you already installed keeps working and can be
+  removed in MCP & skills. Its options in Preferences → Orchestration show only while it is installed
+  ([#202](https://github.com/NetoMouraJs/onetho/issues/202)).
+
 ### Fixed
 
 - A project keeps its own folder. It no longer takes the one of a worker, an isolated terminal or a

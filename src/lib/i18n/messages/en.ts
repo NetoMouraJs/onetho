@@ -4086,8 +4086,11 @@ export const en = {
   'skills.projectHint':
     "This installs it for your user, in every project. To add it to one project only, open that project's settings, in MCP & skills.",
   'skills.projectTitle': 'Official skills',
-  'skills.projectDescription':
-    'Install a skill into this project so it travels with the repository: Claude Code reads it from .claude/skills and Codex from .agents/skills.',
+  'skills.projectDescription': 'Skills that ship with Onetho. They are optional.',
+  'skills.accountNote':
+    'It installs for your user, in every project, and adds nothing to the repository.',
+  'skills.retiredNote':
+    'Onetho no longer offers this skill. The copy you have keeps working, and you can remove it.',
   'skills.projectInstalled': '{name} installed in this project',
   'skills.projectRemoved': '{name} removed from this project',
   'skills.installedSection': 'Installed',

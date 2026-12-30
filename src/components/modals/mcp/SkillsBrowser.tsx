@@ -94,7 +94,8 @@ export function SkillsBrowser({ dark }: { dark: boolean }) {
   }, [])
 
   const groups = useMemo(() => groupSkillsByName(snapshots ?? []), [snapshots])
-  const offers = catalog
+  // A retired skill shows only where it is installed, to be removed.
+  const offers = catalog.filter((skill) => !skill.retired)
   const activeOffer =
     offers.find((skill) => offerKey(skill.name) === selected) ??
     (groups.length === 0 ? (offers[0] ?? null) : null)
@@ -377,7 +378,9 @@ function BundledSkillView({
           <InstallButton skill={skill} busy={busy} onInstall={onInstall} />
         </div>
         {skill.description ? <p className={styles.description}>{skill.description}</p> : null}
-        <p className={styles.note}>{t('skills.projectHint')}</p>
+        <p className={styles.note}>
+          {t(skill.accountOnly ? 'skills.accountNote' : 'skills.projectHint')}
+        </p>
       </header>
 
       <section>
@@ -465,6 +468,7 @@ function SkillDetailView({
           ) : null}
         </div>
         {group.description ? <p className={styles.description}>{group.description}</p> : null}
+        {bundledSkill?.retired ? <p className={styles.note}>{t('skills.retiredNote')}</p> : null}
       </header>
 
       <section>
