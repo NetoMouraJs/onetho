@@ -921,6 +921,32 @@ export const en = {
   'prefs.categoryPlaybooksDesc':
     'How each orchestration playbook flows, which models it runs and when it switches.',
   'prefs.strategyDiagramOpenPlaybooks': 'See every playbook as a flow',
+  'prefs.externalClaudeTitle': 'Claude sessions outside Onetho',
+  'prefs.externalClaudeDesc':
+    'Gives the Onetho tools to every Claude Code session on this computer, in any folder.',
+  'prefs.externalClaude': 'Use Onetho in every Claude session',
+  'prefs.externalClaudeHint':
+    'Open a new Claude session to pick up the change, and keep Onetho open. Claude starts workers only when you ask. They can write files and use quota.',
+  'prefs.externalClaudeProjects':
+    'It is on only in these projects: {list}. Turn it on for every session, or turn it off there.',
+  'prefs.externalClaudeProjectsOff': 'Turn off in these projects',
+  'prefs.externalClaudeOtherProjects':
+    'These folders have their own onetho entry, which wins there: {list}.',
+  'prefs.externalClaudeForeign':
+    'Claude already has an onetho entry that Onetho did not create. It is left untouched.',
+  'prefs.externalClaudeOtherInstallation':
+    'The connection belongs to another Onetho installation. Turn this on to use this installation instead.',
+  'prefs.externalClaudeFeatureOff':
+    'Agent orchestration is off in Features. This connection works only while it is on.',
+  'prefs.externalClaudeBridgeMissing':
+    'The Onetho bridge is missing. Restart Onetho to prepare it again.',
+  'prefs.externalClaudeError': 'Could not read or update the Claude configuration.',
+  'prefs.externalClaudeLineOn': 'Onetho is on in every Claude session outside the app.',
+  'prefs.externalClaudeLineSome':
+    'Onetho is on only in some projects for Claude sessions outside the app.',
+  'prefs.externalClaudeLineOff': 'Onetho is off in Claude sessions outside the app.',
+  'prefs.externalClaudeOpenPreferences': 'Open Preferences',
+  'prefs.externalClaudeOpenPreferencesHint': 'This window closes without saving your changes.',
   'prefs.orchestrationSkill': 'Local orchestration skill',
   'prefs.orchestrationSkillDesc':
     'Choose how the bundled skill works when you orchestrate with or without MCP.',
@@ -2169,24 +2195,6 @@ export const en = {
   'crud.editProjectWorktrees': 'Worktrees',
   'crud.editProjectMerge': 'Merge',
   'crud.editProjectAgentSettings': 'Agent settings',
-  'crud.externalClaudeOrchestration': 'Orchestration for external Claude sessions',
-  'crud.externalClaudeOrchestrationDesc':
-    'Only new Claude sessions pick up this change. It covers the whole Git repository, including worktrees and other projects within it. Keep Onetho open. Workers can write files and use quota.',
-  'crud.externalClaudeNoFolder': 'Set a project folder first.',
-  'crud.externalClaudeForeign':
-    'An onetho MCP entry already exists here and is not managed by this bridge. It will be left untouched.',
-  'crud.externalClaudeOtherInstallation':
-    'The entry points to another Onetho installation. Turn this on to use this installation instead.',
-  'crud.externalClaudePreferencesDisabled':
-    'Orchestration is disabled in Preferences. This connection cannot be used until it is enabled.',
-  'crud.externalClaudeBridgeMissing':
-    'The Onetho bridge is missing. Restart Onetho to prepare it again.',
-  'crud.externalClaudeTaskCopy':
-    'This is an Onetho working copy, not the project. You can only turn off an existing connection.',
-  'crud.externalClaudeFolderMissing': 'The saved project folder no longer exists.',
-  'crud.externalClaudeRoot': 'Claude project folder',
-  'crud.externalClaudeRootChanged': 'The folder changed. Check the new path before trying again.',
-  'crud.externalClaudeError': 'Could not read or update the local Claude MCP configuration.',
   'crud.editProjectAgentSettingsDesc':
     'Configure how this project creates and validates agent worktrees.',
   'crud.editProjectWorktreeMode': 'Default worktree mode',
@@ -4093,8 +4101,11 @@ export const en = {
   'skills.projectHint':
     "This installs it for your user, in every project. To add it to one project only, open that project's settings, in MCP & skills.",
   'skills.projectTitle': 'Official skills',
-  'skills.projectDescription':
-    'Install a skill into this project so it travels with the repository: Claude Code reads it from .claude/skills and Codex from .agents/skills.',
+  'skills.projectDescription': 'Skills that ship with Onetho. They are optional.',
+  'skills.accountNote':
+    'It installs for your user, in every project, and adds nothing to the repository.',
+  'skills.retiredNote':
+    'Onetho no longer offers this skill. The copy you have keeps working, and you can remove it.',
   'skills.projectInstalled': '{name} installed in this project',
   'skills.projectRemoved': '{name} removed from this project',
   'skills.installedSection': 'Installed',

@@ -29,7 +29,7 @@ import { ColorPalettePopover } from './ColorPalettePopover'
 import controls from './controls.module.css'
 import { EditProjectAgentSettings } from './EditProjectAgentSettings'
 import styles from './EditProjectModal.module.css'
-import { ExternalClaudeOrchestration } from './ExternalClaudeOrchestration'
+import { ExternalClaudeStatus } from './ExternalClaudeStatus'
 import { ImageInput } from './ImageInput'
 import { LocalOverrideToggle } from './LocalOverrideToggle'
 import { Modal } from './Modal'
@@ -694,10 +694,6 @@ export function EditProjectModal() {
                 gsdWatcherEnabled={gsdWatcherEnabled}
                 onGsdWatcherEnabledChange={setGsdWatcherEnabledState}
               />
-              <ExternalClaudeOrchestration
-                key={project.pendingRelocation ? '' : toolingRepo}
-                repo={project.pendingRelocation ? '' : toolingRepo}
-              />
             </div>
           ) : null}
 
@@ -707,6 +703,7 @@ export function EditProjectModal() {
                 <h3>{t('tooling.projectTitle')}</h3>
                 <p>{t('tooling.projectDescription')}</p>
               </div>
+              <ExternalClaudeStatus />
               <LocalOverrideToggle project={project} group="tooling" />
               {toolingRepo && !project.pendingRelocation ? (
                 <>

@@ -61,13 +61,17 @@ export type BundledSkillAgent = {
   error: string | null
 }
 
-/** An official skill: it ships inside the app and installs globally or into one project. */
+/** An official skill: it ships inside the app and installs for the account or into one project. */
 export type BundledSkill = {
   name: string
   description: string
   version: number
   repository: string
   body: string
+  /** No longer offered; listed only for the agents that still have it, to be removed. */
+  retired: boolean
+  /** Installs for the account even when a project path is given. */
+  accountOnly: boolean
   agents: BundledSkillAgent[]
 }
 
@@ -83,7 +87,8 @@ export async function skillsUninstall(agent: string, name: string): Promise<Skil
   return invoke<SkillRemoveReport>('skills_uninstall', { agent, name })
 }
 
-/** Without `projectPath` the states are for the user's global skill folders. */
+/** Without `projectPath` the states are for the user's global skill folders, as they always are for
+ * a skill that installs only for the account. */
 export async function skillsCatalog(projectPath?: string): Promise<BundledSkill[]> {
   return invoke<BundledSkill[]>('skills_catalog', { projectPath: projectPath ?? null })
 }

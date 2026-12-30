@@ -47,6 +47,8 @@ fullscreen; flat mode mixes panes from several projects.
 - Turn it on in **Preferences -> Features -> Agent orchestration** (off by default), or choose
   **Open as: Orchestration** in New session, which turns it on. The planner is a Claude Code or
   Codex terminal; the optional **Goal** becomes its first message.
+- Claude Code sessions opened outside the app can use it too: **Preferences -> Orchestration ->
+  Claude sessions outside Onetho**, then a new Claude session. They start workers only when asked.
 - The **orchestration board** sits next to the planner. It shows each planner as a tab, every run
   and worker as a card, and Claude's own subagents and any shell the planner leaves running in
   the background. Right-click one of those that finished to remove its card, or to clear every

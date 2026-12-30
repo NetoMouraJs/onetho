@@ -92,6 +92,9 @@ streaming through the Tauri events `pty://data/{id}`, `pty://activity/{id}`, and
   `skills/alethe/` into `src-tauri/assets/skills/alethe/` and rewrites the version and file list in
   `src-tauri/src/skills.rs`; never edit the vendored folder here. Official skills are listed in
   `BUNDLED_SKILLS` and install globally or into a project (`.claude/skills`, `.agents/skills`).
+- The `onetho` skill is developed here, in `src-tauri/assets/skills/onetho/`: change the file and raise
+  its version in the frontmatter and in `skills.rs`. The `alethe` skill is retired in the fork: it is not
+  offered, but its folder stays because the app reads `playbooks.yaml` and `prices.json` from it.
 
 ## 6. Gotchas / security
 
