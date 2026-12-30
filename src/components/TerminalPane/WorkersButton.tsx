@@ -35,8 +35,8 @@ import {
 } from '../../stores/orchestratorFeedStore'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
-import { AgentJobRow } from '../WorkerList/AgentJobRow'
 import { LIVE_STATUSES } from '../WorkerList/jobStatuses'
+import { WorkerListJob } from '../WorkerList/WorkerListJob'
 import styles from './WorkersButton.module.css'
 
 const EMPTY_JOBS: OrchestratorJob[] = []
@@ -74,6 +74,9 @@ export function WorkersButton({ projectId, terminal, preview = false }: WorkersB
   const [open, setOpen] = useState(false)
   const [view, setView] = useState<WorkersView>('terminal')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [messageDrafts, setMessageDrafts] = useState<Record<string, string>>({})
+  const [messageSending, setMessageSending] = useState<Record<string, boolean>>({})
+  const [messageFailure, setMessageFailure] = useState<Record<string, string>>({})
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const hidden = state.kind === 'hidden' || !project
@@ -132,6 +135,30 @@ export function WorkersButton({ projectId, terminal, preview = false }: WorkersB
           onDraft={(questionId, text) =>
             setDrafts((current) => ({ ...current, [questionId]: text }))
           }
+          messageDrafts={messageDrafts}
+          onMessageDraft={(jobId, text) =>
+            setMessageDrafts((current) => ({ ...current, [jobId]: text }))
+          }
+          messageSending={messageSending}
+          onMessageSending={(jobId, sending) =>
+            setMessageSending((current) => ({ ...current, [jobId]: sending }))
+          }
+          messageFailure={messageFailure}
+          onMessageFailure={(jobId, reason) =>
+            setMessageFailure((current) => ({ ...current, [jobId]: reason }))
+          }
+          onMessageSent={(jobId) => {
+            setMessageDrafts((current) => {
+              const next = { ...current }
+              delete next[jobId]
+              return next
+            })
+            setMessageFailure((current) => {
+              const next = { ...current }
+              delete next[jobId]
+              return next
+            })
+          }}
           rootRef={rootRef}
           triggerRef={triggerRef}
           onClose={() => setOpen(false)}
@@ -154,6 +181,13 @@ function WorkersList({
   onView,
   drafts,
   onDraft,
+  messageDrafts,
+  onMessageDraft,
+  messageSending,
+  onMessageSending,
+  messageFailure,
+  onMessageFailure,
+  onMessageSent,
   rootRef,
   triggerRef,
   onClose,
@@ -170,6 +204,13 @@ function WorkersList({
   onView: (view: WorkersView) => void
   drafts: Record<string, string>
   onDraft: (questionId: string, text: string) => void
+  messageDrafts: Record<string, string>
+  onMessageDraft: (jobId: string, text: string) => void
+  messageSending: Record<string, boolean>
+  onMessageSending: (jobId: string, sending: boolean) => void
+  messageFailure: Record<string, string>
+  onMessageFailure: (jobId: string, reason: string) => void
+  onMessageSent: (jobId: string) => void
   rootRef: RefObject<HTMLDivElement | null>
   triggerRef: RefObject<HTMLButtonElement | null>
   onClose: () => void
@@ -177,6 +218,7 @@ function WorkersList({
   const t = useT()
   const [position, setPosition] = useState({ left: 0, top: 0 })
   const [clearing, setClearing] = useState(false)
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(null)
   const popoverRef = useRef<HTMLElement>(null)
   const pushToast = useUiStore((s) => s.pushToast)
   const agentsPanelEnabled = useProjectsStore((s) => s.preferences.enabledFeatures.agentsPanel)
@@ -204,6 +246,7 @@ function WorkersList({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      if (document.querySelector('[role="menu"]')) return
       event.preventDefault()
       event.stopPropagation()
       event.stopImmediatePropagation()
@@ -354,7 +397,25 @@ function WorkersList({
       </div>
       <div className={styles.list}>
         {view === 'terminal' ? (
-          <JobStack jobs={terminalJobs} theme={theme} drafts={drafts} onDraft={onDraft} />
+          <JobStack
+            jobs={terminalJobs}
+            project={project}
+            theme={theme}
+            drafts={drafts}
+            onDraft={onDraft}
+            messageDrafts={messageDrafts}
+            onMessageDraft={onMessageDraft}
+            messageSending={messageSending}
+            onMessageSending={onMessageSending}
+            messageFailure={messageFailure}
+            onMessageFailure={onMessageFailure}
+            onMessageSent={onMessageSent}
+            expandedJobId={expandedJobId}
+            onToggleExpand={(jobId) =>
+              setExpandedJobId((current) => (current === jobId ? null : jobId))
+            }
+            onCloseList={onClose}
+          />
         ) : (
           <>
             {projectGroups.map((group) =>
@@ -362,9 +423,22 @@ function WorkersList({
                 <PlannerGroup
                   key={planner.key}
                   planner={planner}
+                  project={project}
                   theme={theme}
                   drafts={drafts}
                   onDraft={onDraft}
+                  messageDrafts={messageDrafts}
+                  onMessageDraft={onMessageDraft}
+                  messageSending={messageSending}
+                  onMessageSending={onMessageSending}
+                  messageFailure={messageFailure}
+                  onMessageFailure={onMessageFailure}
+                  onMessageSent={onMessageSent}
+                  expandedJobId={expandedJobId}
+                  onToggleExpand={(jobId) =>
+                    setExpandedJobId((current) => (current === jobId ? null : jobId))
+                  }
+                  onCloseList={onClose}
                 />
               )),
             )}
@@ -387,16 +461,56 @@ function WorkersList({
   )
 }
 
-function PlannerGroup({
-  planner,
-  theme,
-  drafts,
-  onDraft,
-}: {
-  planner: AgentsPlannerGroup
+type JobStackProps = {
+  jobs: OrchestratorJob[]
+  project: Project
   theme: Theme
   drafts: Record<string, string>
   onDraft: (questionId: string, text: string) => void
+  messageDrafts: Record<string, string>
+  onMessageDraft: (jobId: string, text: string) => void
+  messageSending: Record<string, boolean>
+  onMessageSending: (jobId: string, sending: boolean) => void
+  messageFailure: Record<string, string>
+  onMessageFailure: (jobId: string, reason: string) => void
+  onMessageSent: (jobId: string) => void
+  expandedJobId: string | null
+  onToggleExpand: (jobId: string) => void
+  onCloseList: () => void
+}
+
+function PlannerGroup({
+  planner,
+  project,
+  theme,
+  drafts,
+  onDraft,
+  messageDrafts,
+  onMessageDraft,
+  messageSending,
+  onMessageSending,
+  messageFailure,
+  onMessageFailure,
+  onMessageSent,
+  expandedJobId,
+  onToggleExpand,
+  onCloseList,
+}: {
+  planner: AgentsPlannerGroup
+  project: Project
+  theme: Theme
+  drafts: Record<string, string>
+  onDraft: (questionId: string, text: string) => void
+  messageDrafts: Record<string, string>
+  onMessageDraft: (jobId: string, text: string) => void
+  messageSending: Record<string, boolean>
+  onMessageSending: (jobId: string, sending: boolean) => void
+  messageFailure: Record<string, string>
+  onMessageFailure: (jobId: string, reason: string) => void
+  onMessageSent: (jobId: string) => void
+  expandedJobId: string | null
+  onToggleExpand: (jobId: string) => void
+  onCloseList: () => void
 }) {
   const t = useT()
   const activeTab =
@@ -419,9 +533,20 @@ function PlannerGroup({
       </div>
       <JobStack
         jobs={[...planner.active, ...planner.finished]}
+        project={project}
         theme={theme}
         drafts={drafts}
         onDraft={onDraft}
+        messageDrafts={messageDrafts}
+        onMessageDraft={onMessageDraft}
+        messageSending={messageSending}
+        onMessageSending={onMessageSending}
+        messageFailure={messageFailure}
+        onMessageFailure={onMessageFailure}
+        onMessageSent={onMessageSent}
+        expandedJobId={expandedJobId}
+        onToggleExpand={onToggleExpand}
+        onCloseList={onCloseList}
       />
     </div>
   )
@@ -429,15 +554,21 @@ function PlannerGroup({
 
 function JobStack({
   jobs,
+  project,
   theme,
   drafts,
   onDraft,
-}: {
-  jobs: OrchestratorJob[]
-  theme: Theme
-  drafts: Record<string, string>
-  onDraft: (questionId: string, text: string) => void
-}) {
+  messageDrafts,
+  onMessageDraft,
+  messageSending,
+  onMessageSending,
+  messageFailure,
+  onMessageFailure,
+  onMessageSent,
+  expandedJobId,
+  onToggleExpand,
+  onCloseList,
+}: JobStackProps) {
   const t = useT()
   const [showFinished, setShowFinished] = useState(false)
   const active = jobs.filter((job) => !isFinishedWorker(job))
@@ -446,14 +577,23 @@ function JobStack({
     const questionId =
       job.pendingApproval?.kind === 'question' ? job.pendingApproval.questionId : null
     return (
-      <AgentJobRow
+      <WorkerListJob
         key={job.id}
         job={job}
+        project={project}
         theme={theme}
-        onOpenBoard={null}
-        boardOnDoubleClick={false}
+        expanded={expandedJobId === job.id}
+        onToggleExpand={() => onToggleExpand(job.id)}
         replyDraft={questionId ? (drafts[questionId] ?? '') : undefined}
         onReplyDraftChange={questionId ? (text) => onDraft(questionId, text) : undefined}
+        messageDraft={messageDrafts[job.id] ?? ''}
+        onMessageDraft={(text) => onMessageDraft(job.id, text)}
+        messageSending={Boolean(messageSending[job.id])}
+        messageFailure={messageFailure[job.id] ?? ''}
+        onMessageSending={(sending) => onMessageSending(job.id, sending)}
+        onMessageFailure={(reason) => onMessageFailure(job.id, reason)}
+        onMessageSent={() => onMessageSent(job.id)}
+        onCloseList={onCloseList}
       />
     )
   }
@@ -471,7 +611,7 @@ function JobStack({
           {t('agentsPanel.finished', { count: finished.length })}
         </button>
       ) : null}
-      {showFinished ? finished.map(row) : null}
+      {finished.filter((job) => showFinished || job.id === expandedJobId).map(row)}
     </>
   )
 }

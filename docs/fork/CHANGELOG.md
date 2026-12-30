@@ -11,7 +11,8 @@ in every locale under `src/lib/i18n/messages/` (`whatsNew.fork.v<version>.note*`
 ### Added
 
 - A workers button on each terminal bar lists that terminal's workers and the project's, and warns
-  when one is waiting for an answer
+  when one is waiting for an answer. Opening a row shows recent activity, the result, a message, and
+  lets you open the worker in a pane or on the board
   ([#206](https://github.com/NetoMouraJs/onetho/issues/206)).
 - An optional `onetho` skill for Claude Code, in MCP & skills. It teaches Claude to choose a role, write
   a complete request, check the result and release the worker, and only when you ask for Onetho. It

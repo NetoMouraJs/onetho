@@ -1956,6 +1956,16 @@ export const ptBR: Record<MessageKey, string> = {
   'terminalWorkers.thisTerminal': 'Este terminal {count}',
   'terminalWorkers.thisProject': 'Este projeto {count}',
   'terminalWorkers.outsideProjects': '{count} fora de qualquer projeto',
+  'terminalWorkers.messagePlaceholder': 'Escreva a mensagem',
+  'terminalWorkers.send': 'Enviar',
+  'terminalWorkers.correctNow': 'Corrigir agora',
+  'terminalWorkers.sendAndResume': 'Enviar e retomar',
+  'terminalWorkers.openInPane': 'Abrir em painel',
+  'terminalWorkers.seeOnBoard': 'Ver no quadro',
+  'terminalWorkers.recentActivity': 'Atividade recente',
+  'terminalWorkers.result': 'Resultado',
+  'terminalWorkers.messageFailed': 'Não foi possível enviar a mensagem',
+  'terminalWorkers.paneLimit': 'Este projeto já tem {count} painéis de worker',
 
   /* ---- home ---- */
   'home.agentHeroTitle': 'iniciar sessão de agents',

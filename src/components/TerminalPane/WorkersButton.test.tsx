@@ -3,15 +3,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { keybindingsSuspended } from '../../lib/keybindingSuspension'
 import {
+  emitOrchestratorFocusPlanner,
+  listenOrchestratorJobActivity,
   listenOrchestratorJobs,
+  type OrchestratorActivityItem,
   orchestratorCancelJob,
   orchestratorClearFinished,
   type OrchestratorJob,
+  orchestratorJobActivity,
   orchestratorJobs,
+  orchestratorMessage,
   orchestratorReply,
   type OrchestratorSnapshot,
 } from '../../lib/tauri/orchestrator'
 import { EMPTY_PROJECTS_FILE } from '../../lib/types'
+import { useOrchestratorFeedStore } from '../../stores/orchestratorFeedStore'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useUiStore } from '../../stores/uiStore'
 import { TerminalPane } from './index'
@@ -32,6 +38,10 @@ vi.mock('../../lib/tauri/orchestrator', () => ({
   orchestratorReply: vi.fn(async () => ({ answered: 'job-2' })),
   orchestratorClearFinished: vi.fn(async () => ({ removed: ['job-2'] })),
   orchestratorRestart: vi.fn(async () => ({})),
+  orchestratorMessage: vi.fn(async () => ({})),
+  orchestratorJobActivity: vi.fn(async (jobId: string) => ({ jobId, items: [] })),
+  listenOrchestratorJobActivity: vi.fn(async () => () => {}),
+  emitOrchestratorFocusPlanner: vi.fn(async () => {}),
 }))
 
 vi.mock('../XTermView', () => ({
@@ -130,6 +140,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([]))
   vi.mocked(listenOrchestratorJobs).mockResolvedValue(() => {})
+  vi.mocked(orchestratorMessage).mockResolvedValue({})
+  vi.mocked(orchestratorJobActivity).mockImplementation(async (jobId) => ({ jobId, items: [] }))
+  vi.mocked(listenOrchestratorJobActivity).mockResolvedValue(() => {})
+  vi.mocked(emitOrchestratorFocusPlanner).mockResolvedValue(undefined)
   useProjectsStore.setState({ ...structuredClone(EMPTY_PROJECTS_FILE), hydrated: true })
   useUiStore.setState({
     focusedTerminalId: null,
@@ -137,6 +151,7 @@ beforeEach(() => {
     rightSidebarMode: 'markdown',
     agentsShowAllNonce: 0,
     focusRequest: null,
+    orchestratorFocusRequest: null,
     requestPaneFocus,
   })
 })
@@ -587,5 +602,422 @@ describe('WorkersButton', () => {
     fireEvent.click(screen.getByRole('button', { name: 'This project 1' }))
     expect(screen.getByText('1 outside any project')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '1 outside any project' })).toBeNull()
+  })
+
+  it('opens one row at a time and ignores clicks on buttons and text boxes', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([job(), job({ id: 'job-2', spec: 'Write the tests', status: 'queued' })]),
+    )
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 2 unfinished' }))
+    const first = screen.getByRole('button', { name: /Refactor the parser/, expanded: false })
+    fireEvent.click(first)
+    expect(first).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Open in pane' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Write the tests/, expanded: false }))
+    expect(first).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getAllByRole('button', { name: 'Open in pane' })).toHaveLength(1)
+    const openRow = screen.getByRole('button', { name: /Write the tests/, expanded: true })
+    const openArticle = openRow.closest('article')!
+    fireEvent.click(within(openArticle).getByRole('button', { name: 'Stop' }))
+    expect(openRow).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByPlaceholderText('Write a message'))
+    expect(openRow).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.mouseUp(screen.getByText('Open in pane'))
+    expect(openRow).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('shows the last non-reasoning activity on a running row and subscribes only while open', async () => {
+    const items: OrchestratorActivityItem[] = [
+      { id: 'a1', seq: 1, at: 1, kind: 'command', text: 'npm test' },
+      { id: 'a2', seq: 2, at: 2, kind: 'reasoning', text: 'Thinking about the parser' },
+    ]
+    vi.mocked(orchestratorJobActivity).mockResolvedValue({ jobId: 'job-1', items })
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    await screen.findByRole('button', { name: 'Workers, 1 unfinished' })
+    expect(listenOrchestratorJobActivity).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Workers, 1 unfinished' }))
+    expect(await screen.findByText('npm test')).toBeTruthy()
+    expect(screen.queryByText('Thinking about the parser')).toBeNull()
+    expect(listenOrchestratorJobActivity).toHaveBeenCalled()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Workers' })).toBeNull()
+  })
+
+  it('sends a running message without steer and corrects only while running', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'keep the tests' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await act(async () => {})
+    expect(orchestratorMessage).toHaveBeenCalledWith('job-1', 'keep the tests', false)
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'stop rewriting' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Correct now' }))
+    await act(async () => {})
+    expect(orchestratorMessage).toHaveBeenCalledWith('job-1', 'stop rewriting', true)
+  })
+
+  it('hides Correct now when the agent cannot steer', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job({ agent: 'grok' })]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Correct now' })).toBeNull()
+  })
+
+  it('sends a queued message without steer', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job({ status: 'queued' })]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'after the first task' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await act(async () => {})
+    expect(orchestratorMessage).toHaveBeenCalledWith('job-1', 'after the first task', false)
+    expect(screen.queryByRole('button', { name: 'Correct now' })).toBeNull()
+  })
+
+  it('sends and resumes a finished worker without steer', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([job({ status: 'done', summary: 'Parser is green' })]),
+    )
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: '1 finished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    expect(screen.getByText('Parser is green')).toBeTruthy()
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'add the edge case' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send and resume' }))
+    await act(async () => {})
+    expect(orchestratorMessage).toHaveBeenCalledWith('job-1', 'add the edge case', false)
+  })
+
+  it('shows no message box when a question is open', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([
+        job({
+          status: 'blocked',
+          pendingApproval: {
+            kind: 'question',
+            questionId: 'q-1',
+            question: 'Which folder should I use?',
+            askedAtMs: Date.now(),
+          },
+        }),
+      ]),
+    )
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 waiting on you' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    expect(screen.getByPlaceholderText('Write the answer')).toBeTruthy()
+    expect(screen.queryByPlaceholderText('Write a message')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+
+  it('shows no message box when the worker is blocked', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([
+        job({
+          status: 'blocked',
+          pendingApproval: {
+            kind: 'command',
+            command: 'npm test',
+          },
+        }),
+      ]),
+    )
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 waiting on you' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    expect(screen.queryByPlaceholderText('Write a message')).toBeNull()
+  })
+
+  it('keeps the text when a send is refused', async () => {
+    vi.mocked(orchestratorMessage).mockRejectedValue(new Error('worker limit reached'))
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'try again later' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('worker limit reached')).toBeTruthy()
+    expect(screen.getByPlaceholderText('Write a message')).toHaveProperty(
+      'value',
+      'try again later',
+    )
+  })
+
+  it('does not send the same text twice while a send is in flight', async () => {
+    let finish: (value: unknown) => void = () => {}
+    vi.mocked(orchestratorMessage).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'one shot' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(orchestratorMessage).toHaveBeenCalledTimes(1)
+    await act(async () => finish({}))
+  })
+
+  it('keeps a half-written message after the list closes and clears it after a send', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'still writing' },
+    })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    expect(screen.getByPlaceholderText('Write a message')).toHaveProperty('value', 'still writing')
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await act(async () => {})
+    expect(screen.getByPlaceholderText('Write a message')).toHaveProperty('value', '')
+  })
+
+  it('opens a worker pane without fullscreen and reuses an existing pane', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open in pane' }))
+    const panes = () =>
+      useProjectsStore
+        .getState()
+        .projects.find((entry) => entry.id === projectId)!
+        .terminals.filter((item) => item.kind === 'worker' && item.workerJobId === 'job-1')
+    expect(panes()).toHaveLength(1)
+    expect(useProjectsStore.getState().preferences.fullscreenContainerId).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Workers' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open in pane' }))
+    expect(panes()).toHaveLength(1)
+  })
+
+  it('does not open a ninth worker pane', async () => {
+    const { projectId, terminal } = seedProject()
+    const store = useProjectsStore.getState()
+    for (let index = 0; index < 8; index += 1) {
+      store.createWorkerPane(projectId, `other-${index}`, 'C:\\repo')
+    }
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open in pane' }))
+    expect(
+      useProjectsStore
+        .getState()
+        .projects.find((entry) => entry.id === projectId)!
+        .terminals.filter((item) => item.kind === 'worker'),
+    ).toHaveLength(8)
+  })
+
+  it('opens the board on the planner and closes the list', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'See on board' }))
+    await act(async () => {})
+    const board = useProjectsStore
+      .getState()
+      .projects.find((entry) => entry.id === projectId)!
+      .terminals.find((item) => item.kind === 'orchestrator')
+    expect(board).toBeTruthy()
+    expect(useUiStore.getState().orchestratorFocusRequest).toMatchObject({
+      boardTerminalId: board!.id,
+      plannerPtyId: 'pty-a',
+    })
+    expect(emitOrchestratorFocusPlanner).toHaveBeenCalledWith({
+      boardTerminalId: board!.id,
+      plannerPtyId: 'pty-a',
+    })
+    expect(screen.queryByRole('dialog', { name: 'Workers' })).toBeNull()
+  })
+
+  it('opens the board without focusing a planner when the job has none', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job({ plannerId: null })]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'See on board' }))
+    await act(async () => {})
+    expect(
+      useProjectsStore
+        .getState()
+        .projects.find((entry) => entry.id === projectId)!
+        .terminals.some((item) => item.kind === 'orchestrator'),
+    ).toBe(true)
+    expect(useUiStore.getState().orchestratorFocusRequest).toBeNull()
+    expect(emitOrchestratorFocusPlanner).not.toHaveBeenCalled()
+  })
+
+  it('closes only the row menu on the first Escape', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.contextMenu(screen.getByText('Refactor the parser'))
+    expect(screen.getByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Workers' })).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Workers' })).toBeNull()
+  })
+
+  it('decides steer from the state at click time', async () => {
+    const { projectId, terminal } = seedProject()
+    let push: (next: OrchestratorSnapshot) => void = () => {}
+    vi.mocked(listenOrchestratorJobs).mockImplementation(async (listener) => {
+      push = listener
+      return () => {}
+    })
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'already done' },
+    })
+    const feed = useOrchestratorFeedStore.getState().snapshot
+    feed!.jobs.splice(0, feed!.jobs.length, job({ status: 'done' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Correct now' }))
+    await act(async () => {})
+    expect(orchestratorMessage).not.toHaveBeenCalled()
+    await act(async () => push(snapshot([job({ status: 'done' })])))
+    expect(screen.getByPlaceholderText('Write a message')).toHaveProperty('value', 'already done')
+    expect(screen.getByRole('button', { name: 'Send and resume' })).toBeTruthy()
+  })
+
+  it('a failed worker offers Send and resume', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(
+      snapshot([job({ status: 'failed', summary: 'Parser still broken' })]),
+    )
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    expect(screen.getByRole('button', { name: 'Send and resume' })).toBeTruthy()
+    expect(screen.getByText('Parser still broken')).toBeTruthy()
+  })
+
+  it('keeps the open row in view when its worker finishes', async () => {
+    const { projectId, terminal } = seedProject()
+    let push: (next: OrchestratorSnapshot) => void = () => {}
+    vi.mocked(listenOrchestratorJobs).mockImplementation(async (listener) => {
+      push = listener
+      return () => {}
+    })
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'hello' },
+    })
+    await act(async () => push(snapshot([job({ status: 'done' })])))
+    expect(screen.getByPlaceholderText('Write a message')).toHaveProperty('value', 'hello')
+  })
+
+  it('does not send twice when the list is reopened during a send', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    vi.mocked(orchestratorMessage).mockImplementation(() => new Promise(() => {}))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    const trigger = await screen.findByRole('button', { name: 'Workers, 1 unfinished' })
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.change(screen.getByPlaceholderText('Write a message'), {
+      target: { value: 'hello' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    fireEvent.click(trigger)
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(orchestratorMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the focus on the row it opens', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job({ status: 'queued' })]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    const toggle = screen.getByRole('button', { name: /Refactor the parser/ })
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /Refactor the parser/ }))
+  })
+
+  it('opens the pane beside its planner', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open in pane' }))
+    const pane = useProjectsStore
+      .getState()
+      .projects.find((entry) => entry.id === projectId)!
+      .terminals.find((item) => item.kind === 'worker')
+    expect(pane?.workerPlannerId).toBe(terminal.id)
+  })
+
+  it('leaves focus mode when opening a pane or the board', async () => {
+    const { projectId, terminal } = seedProject()
+    vi.mocked(orchestratorJobs).mockResolvedValue(snapshot([job()]))
+    useUiStore.setState({ focusedTerminalId: terminal.id })
+    render(<WorkersButton projectId={projectId} terminal={terminal} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open in pane' }))
+    expect(useUiStore.getState().focusedTerminalId).toBeNull()
+    useUiStore.setState({ focusedTerminalId: terminal.id })
+    fireEvent.click(screen.getByRole('button', { name: 'Workers, 1 unfinished' }))
+    fireEvent.click(screen.getByRole('button', { name: /Refactor the parser/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'See on board' }))
+    expect(useUiStore.getState().focusedTerminalId).toBeNull()
   })
 })

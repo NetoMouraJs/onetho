@@ -1,5 +1,5 @@
 import { Check, Copy, Eye, Hash, MoreHorizontal, RotateCcw, Square, X } from 'lucide-react'
-import { type MouseEvent, useState } from 'react'
+import { type MouseEvent, type ReactNode, useState } from 'react'
 
 import { useLiveSeconds } from '../../hooks/useLiveSeconds'
 import { fmtUsd } from '../../lib/costFormat'
@@ -31,6 +31,11 @@ type AgentJobRowProps = {
   boardOnDoubleClick?: boolean
   replyDraft?: string
   onReplyDraftChange?: (text: string) => void
+  expandable?: boolean
+  expanded?: boolean
+  onToggleExpand?: () => void
+  activityText?: string | null
+  expandedDetails?: ReactNode
 }
 
 export function AgentJobRow({
@@ -40,6 +45,11 @@ export function AgentJobRow({
   boardOnDoubleClick = true,
   replyDraft,
   onReplyDraftChange,
+  expandable = false,
+  expanded = false,
+  onToggleExpand,
+  activityText,
+  expandedDetails,
 }: AgentJobRowProps) {
   const t = useT()
   const pushToast = useUiStore((s) => s.pushToast)
@@ -140,6 +150,49 @@ export function AgentJobRow({
     )
   }
 
+  const avatar = (
+    <span className={styles.avatar} title={job.agent ?? undefined}>
+      <AgentGlyph agent={job.agent} theme={theme} size={16} className={styles.avatarGlyph} />
+      <span className={styles.statusBadge}>
+        {job.status === 'running' ? (
+          <DotmCircular2
+            size={8}
+            dotSize={2}
+            cellPadding={0}
+            speed={1.2}
+            ariaLabel={t('orchestrator.status.running')}
+          />
+        ) : (
+          <span className={styles.dot} aria-hidden />
+        )}
+      </span>
+    </span>
+  )
+  const heading = (
+    <>
+      <div className={styles.jobTop}>
+        <span className={styles.jobTitle} title={job.spec}>
+          {jobTitle(job)}
+        </span>
+        {elapsed && <span className={styles.elapsed}>{elapsed}</span>}
+      </div>
+      <div className={styles.jobMeta}>
+        <span className={styles.statusLabel}>{t(`orchestrator.status.${job.status}`)}</span>
+        {model ? (
+          <span className={styles.details} title={details.join(' · ') || undefined}>
+            {model}
+          </span>
+        ) : null}
+        {cost && (
+          <span className={styles.cost} title={t('orchestrator.costTitle')}>
+            {cost}
+          </span>
+        )}
+      </div>
+      {activityText ? <span className={styles.activity}>{activityText}</span> : null}
+    </>
+  )
+
   return (
     <article
       className={styles.job}
@@ -147,105 +200,87 @@ export function AgentJobRow({
       onContextMenu={openMenu}
       onDoubleClick={boardOnDoubleClick ? (onOpenBoard ?? undefined) : undefined}
     >
-      <span className={styles.avatar} title={job.agent ?? undefined}>
-        <AgentGlyph agent={job.agent} theme={theme} size={16} className={styles.avatarGlyph} />
-        <span className={styles.statusBadge}>
-          {job.status === 'running' ? (
-            <DotmCircular2
-              size={8}
-              dotSize={2}
-              cellPadding={0}
-              speed={1.2}
-              ariaLabel={t('orchestrator.status.running')}
+      {expandable ? (
+        <button
+          type="button"
+          className={styles.expand}
+          aria-expanded={expanded}
+          onClick={onToggleExpand}
+        >
+          {avatar}
+          <div className={styles.jobBody}>{heading}</div>
+        </button>
+      ) : (
+        avatar
+      )}
+      {!expandable || ask || expanded ? (
+        <div className={styles.jobBody}>
+          {expandable ? null : heading}
+          {ask?.kind === 'question' ? (
+            <QuestionReply
+              key={ask.questionId}
+              question={ask.question}
+              sending={acting}
+              value={replyDraft}
+              onValueChange={onReplyDraftChange}
+              onSend={(text) =>
+                void run(
+                  () => orchestratorReply(job.id, ask.questionId, text),
+                  t('orchestrator.answerFailed'),
+                )
+              }
             />
-          ) : (
-            <span className={styles.dot} aria-hidden />
-          )}
-        </span>
-      </span>
-      <div className={styles.jobBody}>
-        <div className={styles.jobTop}>
-          <span className={styles.jobTitle} title={job.spec}>
-            {jobTitle(job)}
-          </span>
-          {elapsed && <span className={styles.elapsed}>{elapsed}</span>}
-        </div>
-        <div className={styles.jobMeta}>
-          <span className={styles.statusLabel}>{t(`orchestrator.status.${job.status}`)}</span>
-          {model ? (
-            <span className={styles.details} title={details.join(' · ') || undefined}>
-              {model}
-            </span>
-          ) : null}
-          {cost && (
-            <span className={styles.cost} title={t('orchestrator.costTitle')}>
-              {cost}
-            </span>
-          )}
-        </div>
-        {ask?.kind === 'question' ? (
-          <QuestionReply
-            key={ask.questionId}
-            question={ask.question}
-            sending={acting}
-            value={replyDraft}
-            onValueChange={onReplyDraftChange}
-            onSend={(text) =>
-              void run(
-                () => orchestratorReply(job.id, ask.questionId, text),
-                t('orchestrator.answerFailed'),
-              )
-            }
-          />
-        ) : ask ? (
-          <div className={styles.ask}>
-            <span className={styles.askWhat}>
-              {t(
-                ask.kind === 'fileChange'
-                  ? 'orchestrator.askFileChange'
-                  : 'orchestrator.askCommand',
-              )}
-            </span>
-            {ask.command ? (
-              <code className={styles.askCommand} title={ask.command}>
-                {ask.command}
-              </code>
-            ) : null}
-            {canAnswer ? (
-              <div className={styles.actions}>
-                <button
-                  type="button"
-                  className={styles.answerButton}
-                  data-decision="accept"
-                  onClick={answer('accept')}
-                  disabled={acting}
-                  title={t('orchestrator.answerAcceptTitle')}
-                >
-                  <Check size={11} />
-                  {t('orchestrator.answerAccept')}
-                </button>
-                <button
-                  type="button"
-                  className={styles.answerButton}
-                  onClick={answer('decline')}
-                  disabled={acting}
-                  title={t('orchestrator.answerDeclineTitle')}
-                >
-                  <X size={11} />
-                  {t('orchestrator.answerDecline')}
-                </button>
-              </div>
-            ) : (
-              <span
-                className={styles.askWhat}
-                title={t('orchestrator.capabilityAnswerUnavailable')}
-              >
-                {t('orchestrator.capabilityAnswerUnavailable')}
+          ) : ask ? (
+            <div className={styles.ask}>
+              <span className={styles.askWhat}>
+                {t(
+                  ask.kind === 'fileChange'
+                    ? 'orchestrator.askFileChange'
+                    : 'orchestrator.askCommand',
+                )}
               </span>
-            )}
-          </div>
-        ) : null}
-      </div>
+              {ask.command ? (
+                <code className={styles.askCommand} title={ask.command}>
+                  {ask.command}
+                </code>
+              ) : null}
+              {canAnswer ? (
+                <div className={styles.actions}>
+                  <button
+                    type="button"
+                    className={styles.answerButton}
+                    data-decision="accept"
+                    onClick={answer('accept')}
+                    disabled={acting}
+                    title={t('orchestrator.answerAcceptTitle')}
+                  >
+                    <Check size={11} />
+                    {t('orchestrator.answerAccept')}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.answerButton}
+                    onClick={answer('decline')}
+                    disabled={acting}
+                    title={t('orchestrator.answerDeclineTitle')}
+                  >
+                    <X size={11} />
+                    {t('orchestrator.answerDecline')}
+                  </button>
+                </div>
+              ) : (
+                <span
+                  className={styles.askWhat}
+                  title={t('orchestrator.capabilityAnswerUnavailable')}
+                >
+                  {t('orchestrator.capabilityAnswerUnavailable')}
+                </span>
+              )}
+            </div>
+          ) : null}
+          {expanded ? expandedDetails : null}
+        </div>
+      ) : null}
       <div className={styles.rowActions}>
         {canStop ? (
           <button

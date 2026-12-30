@@ -1915,6 +1915,16 @@ export const en = {
   'terminalWorkers.thisTerminal': 'This terminal {count}',
   'terminalWorkers.thisProject': 'This project {count}',
   'terminalWorkers.outsideProjects': '{count} outside any project',
+  'terminalWorkers.messagePlaceholder': 'Write a message',
+  'terminalWorkers.send': 'Send',
+  'terminalWorkers.correctNow': 'Correct now',
+  'terminalWorkers.sendAndResume': 'Send and resume',
+  'terminalWorkers.openInPane': 'Open in pane',
+  'terminalWorkers.seeOnBoard': 'See on board',
+  'terminalWorkers.recentActivity': 'Recent activity',
+  'terminalWorkers.result': 'Result',
+  'terminalWorkers.messageFailed': 'Could not send the message',
+  'terminalWorkers.paneLimit': 'This project already has {count} worker panes',
 
   /* ---- home ---- */
   'home.agentHeroTitle': 'start an agents session',
